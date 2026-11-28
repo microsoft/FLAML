@@ -195,7 +195,8 @@ class TestSearchThread:
         # Should not raise
         thread.on_trial_complete("t1", result={"loss": 0.5, "time_total_s": 1.0})
 
-    def test_search_thread_on_trial_result_runtime_error(self):
+    @pytest.mark.parametrize("optuna_like", [False, True])
+    def test_search_thread_on_trial_result_runtime_error(self, optuna_like):
         """Cover lines 172, 174-175: RuntimeError in on_trial_result."""
         from flaml.tune.searcher.search_thread import SearchThread
 
@@ -204,18 +205,23 @@ class TestSearchThread:
             best_obj = np.inf
             space = None
             _space = {}
-            _ot_trials = {"t1": True}
 
             def on_trial_result(self, *args, **kwargs):
                 raise RuntimeError("unexpected error")
 
         mock_alg = FakeAlg()
+        result = {"time_total_s": 1.0}
+        if optuna_like:
+            mock_alg._ot_trials = {"t1": True}
+            mock_alg.metric = "loss"
+            result.update(loss=0.5, training_iteration=0)
 
         thread = SearchThread(mode="min", search_alg=mock_alg)
         with pytest.raises(RuntimeError, match="unexpected error"):
-            thread.on_trial_result("t1", {"time_total_s": 1.0})
+            thread.on_trial_result("t1", result)
 
-    def test_search_thread_on_trial_result_suppressed(self):
+    @pytest.mark.parametrize("optuna_like", [False, True])
+    def test_search_thread_on_trial_result_suppressed(self, optuna_like):
         """Cover lines 172, 174-175: RuntimeError with optuna finish message suppressed."""
         from flaml.tune.searcher.search_thread import SearchThread
 
@@ -224,16 +230,20 @@ class TestSearchThread:
             best_obj = np.inf
             space = None
             _space = {}
-            _ot_trials = {"t1": True}
 
             def on_trial_result(self, *args, **kwargs):
                 raise RuntimeError("Trial t1 has already finished and can not be updated.")
 
         mock_alg = FakeAlg()
+        result = {"time_total_s": 1.0}
+        if optuna_like:
+            mock_alg._ot_trials = {"t1": True}
+            mock_alg.metric = "loss"
+            result.update(loss=0.5, training_iteration=0)
 
         thread = SearchThread(mode="min", search_alg=mock_alg)
         # Should not raise
-        thread.on_trial_result("t1", {"time_total_s": 1.0})
+        thread.on_trial_result("t1", result)
 
     def test_search_thread_suggest_with_unflatten(self):
         """Cover lines 94-96: suggest where _space is not a dict (define-by-run)."""
@@ -309,6 +319,7 @@ class TestExperimentAnalysis:
         """Cover line 141: filter NaN metric scores."""
         mock_trial = MagicMock()
         mock_trial.metric_analysis = {"m": {"last": float("nan")}}
+        mock_trial.last_result = {"m": float("nan")}
         analysis = self._make_analysis(default_metric="m", default_mode="min", trials=[mock_trial])
         result = analysis.get_best_trial("m", "min")
         assert result is None
@@ -317,8 +328,10 @@ class TestExperimentAnalysis:
         """Cover the max mode comparison branch."""
         t1 = MagicMock()
         t1.metric_analysis = {"m": {"last": 0.5}}
+        t1.last_result = {"m": 0.5}
         t2 = MagicMock()
         t2.metric_analysis = {"m": {"last": 0.9}}
+        t2.last_result = {"m": 0.9}
         analysis = self._make_analysis(default_metric="m", default_mode="max", trials=[t1, t2])
         best = analysis.get_best_trial("m", "max")
         assert best is t2

@@ -195,12 +195,14 @@ class SearchThread:
         if not self._search_alg:
             return
         if not hasattr(self._search_alg, "_ot_trials") or (trial_id in self._search_alg._ot_trials):
-            metric = self._search_alg.metric
-            valid = not hasattr(self._search_alg, "_ot_trials") or (
-                all(FLOW2._valid_objective(result.get(key)) for key in metric)
-                if isinstance(metric, list)
-                else FLOW2._valid_objective(result.get(metric))
-            )
+            valid = True
+            if hasattr(self._search_alg, "_ot_trials"):
+                metric = self._search_alg.metric
+                valid = (
+                    all(FLOW2._valid_objective(result.get(key)) for key in metric)
+                    if isinstance(metric, list)
+                    else FLOW2._valid_objective(result.get(metric))
+                )
             try:
                 if valid:
                     self._search_alg.on_trial_result(trial_id, result)
