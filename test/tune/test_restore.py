@@ -10,6 +10,117 @@ from flaml import CFO, tune
 from flaml.tune.searcher.suggestion import ConcurrencyLimiter
 
 
+@pytest.mark.parametrize("algorithm", ["BlendSearch", "CFO", "RandomSearch"])
+def test_deferred_searcher_roundtrip_can_be_configured_and_used(algorithm):
+    import pickle
+
+    from flaml.tune.searcher import blendsearch
+
+    searcher = pickle.loads(pickle.dumps(getattr(blendsearch, algorithm)(metric="loss", mode="min")))
+    assert searcher.set_search_properties("loss", "min", {"x": tune.uniform(0, 1)})
+    config = searcher.suggest("restored")
+    assert config is not None
+    searcher.on_trial_complete("restored", {"loss": 1.0, "config": config, "training_iteration": 0})
+
+
+def test_legacy_scalar_history_restores_its_best_observation_and_cost():
+    import pickle
+
+    from flaml.tune.searcher.flow2 import FLOW2
+
+    space, initial = {"x": tune.uniform(0, 1)}, {"x": 0.5}
+    searcher = FLOW2(initial, metric="loss", mode="min", space=space).create(initial, 10.0, 10.0, space)
+    survivor = searcher.suggest("survivor")
+    searcher.suggest("failed")
+    searcher.on_trial_result("survivor", {"loss": 7.0, "time_total_s": 7.0})
+    searcher.on_trial_result("survivor", {"loss": 5.0, "time_total_s": 5.0})
+    searcher._observations["survivor"] = [(7.0, survivor, 7.0), (5.0, survivor, 5.0)]
+    for field in ("_observation_order", "_next_observation_order", "_committed_order", "_committed_observation"):
+        searcher.__dict__.pop(field, None)
+    restored = pickle.loads(pickle.dumps(searcher))
+    restored.on_trial_result("failed", {"loss": 4.0, "time_total_s": 4.0})
+    restored.on_trial_complete("failed", error=True)
+    assert restored.best_config == survivor
+    assert restored.best_obj == 5.0
+    assert restored.cost_incumbent == 5.0
+    restored.on_trial_complete("survivor", {"loss": 5.0, "time_total_s": 5.0})
+    assert restored._committed_observation == (5.0, survivor, 5.0)
+
+
+def test_legacy_flow2_without_observations_accepts_an_unreported_completion():
+    import pickle
+
+    from flaml.tune.searcher.flow2 import FLOW2
+
+    searcher = FLOW2({"x": 0.5}, metric="loss", mode="min", space={"x": tune.uniform(0, 1)})
+    searcher.suggest("unreported")
+    searcher.__dict__.pop("_observations")
+    restored = pickle.loads(pickle.dumps(searcher))
+    restored.on_trial_complete("unreported")
+    config = restored.suggest("successful")
+    assert config is not None
+    restored.on_trial_complete("successful", {"loss": 1.0})
+    assert restored.best_config == config
+
+
+def test_rollback_updates_cost_when_a_survivor_has_the_same_score_and_configuration():
+    from flaml.tune.searcher.flow2 import FLOW2
+
+    space, initial = {"x": tune.uniform(0, 1)}, {"x": 0.5}
+    searcher = FLOW2(initial, metric="loss", mode="min", space=space).create(initial, 10.0, 10.0, space)
+    config = searcher.suggest("failed")
+    searcher.suggest("survivor")
+    searcher._configs["survivor"] = (config.copy(), searcher.step)
+    searcher.on_trial_result("failed", {"loss": 5.0, "time_total_s": 1.0})
+    searcher.on_trial_result("survivor", {"loss": 5.0, "time_total_s": 2.0})
+    searcher.on_trial_complete("failed", error=True)
+    assert searcher.best_config == config
+    assert searcher.best_obj == 5.0
+    assert searcher.cost_incumbent == 2.0
+
+
+def test_ambiguous_legacy_reservations_are_preserved_with_a_warning(caplog):
+    import copy
+    import pickle
+
+    from flaml.tune.searcher.blendsearch import BlendSearch
+
+    searcher = BlendSearch(
+        space={"x": tune.uniform(0, 1)},
+        points_to_evaluate=[{"x": 0.2}, {"x": 0.8}],
+        metric="loss",
+        mode="min",
+    )
+    assert searcher.suggest("first") is not None
+    assert searcher.suggest("second") is not None
+    reserved = copy.deepcopy(searcher._result)
+    searcher.__dict__.pop("_trial_signatures")
+    with caplog.at_level("WARNING"):
+        restored = pickle.loads(pickle.dumps(searcher))
+    assert restored._result == reserved
+    assert set(restored._trial_proposed_by) == {"first", "second"}
+    assert "without recoverable trial identity" in caplog.text
+
+
+@pytest.mark.parametrize("invalid", [None, float("nan")])
+def test_legacy_search_thread_recovers_from_invalid_pickled_statistics(invalid):
+    import pickle
+
+    from flaml.tune.searcher.flow2 import FLOW2
+    from flaml.tune.searcher.search_thread import SearchThread
+
+    searcher = FLOW2({"x": 0.5}, metric="loss", mode="min", space={"x": tune.uniform(0, 1)})
+    thread = SearchThread("min", searcher)
+    thread.obj_best1 = thread.obj_best2 = invalid
+    for field in ("cost_best", "cost_last", "cost_total", "cost_best1", "cost_best2"):
+        setattr(thread, field, None)
+    restored = pickle.loads(pickle.dumps(thread))
+    config = restored.suggest("successful")
+    restored.on_trial_complete("successful", {"loss": 1.0, "config": config, "time_total_s": 1.0})
+    assert restored.obj_best1 == 1.0
+    assert restored.cost_total == 1.0
+
+
 @pytest.mark.parametrize(
     "algorithm,completed,lexicographic",
     [

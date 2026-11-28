@@ -232,7 +232,8 @@ artifacts; explicitly calling `register_automl_pipeline` still registers the req
 Tune preserves the caller's local autolog configuration and propagates those
 options to remote workers without permanently reconfiguring reused workers.
 Remote logging uses the driver's tracking URI, which must be reachable from the
-workers. Each worker trial uses an isolated fluent run stack; unrelated worker runs
+workers. Relative FileStore paths are bound to the driver's absolute store before
+dispatch, without changing the caller's setting. Each worker trial uses an isolated fluent run stack; unrelated worker runs
 are hidden while the objective executes and restored without being ended. Manual
 objectives may create their own fluent runs; FLAML's manual result recording remains
 driver-owned. Unclosed trial-created runs are ended before restoring the worker.
@@ -256,7 +257,9 @@ history-only collection remain available. For an explicitly identified or unique
 attempt that Ray has completed, the driver reconciles a still-running status;
 it retains an observed terminal status and does not finalize unrelated runs.
 Public Ray lifecycle callbacks retain terminal identities even when native `tune.run`
-raises. This also reconciles uniquely owned failed attempts that never delivered a report.
+raises. Successful terminal events also retain accepted metric and configuration
+snapshots, so a failing sibling cannot discard their tracking records.
+This also reconciles uniquely owned failed attempts that never delivered a report.
 Tagged trial association does not depend on worker clock agreement. Local, Spark,
 and native Ray results use the winning trial ID. Local and Ray report-style
 objectives retain their final reported numeric metrics; Spark worker reports are
@@ -294,6 +297,10 @@ framework progress and cannot be the primary objective, including when a
 preconfigured searcher refuses an analysis-metric override.
 Errored trials are not recorded as empty successes. Successful adoption writes each trial's metrics
 once, and secondary cleanup errors do not replace an objective failure.
+AutoML associates winners with their recorded iteration IDs rather than positions
+in a compact run list. A failed configuration does not retire a learner that still
+has configurations to try. Adoption retry slots retain their original run identities,
+and completed parent/name/counter writes are not repeated.
 Remote trials retain their driver's lineage without ending an unrelated active
 worker run. Objective and restoration `RuntimeError`s are not retried as cluster
 failures.
@@ -317,9 +324,26 @@ observations are removed and the search center is recovered from surviving
 observations, including concurrent successful trials. Scalar rollback retains only
 the best committed observation and unfinished trials, with equal scores retaining
 first-observation order. Invalid scalar or lexicographic objective values do not
-become incumbents. Legacy checkpoints initialize missing reservation and ordering
+become incumbents: observations must be numeric and finite; infinite configuration
+targets remain valid sentinels. Last-step selection uses the actual final score,
+while historical scopes retain earlier observations. Lexicographic percentage
+tolerances widen by the magnitude of the score in minimization units, including
+maximization and negative scores. An analysis without an eligible vector has no
+best result or iteration.
+
+Normal batch updates still wait for a full batch. A tuning invocation's final
+tail flush is scoped to its own trial IDs; checkpointing also settles cached
+completions. Failed proposal construction and
+invalid Optuna results receive appropriate terminal states, and storage failures
+are propagated rather than recorded as successful completion. Partial reports
+without a valid optimization score remain in trial history without breaking the
+optimizer's numeric reporting API.
+
+Legacy checkpoints initialize missing reservation and ordering
 state from the information they retained. Lost arrival order cannot be recovered
 exactly, so deterministic reconstruction gives the saved incumbent priority on ties.
+Older multi-report scalar histories retain their best observation and its cost,
+and a searcher serialized before its space is configured remains configurable.
 Unrecoverable in-flight reservations are retained with a warning rather than guessed
 or discarded. Clean local stops must match
 the active local trial; clean Ray exits require an

@@ -316,6 +316,13 @@ def _validate_ray_tracking_uri(uri):
         )
 
 
+def _sqlite_uri_enabled(url):
+    from sqlalchemy.util import asbool
+
+    # Match the dialect's coercion, including tuples produced by repeated uri keys.
+    return asbool(url.query.get("uri", False))
+
+
 def _worker_tracking_uri(uri):
     if urlsplit(uri).scheme.split("+", 1)[0] != "sqlite":
         return uri
@@ -325,7 +332,7 @@ def _worker_tracking_uri(uri):
     filename = url.database
     if not filename or filename == ":memory:":
         return uri
-    sqlite_uri = str(url.query.get("uri", "")).lower() in {"1", "true", "t", "yes", "y", "on"}
+    sqlite_uri = _sqlite_uri_enabled(url)
     if sqlite_uri and filename.startswith("file:"):
         file_uri = urlsplit(filename)
         path = unquote(file_uri.path)
@@ -344,6 +351,18 @@ def _worker_tracking_uri(uri):
 
 
 def _driver_tracking_uri(uri):
+    scheme = urlsplit(uri).scheme
+    if uri != "databricks" and (not scheme or scheme == "file" or ntpath.splitdrive(uri)[0]):
+        from mlflow.utils.file_utils import local_file_uri_to_path
+
+        path = local_file_uri_to_path(uri)
+        if os.path.isabs(path):
+            return uri
+        store = mlflow.MlflowClient(tracking_uri=uri)._tracking_client.store
+        root = getattr(store, "root_directory", None)
+        if root is None:
+            raise ValueError("Cannot resolve the driver's file store; configure an absolute tracking URI.")
+        return Path(root).absolute().as_uri()
     resolved = _worker_tracking_uri(uri)
     if resolved == uri:
         return uri
@@ -363,7 +382,7 @@ def _driver_tracking_uri(uri):
     if not filename or not os.path.isabs(filename):
         raise ValueError("Cannot identify a persistent driver SQLite file; configure an absolute tracking URI.")
     url = make_url(uri)
-    sqlite_uri = str(url.query.get("uri", "")).lower() in {"1", "true", "t", "yes", "y", "on"}
+    sqlite_uri = _sqlite_uri_enabled(url)
     if sqlite_uri and url.database.startswith("file:"):
         original = urlsplit(url.database)
         filename = urlsplit(Path(filename).as_uri())._replace(fragment=original.fragment).geturl()
@@ -444,33 +463,41 @@ def _isolated_worker_mlflow_state(outcome):
     finally:
         errors = []
         status = _trial_terminal_status(primary, outcome)
-        while get_stack():
-            active = get_stack()[-1]
-            try:
-                mlflow.end_run(status=status)
-            except Exception as error:
-                errors.append(error)
-                logger.exception("Failed to end a trial-created worker run.")
-            finally:
-                if get_stack() and get_stack()[-1] is active:
-                    get_stack().pop()
         try:
-            mlflow.set_tracking_uri(previous_uri)
-            restore_environment()
-            _apply_autolog_configurations(previous_registry)
-        except Exception as error:
-            errors.append(error)
-            logger.exception("MLflow worker configuration restoration failed.")
+            while get_stack():
+                active = get_stack()[-1]
+                try:
+                    mlflow.end_run(status=status)
+                except BaseException as error:
+                    errors.append(error)
+                    logger.exception("Failed to end a trial-created worker run.")
+                finally:
+                    if get_stack() and get_stack()[-1] is active:
+                        get_stack().pop()
         finally:
-            AUTOLOGGING_INTEGRATIONS.clear()
-            AUTOLOGGING_INTEGRATIONS.update(previous_registry)
-            fluent._active_experiment_id = previous_experiment
-            restore_environment()
-            set_stack(previous_stack)
-            if callable(getattr(last, "set", None)):
-                last.set(previous_last)
-            else:
-                fluent._last_active_run_id = previous_last
+            try:
+                try:
+                    mlflow.set_tracking_uri(previous_uri)
+                except BaseException as error:
+                    errors.append(error)
+                    logger.exception("MLflow worker tracking restoration failed.")
+                restore_environment()
+                try:
+                    _apply_autolog_configurations(previous_registry)
+                except BaseException as error:
+                    errors.append(error)
+                    logger.exception("MLflow worker configuration restoration failed.")
+            finally:
+                tracking_utils._tracking_uri = previous_uri
+                AUTOLOGGING_INTEGRATIONS.clear()
+                AUTOLOGGING_INTEGRATIONS.update(previous_registry)
+                fluent._active_experiment_id = previous_experiment
+                restore_environment()
+                set_stack(previous_stack)
+                if callable(getattr(last, "set", None)):
+                    last.set(previous_last)
+                else:
+                    fluent._last_active_run_id = previous_last
         if errors and primary is None:
             raise errors[0]
 
@@ -516,7 +543,7 @@ def _mlflow_wrapper(evaluation_func, mlflow_exp_id, mlflow_config=None, extra_ta
                 try:
                     fluent.end_run(status=status)
                     ended_owned |= active.info.run_id == created.info.run_id
-                except Exception as error:
+                except BaseException as error:
                     errors.append(error)
                     logger.exception("Failed to terminate a trial-created MLflow run.")
                 finally:
@@ -527,7 +554,7 @@ def _mlflow_wrapper(evaluation_func, mlflow_exp_id, mlflow_config=None, extra_ta
                     fallback_status = "FAILED" if status == "FAILED" or primary is None else "FINISHED"
                     if fallback_status == "FAILED" or client.get_run(created.info.run_id).info.status == "RUNNING":
                         client.set_terminated(created.info.run_id, status=fallback_status)
-                except Exception as error:
+                except BaseException as error:
                     errors.append(error)
                     logger.exception("Failed to finalize the owned MLflow trial run.")
             if errors and primary is None:
@@ -640,9 +667,12 @@ class MLflowIntegration:
         self._native_ray = False
         self._unresolved_native_trials = {}
         self._pending_native_runs = {}
+        self._pending_native_results = {}
         self.manual_run_ids = []
         self.manual_run_ids_by_trial = {}
+        self.manual_run_ids_by_iteration = {}
         self._adopted_run_ids = set()
+        self._adoption_slots = {}
         self.has_summary = False
         self.has_model = False
         self.only_history = only_history
@@ -820,8 +850,9 @@ class MLflowIntegration:
         self.mlflow_client.log_batch(run_id=target_id, metrics=_metrics, params=[], tags=_tags)
         return f"Successfully copy_mlflow_run run_id {src_id} to run_id {target_id}"
 
-    def _record_native_trial(self, trial, status):
-        from flaml.tune.tune import _MLFLOW_RUN_ID
+    def _record_native_trial(self, trial, status, metric=None):
+        from flaml.tune.trial import _copy_result
+        from flaml.tune.tune import _MLFLOW_RUN_ID, _reported_trial_metrics
 
         trial_id = getattr(trial, "trial_id", None)
         if (
@@ -837,6 +868,17 @@ class MLflowIntegration:
             self.__dict__.setdefault("_pending_native_runs", {})[run_id] = (trial_id, status)
         elif run_id is None:
             self.__dict__.setdefault("_unresolved_native_trials", {})[trial_id] = status
+        pending = self.__dict__.setdefault("_pending_native_results", {})
+        if status == "ERROR":
+            pending.pop(trial_id, None)
+        elif trial.last_result and (run_id is None or isinstance(run_id, str) and run_id):
+            snapshot = SimpleNamespace(
+                trial_id=trial_id,
+                status=status,
+                config=_copy_result(trial.config),
+                last_result=_copy_result(_reported_trial_metrics(trial.last_result, metric)),
+            )
+            pending[trial_id] = (snapshot, metric, run_id)
 
     def _finalize_native_trial(self, trial, run_id, *, run=None):
         status = getattr(trial, "status", None)
@@ -919,6 +961,7 @@ class MLflowIntegration:
 
         self.infos.append(info)
         self._recorded_trials.append(trial)
+        getattr(self, "_pending_native_results", {}).pop(str(trial_id), None)
 
         if not self.autolog and not self.manual_log:
             return
@@ -1241,6 +1284,7 @@ class MLflowIntegration:
                     if hasattr(search_state, "trial_model"):
                         search_state.trial_model = None
                 self.manual_run_ids.append(child_run.info.run_id)
+                self.__dict__.setdefault("manual_run_ids_by_iteration", {})[automl._track_iter] = child_run.info.run_id
             self.child_counter += 1
         kusto_logger.info(f"Trial-state logging finished: iteration={automl._track_iter}, elapsed={time.time() - _st}")
         return f"Successfully record_state iteration {automl._track_iter}"
@@ -1265,7 +1309,19 @@ class MLflowIntegration:
             self.adopt_children(automl)
 
         if self.manual_log:
-            best_mlflow_run_id = self.manual_run_ids[automl._best_iteration]
+            by_iteration = getattr(self, "manual_run_ids_by_iteration", None)
+            iteration = automl._best_iteration
+            if by_iteration:
+                best_mlflow_run_id = by_iteration.get(iteration)
+            else:
+                best_mlflow_run_id = (
+                    self.manual_run_ids[iteration]
+                    if isinstance(iteration, int) and 0 <= iteration < len(self.manual_run_ids)
+                    else None
+                )
+            if best_mlflow_run_id is None:
+                logger.warning("Cannot associate the best AutoML iteration with a recorded run.")
+                return
             # A late trial-metadata write must not reset the winning run's tag.
             wait(tuple(self.futures))
             best_run_name = self.mlflow_client.get_run(best_mlflow_run_id).info.run_name
@@ -1434,6 +1490,8 @@ class MLflowIntegration:
             if not owner:
                 logger.warning("Skipping MLflow child adoption without an ownership marker.")
                 return
+            for trial, metric, run_id in list(getattr(self, "_pending_native_results", {}).values()):
+                self.record_trial(trial.last_result, trial, metric, run_id=run_id)
             pending = getattr(self, "_pending_native_runs", {})
             for run_id, (trial_id, status) in list(pending.items()):
                 self._finalize_native_trial(SimpleNamespace(trial_id=trial_id, status=status), run_id)
@@ -1452,6 +1510,7 @@ class MLflowIntegration:
             adopted = getattr(self, "_adopted_run_ids", None)
             if adopted is None:
                 self._adopted_run_ids = adopted = set()
+            slots = self.__dict__.setdefault("_adoption_slots", {})
 
             owned_runs = [
                 run
@@ -1526,6 +1585,8 @@ class MLflowIntegration:
 
                 if use_trial_identity and matched is None:
                     continue
+                if not use_trial_identity:
+                    info_index = slots.setdefault(child_run_id, len(slots))
 
                 try:
                     child_run = self.mlflow_client.get_run(child_run_id)
@@ -1553,7 +1614,7 @@ class MLflowIntegration:
                         child_run_parent_id is None or child_run_parent_id == self.parent_run_id,
                     ]
                 ):
-                    if self.parent_run_id is not None:
+                    if self.parent_run_id is not None and child_run_id not in adopted:
                         self.mlflow_client.set_tag(
                             child_run_id,
                             "mlflow.parentRunId",

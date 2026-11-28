@@ -387,7 +387,10 @@ def test_parallel_tune_adoption_joins_trial_identity_not_start_order(monkeypatch
 
 
 @pytest.mark.parametrize("objective_fails", [False, True])
-def test_remote_restore_failure_does_not_replace_an_objective_error(tracking, monkeypatch, objective_fails):
+@pytest.mark.parametrize("restoration_error", [RuntimeError, KeyboardInterrupt, SystemExit])
+def test_remote_restore_failure_does_not_replace_an_objective_error(
+    tracking, monkeypatch, objective_fails, restoration_error
+):
     from mlflow.utils.autologging_utils import AUTOLOGGING_INTEGRATIONS
 
     import flaml.fabric.mlflow as module
@@ -400,13 +403,35 @@ def test_remote_restore_failure_does_not_replace_an_objective_error(tracking, mo
     wrapped = module._mlflow_wrapper(objective, None)
     before = copy.deepcopy(AUTOLOGGING_INTEGRATIONS)
     monkeypatch.setattr("socket.gethostname", lambda: "different-worker")
-    apply = Mock(side_effect=[None, RuntimeError("restore failed")])
+    apply = Mock(side_effect=[None, restoration_error("restore failed")])
     monkeypatch.setattr(module, "_apply_autolog_configurations", apply)
-    expected = ValueError if objective_fails else RuntimeError
+    expected = ValueError if objective_fails else restoration_error
     with pytest.raises(expected, match="original objective error" if objective_fails else "restore failed"):
         wrapped({})
     assert apply.call_count == 2
     assert AUTOLOGGING_INTEGRATIONS == before
+
+
+def test_shared_backend_fixture_restores_borrowed_state_after_scope_exit(tracking, monkeypatch, tmp_path):
+    from test._mlflow_test_utils import isolated_mlflow_state
+
+    from mlflow.tracking import fluent
+    from mlflow.tracking._tracking_service import utils
+    from mlflow.utils.autologging_utils import AUTOLOGGING_INTEGRATIONS
+
+    mlflow.sklearn.autolog(log_models=False, silent=True)
+    with mlflow.start_run() as parent:
+        before = (utils._tracking_uri, fluent._active_experiment_id, copy.deepcopy(AUTOLOGGING_INTEGRATIONS))
+        with isolated_mlflow_state(mlflow, monkeypatch, clear_autologging=True):
+            assert mlflow.active_run() is None
+            mlflow.set_tracking_uri((tmp_path / "isolated").as_uri())
+            mlflow.set_experiment("isolated")
+            created = mlflow.start_run()
+            isolated = mlflow.MlflowClient()
+        assert (utils._tracking_uri, fluent._active_experiment_id, AUTOLOGGING_INTEGRATIONS) == before
+        assert mlflow.active_run() is parent
+        assert tracking.get_run(parent.info.run_id).info.status == "RUNNING"
+        assert isolated.get_run(created.info.run_id).info.status == "FINISHED"
 
 
 def test_new_winning_learner_does_not_clean_retained_model_history():
@@ -733,9 +758,20 @@ def test_native_ray_accepts_transactional_or_service_tracking(uri):
 
 
 @pytest.mark.parametrize(
-    "uri", ["sqlite:///tracking.db", "sqlite:///file:tracking%20%23.db?mode=rwc&uri=true", "absolute-file"]
+    "uri,change_driver_directory",
+    [
+        (uri, changed)
+        for uri in (
+            "sqlite:///tracking.db",
+            "sqlite:///file:tracking%20%23.db?mode=rwc&uri=true",
+            "sqlite:///file:tracking.db?mode=rwc&uri=false&uri=true",
+            "sqlite:///file:tracking.db?mode=rwc&uri=true&uri=false",
+            "absolute-file",
+        )
+        for changed in (False, True)
+    ]
+    + [("relative-file-store", False)],
 )
-@pytest.mark.parametrize("change_driver_directory", [False, True])
 def test_sqlite_worker_tracking_uses_the_driver_database(tracking, tmp_path, monkeypatch, uri, change_driver_directory):
     import json
     import subprocess
@@ -753,6 +789,8 @@ def test_sqlite_worker_tracking_uses_the_driver_database(tracking, tmp_path, mon
     monkeypatch.chdir(driver)
     if uri == "absolute-file":
         uri = f"sqlite:///{(driver / 'tracking.db').as_uri()}?mode=rwc&uri=true"
+    elif uri == "relative-file-store":
+        uri = f"tracking-{uuid4().hex}"
     else:
         uri = uri.replace("tracking", f"tracking-{uuid4().hex}", 1)
     resolved = _worker_tracking_uri(uri)
@@ -794,6 +832,36 @@ def test_sqlite_worker_tracking_uses_the_driver_database(tracking, tmp_path, mon
         assert run.data.metrics == {"loss": 2.0}
         assert mlflow.get_tracking_uri() == uri
         assert mlflow.active_run().info.run_id == parent.info.run_id
+
+
+@pytest.mark.parametrize("failure", ["missing_engine", "noncallable_connect", "empty_file", "relative_file"])
+def test_driver_store_resolution_fails_closed_without_an_absolute_persistent_database(monkeypatch, failure):
+    from contextlib import nullcontext
+
+    from flaml.fabric.mlflow import _driver_tracking_uri
+
+    store = SimpleNamespace()
+    if failure != "missing_engine":
+        engine = store.engine = Mock()
+        if failure == "noncallable_connect":
+            engine.connect = None
+        else:
+            connection = Mock()
+            connection.exec_driver_sql.return_value = [(0, "main", "" if failure == "empty_file" else "relative.db")]
+            engine.connect.return_value = nullcontext(connection)
+    monkeypatch.setattr(
+        mlflow, "MlflowClient", Mock(return_value=SimpleNamespace(_tracking_client=SimpleNamespace(store=store)))
+    )
+    with pytest.raises(ValueError, match="absolute tracking URI"):
+        _driver_tracking_uri("sqlite:///tracking.db")
+
+
+def test_non_ray_memory_vfs_remains_an_unchanged_driver_setting():
+    from flaml.fabric.mlflow import _driver_tracking_uri, _worker_tracking_uri
+
+    uri = "sqlite:///file:ephemeral?vfs=memdb&uri=true"
+    assert _worker_tracking_uri(uri) == uri
+    assert _driver_tracking_uri(uri) == uri
 
 
 def test_file_store_ray_logging_is_rejected_before_integration_or_evaluation(tracking, monkeypatch):
@@ -1030,6 +1098,13 @@ def test_ordered_adoption_keeps_freshly_skipped_runs_in_their_original_slots(tra
             assert winner.data.tags["flaml.child_counter"] == "1"
             assert result.best_run_id == run_ids[1]
             assert result.best_run_name == winner.info.run_name == "parent_child_1"
+            monkeypatch.setattr(integration, "_runs_for_adoption", lookup)
+            tracking.set_tag(run_ids[1], "mlflow.runName", "caller-renamed")
+            integration.adopt_children(result)
+            winner = tracking.get_run(run_ids[1])
+            assert winner.data.tags["flaml.child_counter"] == "1"
+            assert winner.info.run_name == result.best_run_name == "caller-renamed"
+            assert len(tracking.get_metric_history(run_ids[1], "loss")) == 1
         skipped = tracking.get_run(run_ids[0])
         assert not skipped.data.metrics
         assert "learner" not in skipped.data.params
@@ -1053,6 +1128,85 @@ def test_adopted_winner_exposes_its_successfully_assigned_run_name(tracking, mon
             verbose=0,
         )
     assert result.best_run_name == tracking.get_run(result.best_run_id).info.run_name == "parent_child_0"
+
+
+def test_successful_native_event_keeps_its_snapshot_when_an_experiment_raises(tracking):
+    from flaml.fabric.mlflow import MLflowIntegration
+    from flaml.tune.tune import _MLFLOW_RUN_ID
+
+    with mlflow.start_run():
+        integration = MLflowIntegration("tune")
+        integration.autolog, integration.manual_log, integration._native_ray = True, False, True
+        owned = tracking.create_run(
+            integration.experiment_id, tags={**integration.extra_tag, "flaml.trial_id": "successful"}
+        ).info.run_id
+        trial = SimpleNamespace(
+            trial_id="successful",
+            status="TERMINATED",
+            config={"x": 1},
+            last_result={"loss": 1.0, _MLFLOW_RUN_ID: owned, "training_iteration": 1},
+        )
+        integration._record_native_trial(trial, "TERMINATED", metric="loss")
+        assert tracking.get_run(owned).info.status == "RUNNING"
+        trial.config["x"] = 99
+        trial.last_result["loss"] = 99.0
+        integration.adopt_children()
+        integration.adopt_children()
+        stored = tracking.get_run(owned)
+        assert stored.info.status == "FINISHED"
+        assert stored.data.params == {"x": "1"}
+        assert stored.data.metrics == {"loss": 1.0}
+        assert len(tracking.get_metric_history(owned, "loss")) == 1
+        assert len(integration.infos) == 1
+
+
+@pytest.mark.parametrize("failed_iteration", [0, 1])
+def test_automl_failed_iteration_keeps_later_trials_and_the_correct_tracked_winner(
+    tracking, monkeypatch, failed_iteration
+):
+    from sklearn.datasets import load_iris
+
+    from flaml import tune
+
+    original = tune.run
+    visited = []
+
+    def completed_with_error(*args, **kwargs):
+        result = original(*args, **kwargs)
+        if len(visited) == failed_iteration:
+            result.trials[-1].set_status("ERROR")
+        visited.append(result.trials[-1].config["n_estimators"])
+        return result
+
+    monkeypatch.setattr(tune, "run", completed_with_error)
+    mlflow.sklearn.autolog(log_models=False, silent=True)
+    X, y = load_iris(return_X_y=True)
+    with mlflow.start_run() as parent:
+        automl = AutoML()
+        automl.fit(
+            X,
+            y,
+            estimator_list=["rf"],
+            max_iter=3,
+            n_jobs=1,
+            verbose=0,
+            retrain_full=False,
+            eval_method="holdout",
+            metric=lambda X, y, estimator, *args, **kwargs: (
+                {4: 0.4, 8: 0.8, 16: 0.1}[estimator.params["n_estimators"]],
+                {},
+            ),
+            starting_points={
+                "rf": [{"n_estimators": value, "max_leaves": 4, "max_features": 1.0} for value in (4, 8, 16)]
+            },
+        )
+        assert visited == [4, 8, 16]
+        assert automl.best_loss == 0.1
+        winner = tracking.get_run(automl.best_run_id)
+        assert winner.data.params["n_estimators"] == "16"
+        assert winner.data.metrics["validation_loss"] == 0.1
+        assert len(automl.mlflow_integration.manual_run_ids) == 2
+        assert mlflow.active_run().info.run_id == parent.info.run_id
 
 
 @pytest.mark.parametrize("reported", [False, True])
@@ -1577,7 +1731,10 @@ def test_remote_trial_uses_driver_tracking_store_and_restores_worker_store(
 
 
 @pytest.mark.parametrize("objective_fails", [False, True])
-def test_objective_error_survives_fluent_run_termination_failure(tracking, monkeypatch, objective_fails):
+@pytest.mark.parametrize("termination_error", [RuntimeError, KeyboardInterrupt, SystemExit])
+def test_objective_error_survives_fluent_run_termination_failure(
+    tracking, monkeypatch, objective_fails, termination_error
+):
     from flaml.fabric.mlflow import _mlflow_wrapper
 
     def objective(config):
@@ -1589,13 +1746,13 @@ def test_objective_error_survives_fluent_run_termination_failure(tracking, monke
 
     def failing_end(*args, **kwargs):
         end_run(*args, **kwargs)
-        raise RuntimeError("secondary termination error")
+        raise termination_error("secondary termination error")
 
     with mlflow.start_run() as parent:
         wrapped = _mlflow_wrapper(objective, parent.info.experiment_id, autolog=True)
         with monkeypatch.context() as scoped:
             scoped.setattr(mlflow.tracking.fluent, "end_run", failing_end)
-            error = ValueError if objective_fails else RuntimeError
+            error = ValueError if objective_fails else termination_error
             message = "primary objective error" if objective_fails else "secondary termination error"
             with pytest.raises(error, match=message):
                 wrapped({})
@@ -2071,9 +2228,9 @@ def test_remote_manual_objective_hides_and_restores_the_last_active_run(tracking
 
 
 @pytest.mark.parametrize("outcome", ["exception", "empty"])
-@pytest.mark.parametrize("termination_fails", [False, True])
+@pytest.mark.parametrize("termination_error", [None, RuntimeError, KeyboardInterrupt, SystemExit])
 def test_remote_manual_failure_preserves_worker_state_and_primary_errors(
-    tracking, monkeypatch, tmp_path, outcome, termination_fails
+    tracking, monkeypatch, tmp_path, outcome, termination_error
 ):
     from flaml.fabric.mlflow import _mlflow_wrapper
 
@@ -2088,23 +2245,27 @@ def test_remote_manual_failure_preserves_worker_state_and_primary_errors(
 
     wrapped = _mlflow_wrapper(objective, "0")
     mlflow.set_tracking_uri((tmp_path / "worker").as_uri())
+    worker_uri = mlflow.get_tracking_uri()
     worker_client = mlflow.MlflowClient()
     try:
         with mlflow.start_run() as worker:
             monkeypatch.setattr("socket.gethostname", lambda: "manual-failure-worker")
-            if termination_fails:
-                monkeypatch.setattr(mlflow, "end_run", Mock(side_effect=RuntimeError("secondary termination failure")))
+            if termination_error:
+                monkeypatch.setattr(
+                    mlflow, "end_run", Mock(side_effect=termination_error("secondary termination failure"))
+                )
             if outcome == "exception":
                 with pytest.raises(ValueError, match="primary manual failure"):
                     wrapped({})
-            elif termination_fails:
-                with pytest.raises(RuntimeError, match="secondary termination failure"):
+            elif termination_error:
+                with pytest.raises(termination_error, match="secondary termination failure"):
                     wrapped({})
             else:
                 assert wrapped({}) == {}
             assert mlflow.active_run().info.run_id == worker.info.run_id
+            assert mlflow.get_tracking_uri() == worker_uri
             assert worker_client.get_run(worker.info.run_id).info.status == "RUNNING"
-        assert tracking.get_run(created[0]).info.status == ("RUNNING" if termination_fails else "FAILED")
+        assert tracking.get_run(created[0]).info.status == ("RUNNING" if termination_error else "FAILED")
     finally:
         mlflow.set_tracking_uri(driver_uri)
 

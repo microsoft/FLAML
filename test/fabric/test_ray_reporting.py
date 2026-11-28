@@ -21,17 +21,11 @@ def _ray_storage(tmp_path):
 
 @contextmanager
 def _transactional_tracking(mlflow, monkeypatch, tmp_path, uri_kind="absolute"):
-    from mlflow.tracking import fluent
-    from mlflow.tracking._tracking_service import utils as tracking_utils
+    from test._mlflow_test_utils import isolated_mlflow_state
 
-    previous_uri = tracking_utils._tracking_uri
-    previous_environment_uri = os.environ.get("MLFLOW_TRACKING_URI")
-    last = fluent._last_active_run_id
-    previous_last = last.get() if callable(getattr(last, "get", None)) else last
-    with monkeypatch.context() as state:
+    with isolated_mlflow_state(mlflow, monkeypatch), monkeypatch.context() as state:
         if uri_kind != "absolute":
             state.chdir(tmp_path)
-        state.setattr(fluent, "_active_experiment_id", None)
         state.delenv("MLFLOW_EXPERIMENT_NAME", raising=False)
         state.delenv("MLFLOW_RUN_ID", raising=False)
         # MLflow caches stores by URI, not by the current working directory.
@@ -42,21 +36,10 @@ def _transactional_tracking(mlflow, monkeypatch, tmp_path, uri_kind="absolute"):
             "file": f"sqlite:///file:{relative_name}?mode=rwc&uri=true",
             "directory": (tmp_path / "tracking").as_uri(),
         }[uri_kind]
-        try:
-            mlflow.set_tracking_uri(uri)
-            experiment = mlflow.create_experiment("native-ray", artifact_location=(tmp_path / "artifacts").as_uri())
-            state.setenv("MLFLOW_EXPERIMENT_ID", experiment)
-            yield experiment
-        finally:
-            mlflow.set_tracking_uri(previous_uri)
-            if previous_environment_uri is None:
-                os.environ.pop("MLFLOW_TRACKING_URI", None)
-            else:
-                os.environ["MLFLOW_TRACKING_URI"] = previous_environment_uri
-            if callable(getattr(last, "set", None)):
-                last.set(previous_last)
-            else:
-                fluent._last_active_run_id = previous_last
+        mlflow.set_tracking_uri(uri)
+        experiment = mlflow.create_experiment("native-ray", artifact_location=(tmp_path / "artifacts").as_uri())
+        state.setenv("MLFLOW_EXPERIMENT_ID", experiment)
+        yield experiment
 
 
 @pytest.fixture(scope="module")
@@ -208,6 +191,7 @@ def test_native_ray_mlflow_associates_returned_and_reported_objectives(
                         continue
                     child = by_trial[trial.trial_id]
                     assert child.data.metrics == {"loss": float(trial.config["x"])}
+                    assert len(client.get_metric_history(child.info.run_id, "loss")) == 1
                     assert child.data.params["enabled"] == "True"
                     assert child.data.params["x"] == str(trial.config["x"])
                     if autolog:
@@ -801,6 +785,53 @@ def test_native_automl_worker_logging_uses_the_driver_store(ray_workers, tmp_pat
         assert mlflow.active_run().info.run_id == parent.info.run_id
 
 
+def test_native_raising_experiment_preserves_successful_sibling_metrics(ray_workers, tmp_path, monkeypatch):
+    from unittest.mock import patch
+
+    import mlflow
+    from mlflow.utils.autologging_utils import AUTOLOGGING_INTEGRATIONS
+    from ray.tune.error import TuneError
+
+    from flaml import tune
+
+    def objective(config):
+        if config["x"] == 2:
+            raise ValueError("expected sibling failure")
+        return {"loss": 1.0}
+
+    monkeypatch.setenv("FLAML_FABRIC_RUNTIME", "false")
+    with _transactional_tracking(mlflow, monkeypatch, tmp_path) as experiment, patch.dict(
+        AUTOLOGGING_INTEGRATIONS, {}, clear=True
+    ):
+        mlflow.sklearn.autolog(log_models=False, silent=True)
+        with mlflow.start_run(experiment_id=experiment) as parent:
+            with pytest.raises(TuneError):
+                tune.run(
+                    objective,
+                    config={"x": tune.choice([1, 2])},
+                    points_to_evaluate=[{"x": 1}, {"x": 2}],
+                    metric="loss",
+                    mode="min",
+                    num_samples=2,
+                    use_ray=True,
+                    raise_on_failed_trial=True,
+                    max_failures=0,
+                    verbose=0,
+                    time_budget_s=90,
+                    **_ray_storage(tmp_path),
+                )
+            client = mlflow.MlflowClient()
+            runs = client.search_runs([experiment], filter_string=f"tags.`mlflow.parentRunId` = '{parent.info.run_id}'")
+            assert len(runs) == 2
+            successful = [run for run in runs if run.info.status == "FINISHED"]
+            assert len(successful) == 1
+            assert successful[0].data.metrics == {"loss": 1.0}
+            assert successful[0].data.params == {"x": "1"}
+            assert len(client.get_metric_history(successful[0].info.run_id, "loss")) == 1
+            assert len([run for run in runs if run.info.status == "FAILED"]) == 1
+            assert mlflow.active_run().info.run_id == parent.info.run_id
+
+
 def test_local_tuning_uses_the_objective_inside_a_retained_ray_limiter():
     from ray import tune as native
 
@@ -818,6 +849,44 @@ def test_local_tuning_uses_the_objective_inside_a_retained_ray_limiter():
     settings = dict(search_alg=limiter, num_samples=1, mlflow_logging=False, verbose=0)
     tune.run(lambda config: {"loss": 1.0}, config={"x": native.uniform(0, 1)}, metric="loss", mode="min", **settings)
     assert tune.run(lambda config: {"loss": 2.0}, **settings).best_result["loss"] == 2.0
+
+
+def test_visualization_preserves_ray_numeric_domains():
+    from test.fabric.test_visualization_contracts import history_result
+    from types import SimpleNamespace
+
+    from ray import tune as ray_tune
+
+    from flaml.fabric.visualization import optuna_space
+
+    result = history_result()
+    result._search_states = {
+        "arima": SimpleNamespace(search_space={"integer": ray_tune.randint(1, 5), "real": ray_tune.uniform(0.0, 1.0)})
+    }
+    converted = optuna_space(result)
+    assert set(converted) == {"integer", "real"}
+    assert converted["integer"].high == 4
+
+
+@pytest.mark.parametrize("score,expected_state", [(None, "PRUNED"), (float("nan"), "FAIL")])
+def test_native_optuna_thread_ignores_partial_reports_and_settles_invalid_scores(score, expected_state):
+    from ray import tune as ray_tune
+
+    if Version(ray.__version__) < Version("2"):
+        from ray.tune.suggest.optuna import OptunaSearch
+    else:
+        from ray.tune.search.optuna import OptunaSearch
+
+    from flaml.tune.searcher.search_thread import SearchThread
+
+    space = {"x": ray_tune.uniform(0, 1)}
+    searcher = OptunaSearch(space, metric="loss", mode="min")
+    searcher.space = space
+    thread = SearchThread("min", searcher)
+    thread.suggest("trial")
+    thread.on_trial_result("trial", {"memory": 1.0, "training_iteration": 0})
+    thread.on_trial_complete("trial", {"loss": score})
+    assert searcher._ot_study.trials[0].state.name == expected_state
 
 
 def test_native_ray_reuses_the_objective_inside_retained_native_limiters(ray_workers, tmp_path):

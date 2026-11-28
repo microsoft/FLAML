@@ -1,5 +1,6 @@
 import importlib
 from test._artifact_paths import artifact_path
+from test._mlflow_test_utils import isolated_mlflow_state
 from uuid import uuid4
 
 import pytest
@@ -25,19 +26,7 @@ skip_spark = importlib.util.find_spec("pyspark") is None
 @pytest.fixture(autouse=True, params=["false", "true"], ids=["public", "fabric"])
 def _runtime_namespace(request, monkeypatch):
     monkeypatch.setenv("FLAML_FABRIC_RUNTIME", request.param)
-    yield
-    mlflow.autolog(disable=True)
-    while mlflow.active_run() is not None:
-        mlflow.end_run()
-
-
-@pytest.fixture
-def _isolated_autologging():
-    from unittest.mock import patch
-
-    from mlflow.utils.autologging_utils import AUTOLOGGING_INTEGRATIONS
-
-    with patch.dict(AUTOLOGGING_INTEGRATIONS, {}, clear=True):
+    with isolated_mlflow_state(mlflow, monkeypatch, clear_autologging=True):
         yield
 
 
@@ -227,7 +216,7 @@ def test_reported_spark_objectives_keep_latest_metric_and_trial_identity(autolog
             assert set(accepted_run_ids) == {run.info.run_id for run in children}
 
 
-def test_automl_spark_workers_use_the_driver_store_and_isolate_autologging(_isolated_autologging, monkeypatch):
+def test_automl_spark_workers_use_the_driver_store_and_isolate_autologging(monkeypatch, tmp_path):
     import copy
 
     from joblib import wrap_non_picklable_objects
@@ -243,9 +232,14 @@ def test_automl_spark_workers_use_the_driver_store_and_isolate_autologging(_isol
         mlflow.log_metric("automl_spark_worker_probe", 73.0)
         return float(estimator.params["n_estimators"]), {}
 
+    context = pyspark.sql.SparkSession.builder.getOrCreate().sparkContext
+    worker_stores = context.parallelize([0, 1], 2).map(lambda _: mlflow.get_tracking_uri()).collect()
+    driver_uri = (tmp_path / "driver-tracking").as_uri()
+    assert all(uri != driver_uri for uri in worker_stores)
+    mlflow.set_tracking_uri(driver_uri)
     monkeypatch.setenv("FLAML_MAX_CONCURRENT", "2")
     experiment = mlflow.set_experiment(f"automl-spark-workers-{uuid4().hex}")
-    mlflow.sklearn.autolog(log_models=False, silent=True)
+    mlflow.sklearn.autolog(log_models=True, silent=True)
     configurations = copy.deepcopy(AUTOLOGGING_INTEGRATIONS)
     X, y = load_diabetes(return_X_y=True, as_frame=True)
     with mlflow.start_run() as parent:
@@ -274,16 +268,40 @@ def test_automl_spark_workers_use_the_driver_store_and_isolate_autologging(_isol
         )
         assert automl.model is not None and automl.best_config["n_estimators"] == 4
         client = mlflow.MlflowClient()
-        diagnostics = [
-            run
-            for run in client.search_runs([experiment.experiment_id])
-            if run.data.metrics.get("automl_spark_worker_probe") == 73.0
-        ]
+        runs = client.search_runs([experiment.experiment_id])
+        diagnostics = [run for run in runs if run.data.metrics.get("automl_spark_worker_probe") == 73.0]
         assert len(diagnostics) == 2
         assert all(run.info.status == "FINISHED" for run in diagnostics)
         assert all(not client.list_artifacts(run.info.run_id) for run in diagnostics)
+        assert {run.info.run_id for run in runs} == {
+            parent.info.run_id,
+            *(run.info.run_id for run in diagnostics),
+            *automl.mlflow_integration.manual_run_ids,
+        }
         assert mlflow.active_run().info.run_id == parent.info.run_id
-        assert AUTOLOGGING_INTEGRATIONS == configurations
+        assert {name: options for name, options in AUTOLOGGING_INTEGRATIONS.items() if options} == {
+            name: options for name, options in configurations.items() if options
+        }
+
+
+def test_runtime_fixture_restores_configuration_after_its_entire_scope(monkeypatch, tmp_path):
+    import copy
+    from contextlib import contextmanager
+    from types import SimpleNamespace
+
+    from mlflow.tracking import fluent
+    from mlflow.tracking._tracking_service import utils
+    from mlflow.utils.autologging_utils import AUTOLOGGING_INTEGRATIONS
+
+    mlflow.sklearn.autolog(log_models=False, silent=True)
+    before = (utils._tracking_uri, fluent._active_experiment_id, copy.deepcopy(AUTOLOGGING_INTEGRATIONS))
+    fixture = contextmanager(_runtime_namespace.__wrapped__)
+    with monkeypatch.context() as state:
+        with fixture(SimpleNamespace(param="true"), state):
+            mlflow.set_tracking_uri((tmp_path / "other-store").as_uri())
+            mlflow.set_experiment("different-experiment")
+            mlflow.autolog(disable=True)
+    assert (utils._tracking_uri, fluent._active_experiment_id, AUTOLOGGING_INTEGRATIONS) == before
 
 
 def _test_automl_sparkdata(is_autolog, is_parent_run):

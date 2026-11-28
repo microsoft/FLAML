@@ -34,6 +34,7 @@ from flaml.fabric.logger import init_kusto_logger
 from flaml.fabric.telemetry import log_telemetry
 from flaml.tune.spark.utils import PySparkOvertimeMonitor, check_spark
 
+from ._objectives import _is_valid_score, _lexico_best_index
 from .analysis import ExperimentAnalysis as LocalExperimentAnalysis
 from .logger import logger, logger_formatter
 from .result import (
@@ -275,59 +276,20 @@ class ExperimentAnalysis(EA):
         else:
             return self.get_best_config(self.default_metric, self.default_mode)
 
-    def lexico_best(self, trials):
+    def lexico_best(self, trials, filter_nan_and_inf=True):
         metrics = self.lexico_objectives["metrics"]
         results = {
             index: trial.last_result
             for index, trial in enumerate(trials)
             if trial.last_result
             and getattr(trial, "status", None) != Trial.ERROR
-            and all(
-                trial.last_result.get(metric) is not None and not np.isnan(trial.last_result[metric])
-                for metric in metrics
-            )
+            and all(_is_valid_score(trial.last_result.get(metric), finite=filter_nan_and_inf) for metric in metrics)
         }
         if not results:
             return None
-        modes = self.lexico_objectives["modes"]
-        f_best = {}
         keys = list(results.keys())
-        length = len(keys)
-        histories = defaultdict(list)
-        for time_index in range(length):
-            for objective, mode in zip(metrics, modes):
-                histories[objective].append(
-                    results[keys[time_index]][objective] if mode == "min" else -results[keys[time_index]][objective]
-                )
-        obj_initial = self.lexico_objectives["metrics"][0]
-        feasible_index = np.array([*range(len(histories[obj_initial]))])
-        for k_metric, k_mode in zip(self.lexico_objectives["metrics"], self.lexico_objectives["modes"]):
-            k_values = np.array(histories[k_metric])
-            k_target = (
-                -self.lexico_objectives["targets"][k_metric]
-                if k_mode == "max"
-                else self.lexico_objectives["targets"][k_metric]
-            )
-            feasible_value = k_values.take(feasible_index)
-            f_best[k_metric] = np.min(feasible_value)
-
-            feasible_index_filter = np.where(
-                feasible_value
-                <= max(
-                    (
-                        f_best[k_metric] + self.lexico_objectives["tolerances"][k_metric]
-                        if not isinstance(self.lexico_objectives["tolerances"][k_metric], str)
-                        else f_best[k_metric]
-                        * (1 + 0.01 * float(self.lexico_objectives["tolerances"][k_metric].replace("%", "")))
-                    ),
-                    k_target,
-                )
-            )[0]
-            feasible_index = feasible_index.take(feasible_index_filter)
-            if not len(feasible_index):
-                return None
-        best_trial = trials[keys[feasible_index[-1]]]
-        return best_trial
+        best = _lexico_best_index(list(results.values()), self.lexico_objectives)
+        return trials[keys[best]] if best is not None else None
 
     def get_best_trial(
         self,
@@ -337,22 +299,22 @@ class ExperimentAnalysis(EA):
         filter_nan_and_inf: bool = True,
     ) -> Optional[Trial]:
         if self.lexico_objectives is not None:
-            best_trial = self.lexico_best(self.trials)
+            best_trial = self.lexico_best(self.trials, filter_nan_and_inf)
         else:
             best_trial = LocalExperimentAnalysis.get_best_trial(self, metric, mode, scope, filter_nan_and_inf)
         return best_trial
 
     @property
     def best_result(self) -> Dict:
-        if self.lexico_best is None:
-            return super().best_result
-        else:
-            return self.best_trial.last_result
+        best_trial = self.best_trial
+        return best_trial.last_result if best_trial is not None else None
 
     @property
-    def best_iteration(self) -> List[str]:
+    def best_iteration(self) -> Optional[int]:
         """Help better navigate"""
         best_trial = self.best_trial
+        if best_trial is None:
+            return None
         best_trial_id = best_trial.trial_id
         for i, trial in enumerate(self.trials):
             if trial.trial_id == best_trial_id:
@@ -459,7 +421,7 @@ def report(_metric=None, **kwargs):
         raise StopIteration
 
 
-def _unwrap_searcher(searcher):
+def _searcher_chain(searcher):
     from .searcher.suggestion import ConcurrencyLimiter
 
     limiter_types = (ConcurrencyLimiter,) + tuple(
@@ -468,12 +430,44 @@ def _unwrap_searcher(searcher):
         if isinstance(limiter := getattr(sys.modules.get(module), "ConcurrencyLimiter", None), type)
     )
     seen = set()
-    while type(searcher) in limiter_types:
+    while True:
         if id(searcher) in seen:
             raise ValueError("Cyclic searcher wrappers are not supported.")
         seen.add(id(searcher))
+        yield searcher
+        if not any(
+            isinstance(searcher, base)
+            and all(
+                getattr(type(searcher), name, None) is getattr(base, name, None)
+                for name in ("metric", "mode", "set_search_properties")
+            )
+            for base in limiter_types
+        ):
+            return
         searcher = searcher.searcher
-    return searcher
+
+
+def _unwrap_searcher(searcher):
+    return tuple(_searcher_chain(searcher))[-1]
+
+
+def _finish_batches(runner):
+    if runner is None:
+        return
+    from .searcher.suggestion import ConcurrencyLimiter
+
+    owned = {trial.trial_id for trial in runner.get_trials()}
+    first_error = None
+    for searcher in _searcher_chain(runner._search_alg):
+        if isinstance(searcher, ConcurrencyLimiter):
+            try:
+                searcher._flush_completed(owned)
+            except BaseException as error:
+                if first_error is None:
+                    first_error = error
+                logger.exception("Failed to flush completed trials from a closing batch.")
+    if first_error is not None:
+        raise first_error
 
 
 def _primary_objective(searcher):
@@ -502,6 +496,7 @@ def _tuning_runtime():
                 lambda: _fail_running_trials(
                     primary_error, runner=state["runner"], release_model_payload=state["release_model_payload"]
                 ),
+                lambda: _finish_batches(state["runner"]),
                 lambda: state["cleanup"](primary_error) if state["cleanup"] is not None else None,
             )
             for cleanup in cleanups:
@@ -1059,10 +1054,10 @@ def run(
 
                 class _MLflowTrialCallback(tune.Callback):
                     def on_trial_error(self, iteration, trials, trial, **info):
-                        mlflow_integration._record_native_trial(trial, "ERROR")
+                        mlflow_integration._record_native_trial(trial, "ERROR", metric)
 
                     def on_trial_complete(self, iteration, trials, trial, **info):
-                        mlflow_integration._record_native_trial(trial, "TERMINATED")
+                        mlflow_integration._record_native_trial(trial, "TERMINATED", metric)
 
                 ray_args["callbacks"] = [_MLflowTrialCallback(), *(ray_args.get("callbacks") or [])]
         _use_ray = True

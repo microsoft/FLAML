@@ -168,6 +168,40 @@ def test_overtime_monitor_requires_a_real_spark_cancellation(monkeypatch, via_jo
             context.setLocalProperty(name, value)
 
 
+@pytest.mark.parametrize("via_joblib", [False, True])
+def test_requested_cancellation_does_not_hide_a_real_spark_worker_failure(monkeypatch, tmp_path, via_joblib):
+    from pathlib import Path
+    from time import time
+
+    from joblib import Parallel, delayed, parallel_backend
+    from joblibspark import register_spark
+    from pyspark import TaskContext
+
+    from flaml.tune.spark.utils import PySparkOvertimeMonitor
+
+    context = SparkSession.builder.getOrCreate().sparkContext
+    marker = str(tmp_path / "worker-executed")
+
+    def fail(value):
+        assert TaskContext.get() is not None
+        Path(marker).write_text("worker raised a non-cancellation error", encoding="utf-8")
+        raise ValueError("intentional non-cancellation worker failure")
+
+    monkeypatch.setattr(PySparkOvertimeMonitor, "_setLogLevel", lambda self, level: None)
+    monitor = PySparkOvertimeMonitor(time(), 60, True, cancel_func=lambda: None, sc=context)
+    with pytest.raises(Exception):
+        with monitor:
+            monitor._cancel_flag = True
+            if via_joblib:
+                register_spark()
+                with parallel_backend("spark"), Parallel(n_jobs=2) as parallel:
+                    parallel(delayed(fail)(index) for index in range(2))
+            else:
+                context.parallelize([0, 1], 2).map(fail).collect()
+    assert Path(marker).read_text(encoding="utf-8") == "worker raised a non-cancellation error"
+    assert not monitor._cancelled_error
+
+
 @contextmanager
 def _publication_namespace(tmp_path):
     package = importlib.import_module("flaml.tune.spark")

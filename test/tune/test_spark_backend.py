@@ -294,6 +294,42 @@ def test_overtime_monitor_does_not_promote_a_failed_local_objective(monkeypatch,
     assert not limiter.live_trials
 
 
+@pytest.mark.parametrize("kind", ["prefix", "legacy", "chained", "cycle", "non-cancellation"])
+def test_spark_cancellation_fallbacks_require_a_recognized_java_cause(monkeypatch, kind):
+    import flaml.tune.spark.utils as utils
+
+    class BackendError(Exception):
+        pass
+
+    monkeypatch.setattr(
+        utils, "py4j", SimpleNamespace(protocol=SimpleNamespace(Py4JJavaError=BackendError)), raising=False
+    )
+    java = SimpleNamespace(
+        getClass=lambda: SimpleNamespace(getName=lambda: "org.apache.spark.SparkException"),
+        getErrorClass=lambda: None,
+        getMessage=lambda: "[SPARK_JOB_CANCELLED] cancelled group" if kind == "prefix" else "Job 42 cancelled",
+        getCause=lambda: None,
+    )
+    if kind == "legacy":
+        java.getErrorClass = Mock(side_effect=RuntimeError("old Spark has no error class"))
+    elif kind in ("cycle", "non-cancellation"):
+        java.getMessage = lambda: "Job data is invalid"
+        if kind == "cycle":
+            java.getCause = lambda: java
+    error = BackendError()
+    error.java_exception = (
+        SimpleNamespace(
+            getClass=lambda: SimpleNamespace(getName=lambda: "java.lang.RuntimeException"),
+            getErrorClass=lambda: None,
+            getMessage=lambda: "wrapped Spark error",
+            getCause=lambda: java,
+        )
+        if kind == "chained"
+        else java
+    )
+    assert utils._is_spark_cancellation(error) is (kind not in ("cycle", "non-cancellation"))
+
+
 @pytest.mark.parametrize("failure_phase", ["worker", "second-result", "cancel"])
 def test_spark_batch_failure_releases_remaining_trials_without_losing_completed_siblings(
     spark_backend, monkeypatch, failure_phase

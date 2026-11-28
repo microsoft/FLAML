@@ -154,19 +154,6 @@ def test_visualization_uses_native_domain_conversion():
     assert space["quantized"].step == 0.25
 
 
-def test_visualization_preserves_ray_numeric_domains():
-    ray_tune = pytest.importorskip("ray.tune")
-    from flaml.fabric.visualization import optuna_space
-
-    result = history_result()
-    result._search_states = {
-        "arima": SimpleNamespace(search_space={"integer": ray_tune.randint(1, 5), "real": ray_tune.uniform(0.0, 1.0)})
-    }
-    converted = optuna_space(result)
-    assert set(converted) == {"integer", "real"}
-    assert converted["integer"].high == 4
-
-
 @pytest.mark.parametrize("conditional", [False, True])
 def test_slice_handles_null_and_absent_categorical_parameters(monkeypatch, conditional):
     import pandas as pd

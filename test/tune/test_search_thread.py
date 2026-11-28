@@ -319,7 +319,8 @@ def test_scalar_rollback_preserves_observation_order_when_completion_order_diffe
 
 
 @pytest.mark.parametrize("lexicographic", [False, True])
-def test_invalid_flow2_seed_and_final_scores_do_not_poison_finite_trials(lexicographic):
+@pytest.mark.parametrize("bad_score", [float("nan"), None, float("inf"), -float("inf"), "not numeric"])
+def test_invalid_flow2_seed_and_final_scores_do_not_poison_finite_trials(lexicographic, bad_score):
     from flaml import tune
     from flaml.tune.searcher.flow2 import FLOW2
 
@@ -335,7 +336,7 @@ def test_invalid_flow2_seed_and_final_scores_do_not_poison_finite_trials(lexicog
         if lexicographic
         else None
     )
-    invalid = {"loss": 1.0, "cost": float("nan")} if lexicographic else float("nan")
+    invalid = {"loss": 1.0, "cost": bad_score} if lexicographic else bad_score
     searcher = FLOW2(initial, metric="loss", mode="min", space=space, lexico_objectives=objectives)
     searcher = searcher.create(initial, invalid, 1.0, space)
     searcher.suggest("invalid")
@@ -378,7 +379,7 @@ def test_public_search_recovers_from_an_invalid_initial_score(algorithm, invalid
     assert analysis.best_config == visited[1]
 
 
-@pytest.mark.parametrize("invalid", [float("nan"), None])
+@pytest.mark.parametrize("invalid", [float("nan"), None, float("inf"), -float("inf"), "not numeric"])
 @pytest.mark.parametrize("valid_sibling", [False, True])
 def test_lexicographic_analysis_filters_the_entire_objective_vector(invalid, valid_sibling):
     from flaml.tune.trial_runner import SimpleTrial
@@ -403,6 +404,194 @@ def test_lexicographic_analysis_filters_the_entire_objective_vector(invalid, val
         assert analysis.best_result["cost"] == 1.0
     else:
         assert analysis.get_best_trial() is None
+        assert analysis.best_result is None
+        assert analysis.best_iteration is None
+
+
+def test_last_result_selection_does_not_reuse_a_superseded_score():
+    from flaml import tune
+
+    def objective(config):
+        if config["x"] == 0:
+            tune.report(loss=0.0)
+            return {"loss": None}
+        return {"loss": 1.0}
+
+    result = tune.run(
+        objective,
+        config={"x": tune.choice([0, 1])},
+        points_to_evaluate=[{"x": 0}, {"x": 1}],
+        metric="loss",
+        mode="min",
+        num_samples=2,
+        mlflow_logging=False,
+        verbose=0,
+    )
+    assert result.best_config == {"x": 1}
+    assert result.best_result["loss"] == 1.0
+    assert result.get_best_trial(scope="all").config == {"x": 0}
+
+
+def test_lexicographic_analysis_honors_the_explicit_infinity_filter_override():
+    from flaml.tune.trial_runner import SimpleTrial
+    from flaml.tune.tune import ExperimentAnalysis
+
+    trials = []
+    for index, loss in enumerate([-float("inf"), 1.0]):
+        trial = SimpleTrial({"x": index})
+        trial.update_last_result({"loss": loss, "cost": 1.0})
+        trial.set_status("TERMINATED")
+        trials.append(trial)
+    objectives = {
+        "metrics": ["loss", "cost"],
+        "modes": ["min", "min"],
+        "tolerances": {"loss": 0.0, "cost": 0.0},
+        "targets": {"loss": -float("inf"), "cost": -float("inf")},
+    }
+    result = ExperimentAnalysis(trials, metric="loss", mode="min", lexico_objectives=objectives)
+    assert result.best_trial is trials[1]
+    assert result.get_best_trial(filter_nan_and_inf=False) is trials[0]
+
+
+def test_blendsearch_rejects_an_invalid_global_candidate_after_seeding():
+    from flaml import BlendSearch, tune
+
+    searcher = BlendSearch(space={"x": tune.uniform(0, 1)}, metric="loss", mode="min")
+    config = searcher.suggest("seed")
+    searcher.on_trial_complete("seed", {"loss": 1.0, "config": config})
+    assert len(searcher._search_thread_pool) == 2
+    assert not searcher._create_condition({"loss": None})
+    assert not searcher._create_condition({"loss": float("nan")})
+
+
+@pytest.mark.parametrize(
+    "mode,scores,target", [("max", [0.8, 0.78, 0.7], float("inf")), ("min", [-10, -9.7, -9], -float("inf"))]
+)
+def test_lexicographic_percentage_bounds_agree_with_search_for_signed_objectives(mode, scores, target):
+    from flaml import tune
+    from flaml.tune.searcher.flow2 import FLOW2
+    from flaml.tune.trial_runner import SimpleTrial
+    from flaml.tune.tune import ExperimentAnalysis
+
+    objectives = {
+        "metrics": ["score", "cost"],
+        "modes": [mode, "min"],
+        "tolerances": {"score": "5%", "cost": 0.0},
+        "targets": {"score": target, "cost": -float("inf")},
+    }
+    searcher = FLOW2(
+        {"x": 0.5}, metric="score", mode=mode, space={"x": tune.uniform(0, 1)}, lexico_objectives=objectives
+    )
+    trials = []
+    for index, (score, cost) in enumerate(zip(scores, [10.0, 1.0, 0.0])):
+        trial_id = str(index)
+        config = searcher.suggest(trial_id)
+        result = {"score": score, "cost": cost}
+        searcher.on_trial_complete(trial_id, result)
+        trial = SimpleTrial(config, trial_id)
+        trial.update_last_result(result.copy())
+        trial.set_status("TERMINATED")
+        trials.append(trial)
+    analysis = ExperimentAnalysis(trials, metric="score", mode=mode, lexico_objectives=objectives)
+    assert analysis.best_trial is trials[1]
+    assert searcher.best_config == trials[1].config
+    assert searcher._f_best["cost"] == 1.0
+
+
+@pytest.mark.parametrize("invalid", [None, float("nan")])
+def test_cfo_starts_local_search_after_all_explicit_candidates_are_invalid(invalid):
+    from flaml import CFO, tune
+
+    searcher = CFO(
+        space={"x": tune.uniform(0, 1)},
+        points_to_evaluate=[{"x": 0.2}, {"x": 0.8}],
+        low_cost_partial_config={"x": 0.5},
+        metric="loss",
+        mode="min",
+    )
+    visited = []
+
+    def objective(config):
+        visited.append(config.copy())
+        return {"loss": invalid if len(visited) <= 2 else 1.0}
+
+    tune.run(objective, search_alg=searcher, num_samples=4, mlflow_logging=False, verbose=0)
+    assert len(visited) == 4
+    assert any(thread._is_ls for thread in searcher._search_thread_pool.values())
+    assert not searcher._candidate_start_points
+
+
+@pytest.mark.parametrize("invalid", [None, float("nan")])
+def test_cfo_resumes_local_search_with_completed_invalid_legacy_candidates(invalid):
+    import pickle
+
+    from flaml import CFO, tune
+
+    searcher = CFO(space={"x": tune.uniform(0, 1)}, low_cost_partial_config={"x": 0.5}, metric="loss", mode="min")
+    searcher._candidate_start_points = {"legacy-completed": {"loss": invalid, "config": {"x": 0.2}}}
+    restored = pickle.loads(pickle.dumps(searcher))
+    result = tune.run(
+        lambda config: {"loss": 1.0},
+        search_alg=restored,
+        num_samples=2,
+        time_budget_s=2,
+        max_failure=2,
+        mlflow_logging=False,
+        verbose=0,
+    )
+    assert result.best_result["loss"] == 1.0
+    assert any(thread._is_ls for thread in restored._search_thread_pool.values())
+
+
+@pytest.mark.parametrize("lexicographic,reverse", [(False, False), (True, False), (True, True)])
+def test_cfo_uses_the_best_completed_start_and_its_nested_config(lexicographic, reverse):
+    from flaml import CFO, tune
+
+    objectives = (
+        {
+            "metrics": ["loss", "cost"],
+            "modes": ["min", "min"],
+            "tolerances": {"loss": 0.0, "cost": 0.0},
+            "targets": {"loss": -float("inf"), "cost": -float("inf")},
+        }
+        if lexicographic
+        else None
+    )
+    searcher = CFO(
+        space={"x": tune.uniform(0, 1)},
+        low_cost_partial_config={"x": 0.5},
+        points_to_evaluate=[{"x": 0.2}, {"x": 0.8}],
+        metric="loss",
+        mode="min",
+        lexico_objectives=objectives,
+    )
+    configs = {key: searcher.suggest(key) for key in ("best", "worse")}
+    for key in ("worse", "best") if reverse else ("best", "worse"):
+        searcher.on_trial_complete(
+            key,
+            {
+                "loss": 1.0 if lexicographic or key == "best" else 2.0,
+                "cost": 1.0 if key == "best" else 100.0,
+                "config": configs[key],
+            },
+        )
+    local = next(thread._search_alg for thread in searcher._search_thread_pool.values() if thread._is_ls)
+    assert local.best_config == configs["best"]
+
+
+@pytest.mark.parametrize("invalid_result", [{"loss": None}, {"diagnostic": 1}])
+def test_convergence_discards_invalid_legacy_candidates(invalid_result):
+    from types import SimpleNamespace
+
+    from flaml import CFO, tune
+
+    space = {"x": tune.uniform(0, 1)}
+    searcher = CFO(space=space, metric="loss", mode="min")
+    searcher._candidate_start_points = {"invalid": invalid_result}
+    searcher._started_from_given = searcher._started_from_low_cost = False
+    searcher._search_thread_pool[1] = SimpleNamespace(converged=True, space=space, obj_best1=1.0)
+    searcher._clean(1)
+    assert not searcher._candidate_start_points
 
 
 def test_cfo_releases_a_configuration_when_the_objective_fails_before_reporting():
@@ -620,7 +809,8 @@ def test_retained_limiter_uses_its_current_underlying_objective(layers):
 
 
 @pytest.mark.parametrize("algorithm", ["lexicographic", "multiobjective"])
-def test_configured_primary_objective_cannot_be_framework_progress(algorithm):
+@pytest.mark.parametrize("subclassed", [False, True])
+def test_configured_primary_objective_cannot_be_framework_progress(algorithm, subclassed):
     from unittest.mock import Mock
 
     from flaml import tune
@@ -642,11 +832,182 @@ def test_configured_primary_objective_cannot_be_framework_progress(algorithm):
         )
     else:
         searcher = OptunaSearch(space, metric=["training_iteration", "loss"], mode=["max", "min"])
-    configured = ConcurrencyLimiter(ConcurrencyLimiter(searcher, max_concurrent=1), max_concurrent=1)
+
+    class TransparentLimiter(ConcurrencyLimiter):
+        pass
+
+    outer = TransparentLimiter if subclassed else ConcurrencyLimiter
+    configured = outer(ConcurrencyLimiter(searcher, max_concurrent=1), max_concurrent=1)
     objective = Mock(return_value={"loss": 1.0})
     with pytest.raises(ValueError, match="training_iteration.*reserved"):
         tune.run(objective, search_alg=configured, num_samples=1, mlflow_logging=False, verbose=0)
     objective.assert_not_called()
+
+
+@pytest.mark.parametrize("fail_second", [False, True])
+@pytest.mark.parametrize("layers", [1, 2])
+def test_tuning_settles_its_successful_tail_batch_on_normal_and_exceptional_exit(fail_second, layers):
+    from optuna.trial import TrialState
+
+    from flaml import tune
+    from flaml.tune.searcher.suggestion import ConcurrencyLimiter, OptunaSearch
+
+    failure = ValueError("second suggestion failed")
+
+    class Searcher(OptunaSearch):
+        attempts = 0
+
+        def suggest(self, trial_id):
+            self.attempts += 1
+            if fail_second and self.attempts == 2:
+                raise failure
+            return super().suggest(trial_id)
+
+    searcher = Searcher({"x": tune.uniform(0, 1)}, metric="loss", mode="min")
+    configured = searcher
+    wrappers = []
+    for _ in range(layers):
+        configured = ConcurrencyLimiter(configured, max_concurrent=2, batch=True)
+        wrappers.append(configured)
+    settings = dict(search_alg=configured, num_samples=2 if fail_second else 1, mlflow_logging=False, verbose=0)
+    if fail_second:
+        with pytest.raises(ValueError) as caught:
+            tune.run(lambda config: {"loss": 1.0}, **settings)
+        assert caught.value is failure
+    else:
+        tune.run(lambda config: {"loss": 1.0}, **settings)
+    assert all(not wrapper.live_trials and not wrapper.cached_results for wrapper in wrappers)
+    assert [trial.state for trial in searcher._ot_study.trials] == [TrialState.COMPLETE]
+
+
+def test_tail_batch_cleanup_does_not_drain_a_borrowed_cached_trial():
+    from optuna.trial import TrialState
+
+    from flaml import tune
+    from flaml.tune.searcher.suggestion import ConcurrencyLimiter, OptunaSearch
+
+    searcher = OptunaSearch({"x": tune.uniform(0, 1)}, metric="loss", mode="min")
+    limiter = ConcurrencyLimiter(searcher, max_concurrent=3, batch=True)
+    limiter.suggest("borrowed")
+    limiter.on_trial_complete("borrowed", {"loss": 0.0})
+    tune.run(lambda config: {"loss": 1.0}, search_alg=limiter, num_samples=1, mlflow_logging=False, verbose=0)
+    assert limiter.live_trials == {"borrowed"}
+    assert set(limiter.cached_results) == {"borrowed"}
+    assert [trial.state for trial in searcher._ot_study.trials] == [TrialState.RUNNING, TrialState.COMPLETE]
+
+
+def test_checkpoint_settles_cached_completed_batch_results(tmp_path):
+    from optuna.trial import TrialState
+
+    from flaml import tune
+    from flaml.tune.searcher.suggestion import ConcurrencyLimiter, OptunaSearch
+
+    searcher = OptunaSearch({"x": tune.uniform(0, 1)}, metric="loss", mode="min")
+    limiter = ConcurrencyLimiter(searcher, max_concurrent=2, batch=True)
+    limiter.suggest("completed")
+    limiter.on_trial_complete("completed", {"loss": 1.0})
+    checkpoint = str(tmp_path / "batch.pkl")
+    limiter.save(checkpoint)
+    assert not limiter.live_trials
+    restored = OptunaSearch({"x": tune.uniform(0, 1)}, metric="loss", mode="min")
+    restored.restore(checkpoint)
+    assert [trial.state for trial in restored._ot_study.trials] == [TrialState.COMPLETE]
+
+
+@pytest.mark.parametrize("invalid_return", [False, True])
+def test_define_by_run_failure_settles_the_allocated_optuna_trial(invalid_return):
+    from optuna.trial import TrialState
+
+    from flaml.tune.searcher.suggestion import OptunaSearch
+
+    failure = ValueError("configuration failed")
+
+    def space(trial):
+        trial.suggest_float("x", 0, 1)
+        if invalid_return:
+            return ["invalid"]
+        raise failure
+
+    searcher = OptunaSearch(space, metric="loss", mode="min")
+    with pytest.raises(TypeError if invalid_return else ValueError) as caught:
+        searcher.suggest("failed")
+    if not invalid_return:
+        assert caught.value is failure
+    assert [trial.state for trial in searcher._ot_study.trials] == [TrialState.FAIL]
+    assert "failed" in searcher._completed_trials
+
+
+@pytest.mark.parametrize(
+    "metric,result,state",
+    [
+        ("loss", {"loss": float("nan")}, "FAIL"),
+        ("loss", {"loss": float("inf")}, "FAIL"),
+        ("loss", {"loss": None}, "PRUNED"),
+        (["loss", "cost"], {"loss": 1.0}, "PRUNED"),
+    ],
+)
+def test_optuna_invalid_completions_reach_a_real_terminal_state(metric, result, state):
+    from flaml import tune
+    from flaml.tune.searcher.suggestion import OptunaSearch
+
+    searcher = OptunaSearch(
+        {"x": tune.uniform(0, 1)}, metric=metric, mode=["min", "min"] if isinstance(metric, list) else "min"
+    )
+    searcher.suggest("trial")
+    searcher.on_trial_complete("trial", result)
+    assert searcher._ot_study.trials[0].state.name == state
+    assert "trial" in searcher._completed_trials
+
+
+def test_optuna_storage_failure_is_not_recorded_as_a_completed_trial(monkeypatch):
+    from flaml import tune
+    from flaml.tune.searcher.suggestion import OptunaSearch
+
+    searcher = OptunaSearch({"x": tune.uniform(0, 1)}, metric="loss", mode="min")
+    searcher.suggest("trial")
+    failure = RuntimeError("storage unavailable")
+    with monkeypatch.context() as state:
+        state.setattr(searcher._ot_study, "tell", lambda *args, **kwargs: (_ for _ in ()).throw(failure))
+        with pytest.raises(RuntimeError) as caught:
+            searcher.on_trial_complete("trial", {"loss": 1.0})
+        assert caught.value is failure
+    assert "trial" not in searcher._completed_trials
+    assert searcher._ot_study.trials[0].state.name == "RUNNING"
+    searcher.on_trial_complete("trial", {"loss": 1.0})
+    assert "trial" in searcher._completed_trials
+    assert searcher._ot_study.trials[0].state.name == "COMPLETE"
+
+
+def test_partial_reports_do_not_abort_constrained_or_optuna_search():
+    from flaml import CFO, tune
+    from flaml.tune.searcher.suggestion import OptunaSearch
+
+    space = {"x": tune.uniform(0, 1)}
+
+    def objective(config):
+        tune.report(memory=1.0)
+        tune.report(loss=None)
+        return {"loss": 1.0, "memory": 1.0}
+
+    for searcher in (
+        CFO(space=space, metric="loss", mode="min", metric_constraints=[("memory", "<=", 2.0)]),
+        OptunaSearch(space, metric="loss", mode="min"),
+    ):
+        result = tune.run(objective, search_alg=searcher, num_samples=1, mlflow_logging=False, verbose=0)
+        assert result.best_result["loss"] == 1.0
+
+
+def test_diagnostic_only_reports_still_record_local_search_costs():
+    from flaml import tune
+    from flaml.tune.searcher.flow2 import FLOW2
+    from flaml.tune.searcher.search_thread import SearchThread
+
+    local = FLOW2({"x": 0.5}, metric="loss", mode="min", space={"x": tune.uniform(0, 1)})
+    thread = SearchThread("min", local)
+    thread.suggest("trial")
+    thread.on_trial_result("trial", {"time_total_s": 4.0})
+    assert local._trial_cost["trial"] == 4.0
+    assert thread.cost_last == 4.0
 
 
 @pytest.mark.parametrize("phase", ["ray-arguments", "searcher", "tracking", "success"])

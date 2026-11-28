@@ -25,6 +25,7 @@ except (ImportError, AssertionError):
     from .suggestion import Searcher
 from flaml.config import SAMPLE_MULTIPLY_FACTOR
 
+from .._objectives import _is_valid_score, _lexico_better, _lexico_feasible
 from ..space import (
     complete_config,
     denormalize,
@@ -316,6 +317,7 @@ class FLOW2(Searcher):
     def __setstate__(self, state):
         self.__dict__.update(state)
         observations = getattr(self, "_observations", None)
+        self._observations = observations
         if observations is None:
             return
         orders = getattr(self, "_observation_order", None)
@@ -323,12 +325,13 @@ class FLOW2(Searcher):
             isinstance(orders, dict)
             and hasattr(self, "_next_observation_order")
             and hasattr(self, "_committed_order")
+            and hasattr(self, "_committed_observation")
             and all(
                 key in orders
                 and (
                     isinstance(orders[key], list) and len(orders[key]) == len(history)
                     if self.lexico_objectives is not None
-                    else isinstance(orders[key], int)
+                    else isinstance(orders[key], int) and len(history) <= 1
                 )
                 for key, history in observations.items()
             )
@@ -345,7 +348,9 @@ class FLOW2(Searcher):
             if self.lexico_objectives is not None:
                 self._observation_order[key] = restored
             elif restored:
-                self._observation_order[key] = restored[0]
+                best_index = min(range(len(history)), key=lambda index: (history[index][0], restored[index]))
+                observations[key] = [history[best_index]]
+                self._observation_order[key] = restored[best_index]
         self._next_observation_order = sequence
         self._committed_order = -1
         if not hasattr(self, "_committed_observation"):
@@ -383,29 +388,7 @@ class FLOW2(Searcher):
     def update_fbest(
         self,
     ):
-        obj_initial = self.lexico_objectives["metrics"][0]
-        feasible_index = np.array([*range(len(self._histories[obj_initial]))])
-        for k_metric in self.lexico_objectives["metrics"]:
-            k_values = np.array(self._histories[k_metric])
-            feasible_value = k_values.take(feasible_index)
-            self._f_best[k_metric] = np.min(feasible_value)
-            if not isinstance(self.lexico_objectives["tolerances"][k_metric], str):
-                tolerance_bound = self._f_best[k_metric] + self.lexico_objectives["tolerances"][k_metric]
-            else:
-                assert (
-                    self.lexico_objectives["tolerances"][k_metric][-1] == "%"
-                ), f"String tolerance of {k_metric} should use %% as the suffix"
-                tolerance_bound = self._f_best[k_metric] * (
-                    1 + 0.01 * float(self.lexico_objectives["tolerances"][k_metric].replace("%", ""))
-                )
-            feasible_index_filter = np.where(
-                feasible_value
-                <= max(
-                    tolerance_bound,
-                    self.lexico_objectives["targets"][k_metric],
-                )
-            )[0]
-            feasible_index = feasible_index.take(feasible_index_filter)
+        _, self._f_best = _lexico_feasible(self._histories, self.lexico_objectives)
 
     def lexico_compare(self, result) -> bool:
         if self._histories is None:
@@ -419,36 +402,7 @@ class FLOW2(Searcher):
         return self.best_obj is None or self._lexico_better(result, self.best_obj)
 
     def _lexico_better(self, result, incumbent):
-        for k_metric, k_mode in zip(self.lexico_objectives["metrics"], self.lexico_objectives["modes"]):
-            k_target = (
-                self.lexico_objectives["targets"][k_metric]
-                if k_mode == "min"
-                else -self.lexico_objectives["targets"][k_metric]
-            )
-            if not isinstance(self.lexico_objectives["tolerances"][k_metric], str):
-                tolerance_bound = self._f_best[k_metric] + self.lexico_objectives["tolerances"][k_metric]
-            else:
-                assert (
-                    self.lexico_objectives["tolerances"][k_metric][-1] == "%"
-                ), f"String tolerance of {k_metric} should use %% as the suffix"
-                tolerance_bound = self._f_best[k_metric] * (
-                    1 + 0.01 * float(self.lexico_objectives["tolerances"][k_metric].replace("%", ""))
-                )
-            if result[k_metric] <= max(tolerance_bound, k_target) and incumbent[k_metric] <= max(
-                tolerance_bound, k_target
-            ):
-                continue
-            elif result[k_metric] < incumbent[k_metric]:
-                return True
-            else:
-                return False
-        for k_metric in self.lexico_objectives["metrics"]:
-            if result[k_metric] == incumbent[k_metric]:
-                continue
-            elif result[k_metric] < incumbent[k_metric]:
-                return True
-            else:
-                return False
+        return _lexico_better(result, incumbent, self.lexico_objectives, self._f_best)
 
     def _remember_objective(self, trial_id, obj, result):
         if getattr(self, "_observations", None) is None:
@@ -530,6 +484,7 @@ class FLOW2(Searcher):
                 selected = candidate
         obj, config, cost = selected
         if self.best_obj == obj and self.best_config == config:
+            self.cost_incumbent = cost
             return
         self.best_obj, self.best_config, self.cost_incumbent = obj, config.copy(), cost
         self.incumbent = self.normalize(self.best_config)
@@ -543,7 +498,7 @@ class FLOW2(Searcher):
     @staticmethod
     def _valid_objective(obj):
         values = obj.values() if isinstance(obj, dict) else (obj,)
-        return all(value is not None and not np.isnan(value) for value in values)
+        return all(_is_valid_score(value) for value in values)
 
     def on_trial_complete(self, trial_id: str, result: Optional[Dict] = None, error: bool = False):
         """
@@ -640,13 +595,13 @@ class FLOW2(Searcher):
                     else self.best_obj is None or obj < self.best_obj
                 ):
                     self.best_obj = obj
+                    self.cost_incumbent = result.get(self.cost_attr, 1)
                     config = self._configs[trial_id][0]
                     if self.best_config != config:
                         self.best_config = config
                         if self._resource:
                             self._resource = config[self.resource_attr]
                         self.incumbent = self.normalize(self.best_config)
-                        self.cost_incumbent = result.get(self.cost_attr, 1)
                         self._cost_complete4incumbent = 0
                         self._num_complete4incumbent = 0
                         self._num_proposedby_incumbent = 0

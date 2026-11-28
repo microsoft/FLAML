@@ -142,8 +142,20 @@ class SearchThread:
         optuna_trials = getattr(self._search_alg, "_ot_trials", None)
         if optuna_trials is None or trial_id in optuna_trials:
             if self._is_ls or not self._init_config or optuna_trials is not None:
+                callback_result, callback_error = result, error
+                if optuna_trials is not None and result and not error:
+                    metrics = self._search_alg.metric
+                    values = (
+                        [result.get(key) for key in metrics] if isinstance(metrics, list) else [result.get(metrics)]
+                    )
+                    if any(value is None for value in values):
+                        callback_result = None
+                    elif not all(FLOW2._valid_objective(value) for value in values):
+                        callback_result, callback_error = None, True
                 try:
-                    self._search_alg.on_trial_complete(trial_id, None if error else result, error)
+                    self._search_alg.on_trial_complete(
+                        trial_id, None if callback_error else callback_result, callback_error
+                    )
                 except RuntimeError as e:
                     # rs is used in place of optuna sometimes
                     if not str(e).endswith("has already finished and can not be updated."):
@@ -183,8 +195,15 @@ class SearchThread:
         if not self._search_alg:
             return
         if not hasattr(self._search_alg, "_ot_trials") or (trial_id in self._search_alg._ot_trials):
+            metric = self._search_alg.metric
+            valid = not hasattr(self._search_alg, "_ot_trials") or (
+                all(FLOW2._valid_objective(result.get(key)) for key in metric)
+                if isinstance(metric, list)
+                else FLOW2._valid_objective(result.get(metric))
+            )
             try:
-                self._search_alg.on_trial_result(trial_id, result)
+                if valid:
+                    self._search_alg.on_trial_result(trial_id, result)
             except RuntimeError as e:
                 # rs is used in place of optuna sometimes
                 if not str(e).endswith("has already finished and can not be updated."):

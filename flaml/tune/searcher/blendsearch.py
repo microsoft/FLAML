@@ -24,6 +24,7 @@ except (ImportError, AssertionError):
 import logging
 
 from .. import INCUMBENT_RESULT
+from .._objectives import _lexico_best_index
 from ..result import TIME_TOTAL_S
 from ..space import add_cost_to_space, define_by_run_func, indexof, normalize
 from ..trial import flatten_dict, unflatten_dict
@@ -436,7 +437,7 @@ class BlendSearch(Searcher):
 
     def __setstate__(self, state):
         self.__dict__.update(state)
-        if hasattr(self, "_trial_signatures"):
+        if hasattr(self, "_trial_signatures") or not hasattr(self, "_trial_proposed_by"):
             return
         self._trial_signatures = {}
         for trial_id, thread_id in self._trial_proposed_by.items():
@@ -484,6 +485,22 @@ class BlendSearch(Searcher):
         )
         return FLOW2._valid_objective(objective)
 
+    @staticmethod
+    def _result_config(result):
+        config = result.get("config")
+        return (
+            config.copy() if config else {key[7:]: value for key, value in result.items() if key.startswith("config/")}
+        )
+
+    def _best_candidate(self, candidates):
+        eligible = [(key, result) for key, result in candidates if self._valid_result(result)]
+        if not eligible:
+            return None
+        if self.lexico_objectives is not None:
+            best = _lexico_best_index([result for _, result in eligible], self.lexico_objectives)
+            return eligible[best][0] if best is not None else None
+        return min(eligible, key=lambda item: item[1][self._ls.metric] * self._ls.metric_op)[0]
+
     def on_trial_complete(self, trial_id: str, result: Optional[Dict] = None, error: bool = False):
         """search thread updater and cleaner."""
         reserved_signature = self._trial_signatures.pop(trial_id, None)
@@ -515,11 +532,7 @@ class BlendSearch(Searcher):
             self._search_thread_pool[thread_id].on_trial_complete(trial_id, result, error)
             del self._trial_proposed_by[trial_id]
         if result:
-            config = result.get("config", {})
-            if not config:
-                for key, value in result.items():
-                    if key.startswith("config/"):
-                        config[key[7:]] = value
+            config = self._result_config(result)
             if self._allow_empty_config and not config:
                 return
             signature = self._ls.config_signature(config, self._subspace.get(trial_id, {}))
@@ -679,7 +692,8 @@ class BlendSearch(Searcher):
                     worse = [
                         trial_id
                         for trial_id, r in self._candidate_start_points.items()
-                        if r and r[self._ls.metric] * self._ls.metric_op >= obj
+                        if r is not None
+                        and (not self._valid_result(r) or r[self._ls.metric] * self._ls.metric_op >= obj)
                     ]
                     # logger.info(f"remove candidate start points {worse} than {obj}")
                     for trial_id in worse:
@@ -692,20 +706,13 @@ class BlendSearch(Searcher):
             self._create_thread_from_best_candidate()
 
     def _create_thread_from_best_candidate(self):
-        # find the best start point
-        best_trial_id = None
-        obj_best = None
-        for trial_id, r in self._candidate_start_points.items():
-            if self._valid_result(r) and (best_trial_id is None or r[self._ls.metric] * self._ls.metric_op < obj_best):
-                best_trial_id = trial_id
-                obj_best = r[self._ls.metric] * self._ls.metric_op
-        if best_trial_id:
+        if any(result is None for result in self._candidate_start_points.values()):
+            return
+        best_trial_id = self._best_candidate(self._candidate_start_points.items())
+        if best_trial_id is not None:
             # create a new thread
-            config = {}
             result = self._candidate_start_points[best_trial_id]
-            for key, value in result.items():
-                if key.startswith("config/"):
-                    config[key[7:]] = value
+            config = self._result_config(result)
             self._started_from_given = True
             del self._candidate_start_points[best_trial_id]
             self._create_thread(config, result, self._subspace.get(best_trial_id, self._ls.space))
@@ -743,7 +750,7 @@ class BlendSearch(Searcher):
         thread_id = self._trial_proposed_by[trial_id]
         if thread_id not in self._search_thread_pool:
             return
-        if result and self._metric_constraints:
+        if result and self._metric_constraints and FLOW2._valid_objective(result.get(self._metric)):
             result[self._metric + self.lagrange] = result[self._metric]
         self._search_thread_pool[thread_id].on_trial_result(trial_id, result)
 
@@ -1169,16 +1176,19 @@ class CFO(BlendSearchTuner):
         if len(self._search_thread_pool) == 2:
             return False
         if self._candidate_start_points and self._thread_count == 1:
-            if not self._valid_result(result):
+            if not self._valid_result(result) or any(value is None for value in self._candidate_start_points.values()):
                 return False
             # result needs to match or exceed the best candidate start point
+            if self.lexico_objectives is not None:
+                marker = object()
+                return self._best_candidate([*self._candidate_start_points.items(), (marker, result)]) is marker
             obj_best = min(
                 (
                     self._ls.metric_op * r[self._ls.metric]
                     for r in self._candidate_start_points.values()
                     if self._valid_result(r)
                 ),
-                default=-np.inf,
+                default=np.inf,
             )
 
             return result[self._ls.metric] * self._ls.metric_op <= obj_best
@@ -1189,7 +1199,7 @@ class CFO(BlendSearchTuner):
         super().on_trial_complete(trial_id, result, error)
         if self._candidate_start_points and trial_id in self._candidate_start_points:
             # the trial is a candidate start point
-            if error:
+            if error or not self._valid_result(result):
                 del self._candidate_start_points[trial_id]
                 self._subspace.pop(trial_id, None)
             else:

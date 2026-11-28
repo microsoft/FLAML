@@ -3493,6 +3493,8 @@ class AutoML(BaseEstimator):
                         logger.warning("Stopping search as early_stop is set to True.")
                         break
                     self._warn_threshold *= 10
+            elif analysis.trials and getattr(analysis.trials[-1], "status", None) == "ERROR":
+                logger.info(f"Trial failed for learner {estimator}; continuing its remaining configurations.")
             else:
                 logger.info(f"stop trying learner {estimator}")
                 if self._estimator_index is not None:
