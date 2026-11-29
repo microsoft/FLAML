@@ -726,13 +726,19 @@ class BlendSearch(Searcher):
             space = self._search_thread_pool[choice].space
             skip = self._should_skip(choice, trial_id, config, space)
             use_rs = 0
+            # whether the backend of the global thread still holds this trial's proposal, which was neither
+            # registered under the trial nor completed (a proposal completed by _should_skip is not pending)
+            pending = not choice and config is not None
             if skip:
                 if choice:
                     return
+                pending = config is not None and not self._result.get(self._ls.config_signature(config, space))
                 # use rs when BO fails to suggest a config
                 config, space = self._ls.complete_config({})
                 skip = self._should_skip(-1, trial_id, config, space)
                 if skip:
+                    if pending:
+                        self._cancel_proposal(choice, trial_id)
                     return
                 use_rs = 1
             if choice or self._valid(
@@ -752,8 +758,8 @@ class BlendSearch(Searcher):
                     config, space = self._ls.complete_config(init_config, self._ls_bound_min, self._ls_bound_max)
                     config_signature = self._ls.config_signature(config, space)
                     if self._violate_config_constriants(config, config_signature):
-                        if not use_rs:
-                            # retire the rejected global proposal: its trial is never registered for completion
+                        if pending:
+                            # retire the global proposal: its trial is never registered for completion
                             self._cancel_proposal(choice, trial_id)
                         return
                     self._trial_proposed_by[trial_id] = choice
@@ -862,7 +868,10 @@ class BlendSearch(Searcher):
         """
         thread = self._search_thread_pool[choice]
         search_alg = thread._search_alg
-        if getattr(search_alg, "_ot_trials", None) and trial_id in search_alg._ot_trials:
+        ot_trials = getattr(search_alg, "_ot_trials", None)
+        # an Optuna backend only knows the trials it asked for; any other Searcher has to be told through
+        # the Searcher protocol so that it can release the proposal
+        if search_alg is not None and (ot_trials is None or trial_id in ot_trials):
             search_alg.on_trial_complete(trial_id, None, error=True)
         thread.running -= 1
 
