@@ -14,6 +14,8 @@ from flaml.tune.space import denormalize, unflatten_hierarchical
         # negative bounds: the grid ends are the ceiling of the lower and the floor of the upper bound
         (tune.qrandint(-10, 10, 4), [-8, 8]),
         (tune.qrandint(-11, -2, 3), [-9, -3]),
+        # entirely negative domain with neither bound on the grid: both clamps are needed (-11 -> -9, -1 -> -3)
+        (tune.qrandint(-11, -1, 3), [-9, -3]),
     ],
 )
 def test_denormalize_quantized_integer_stays_in_bounds(domain, expected):
