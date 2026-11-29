@@ -46,7 +46,7 @@ executing==2.3.0
 fastapi==0.162.5
 fastjsonschema==2.22.3
 filelock==4.1.0
--e git+https://github.com/microsoft/FLAML@51ce9aa4edf5a120abae4f3cd334d9c7cd95681f#egg=FLAML
+-e git+https://github.com/microsoft/FLAML@8ba31a0c5d33146df04f41fef71f8d5fde8461bf#egg=FLAML
 fonttools==4.65.0
 formulaic==1.2.2
 fqdn==1.6.0
@@ -161,7 +161,7 @@ pyparsing==3.3.3
 pytest==9.2.0
 pytest-rerunfailures==16.7
 python-dateutil==3.0.0
-python-discovery==1.9.7
+python-discovery==1.9.8
 python-json-logger==4.2.0
 pytorch-forecasting==1.8.0
 pytorch-lightning==2.6.6
