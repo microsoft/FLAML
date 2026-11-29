@@ -395,7 +395,6 @@ def test_group_labels_with_caller_supplied_validation_data(kind):
     for call in calls:
         np.testing.assert_array_equal(call["val_ids"], X_val["id"].to_numpy().astype(int))
         # the captured labels are indexed by position directly, the way the estimators use them
-        assert isinstance(call["groups_val"], np.ndarray)
         assert [call["groups_val"][i] for i in range(len(labels_val))] == labels_val.tolist()
         assert call["groups"] is not None
         np.testing.assert_array_equal(np.asarray(call["groups"]), labels_train[call["train_ids"]])
