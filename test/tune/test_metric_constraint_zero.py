@@ -1,3 +1,6 @@
+import numpy as np
+import pytest
+
 from flaml import BlendSearch, tune
 
 
@@ -31,3 +34,40 @@ def test_metric_constraint_is_checked_when_the_metric_is_zero():
             assert modified == result["score"]
             unpenalized += 1
     assert penalized == 1 and unpenalized == 1
+
+
+def _modified_score(zero, sign):
+    def evaluate_config(config):
+        return {"score": 5.0, "errors": zero}
+
+    analysis = tune.run(
+        evaluate_config,
+        config={"x": tune.uniform(0, 10)},
+        metric="score",
+        mode="min",
+        metric_constraints=[("errors", sign, 1)],
+        points_to_evaluate=[{"x": 2.0}],
+        num_samples=1,
+        use_ray=False,
+        verbose=0,
+    )
+    assert len(analysis.trials) == 1
+    result = analysis.trials[0].last_result
+    assert result["errors"] == 0 and type(result["errors"]) is type(zero)
+    return result["score"], result["score" + BlendSearch.lagrange]
+
+
+@pytest.mark.parametrize("dtype", [np.uint8, np.uint16, np.uint32, np.uint64])
+@pytest.mark.parametrize("sign", ["<=", ">="])
+def test_unsigned_zero_metric_constraint(dtype, sign):
+    # a zero count held in a fixed-width unsigned integer must not wrap around when compared with the threshold
+    score, modified = _modified_score(dtype(0), sign)
+    ref_score, ref_modified = _modified_score(0.0, sign)
+    assert score == ref_score
+    assert modified == ref_modified
+    if sign == "<=":
+        # 0 <= 1 is feasible
+        assert modified == score
+    else:
+        # 0 >= 1 is violated, so the minimized objective must get worse
+        assert modified > score

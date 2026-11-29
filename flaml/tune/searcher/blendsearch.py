@@ -459,6 +459,9 @@ class BlendSearch(Searcher):
                 metric_constraint, sign, threshold = constraint
                 value = result.get(metric_constraint)
                 if value is not None:
+                    if isinstance(value, np.generic):
+                        # fixed-width numpy scalars (e.g. uint8) wrap around or overflow in the arithmetic below
+                        value = value.item()
                     sign_op = 1 if sign == "<=" else -1
                     violation = (value - threshold) * sign_op
                     if violation > 0:
