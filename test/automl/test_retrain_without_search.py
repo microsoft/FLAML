@@ -89,6 +89,49 @@ def test_no_search_best_config_unchanged_without_cap():
     assert automl.best_config["n_estimators"] == 20
 
 
+@pytest.mark.parametrize("estimator", ["rf", "extra_tree"])
+@pytest.mark.parametrize(
+    "starting_points",
+    [
+        {"n_estimators": 100},
+        [{"n_estimators": 100, "max_features": 0.5}],
+        [{"max_features": 0.5}],
+        [{}],
+    ],
+    ids=["dict", "list_full", "list_partial", "list_empty"],
+)
+def test_no_search_capped_size_is_reported_everywhere(estimator, starting_points):
+    import copy
+
+    snapshot = copy.deepcopy(starting_points)
+    X, y = make_classification(n_samples=200, n_features=6, random_state=0)
+    automl = AutoML()
+    automl.fit(
+        X,
+        y,
+        task="classification",
+        time_budget=1e-6,
+        max_iter=0,
+        starting_points={estimator: starting_points},
+        estimator_list=[estimator],
+        verbose=0,
+    )
+    fitted = automl.model.estimator.n_estimators
+    assert fitted < 100
+    assert fitted == len(automl.model.estimator.estimators_)
+    assert automl.best_config["n_estimators"] == fitted
+    assert automl.best_config_per_estimator[estimator]["n_estimators"] == fitted
+    history = automl.config_history
+    assert list(history) == [automl.best_iteration]
+    assert history[automl.best_iteration][0] == estimator
+    assert history[automl.best_iteration][1] == automl.best_config
+    if isinstance(starting_points, list) and "max_features" in starting_points[0]:
+        # the other keys of a partial configuration are kept
+        assert automl.best_config["max_features"] == 0.5
+    # the caller's starting points are left untouched
+    assert starting_points == snapshot
+
+
 def test_fresh_retrain_does_not_probe_past_budget(monkeypatch):
     import time
 
@@ -117,20 +160,23 @@ def test_fresh_retrain_does_not_probe_past_budget(monkeypatch):
     assert est.params["n_estimators"] < 40
 
 
-def test_fresh_retrain_memory_cap_is_applied_to_final_fit(monkeypatch):
+def _patched_psutil(monkeypatch, avail):
+    """replace the optional psutil import of the model module by a synthetic memory reader"""
+    from types import SimpleNamespace
+
     from flaml.automl import model as model_module
+
+    fake = SimpleNamespace(virtual_memory=lambda: SimpleNamespace(available=avail["v"], total=10000))
+    monkeypatch.setattr(model_module, "psutil", fake)
+
+
+def test_fresh_retrain_memory_cap_is_applied_to_final_fit(monkeypatch):
     from flaml.automl.model import RandomForestEstimator
 
     X, y = make_classification(n_samples=200, n_features=6, random_state=0)
     est = RandomForestEstimator(task="classification", n_estimators=40)
     avail = {"v": 250}
-
-    class VM:
-        def __init__(self, a):
-            self.available = a
-            self.total = 10000
-
-    monkeypatch.setattr(model_module.psutil, "virtual_memory", lambda: VM(avail["v"]))
+    _patched_psutil(monkeypatch, avail)
     fits = []
 
     def fake_fit(self, X_train, y_train, **kwargs):
@@ -144,3 +190,32 @@ def test_fresh_retrain_memory_cap_is_applied_to_final_fit(monkeypatch):
     # 250 units available at 100 per tree: the model kept may not exceed the 2-tree cap
     assert est.params["n_estimators"] <= 2
     assert fits[-1] == est.params["n_estimators"]
+
+
+def test_fresh_retrain_releases_the_probe_before_the_final_fit(monkeypatch):
+    from types import SimpleNamespace
+
+    from flaml.automl.model import RandomForestEstimator
+
+    X, y = make_classification(n_samples=200, n_features=6, random_state=0)
+    est = RandomForestEstimator(task="classification", n_estimators=40)
+    start = 250
+    avail = {"v": start}
+    _patched_psutil(monkeypatch, avail)
+    peaks = []
+
+    def fake_fit(self, X_train, y_train, **kwargs):
+        n = self.params["n_estimators"]
+        retained = self._model.units if getattr(self, "_model", None) is not None else 0
+        # the new forest is built while whatever the estimator still holds stays in memory
+        peaks.append(retained + 100 * n)
+        self._model = SimpleNamespace(units=100 * n)
+        avail["v"] = start - 100 * n
+        return 0.0001
+
+    monkeypatch.setattr(RandomForestEstimator, "_fit", fake_fit)
+    est.fit(X, y, budget=60, is_retrain=True)
+    assert len(peaks) == 2  # one-tree probe, then the final fit
+    assert est.params["n_estimators"] > 1
+    # the probe's memory is not held on top of the final forest: peak stays within what was available
+    assert max(peaks) <= start

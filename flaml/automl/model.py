@@ -1587,6 +1587,7 @@ class LGBMEstimator(BaseEstimator):
         deadline = start_time + budget if budget else np.inf
         n_iter = self.params.get(self.ITER_HP, self.DEFAULT_ITER)
         trained = False
+        probe_only = False
         if not self.HAS_CALLBACK:
             mem0 = psutil.virtual_memory().available if psutil is not None else 1
             if (
@@ -1612,6 +1613,7 @@ class LGBMEstimator(BaseEstimator):
                     self._mem_per_iter = self._mem1
                     self._time_per_iter = self._t1 if self._t1 else 0.001
                     self._train_size = X_train.shape[0]
+                    probe_only = True
                 else:
                     self.params[self.ITER_HP] = min(n_iter, 4)
                     self._t2 = self._fit(X_train, y_train, **kwargs)
@@ -1655,6 +1657,10 @@ class LGBMEstimator(BaseEstimator):
                 )
                 if trained and max_iter <= self.params[self.ITER_HP]:
                     return time.time() - start_time
+                if probe_only:
+                    # mem0 was read before the probe was fitted: drop the probe so its memory is not held on top
+                    # of the replacement forest that the cap above sized
+                    self._model = None
                 # when not trained, train at least one iter
                 self.params[self.ITER_HP] = max(max_iter, 1)
         if self.HAS_CALLBACK:

@@ -3477,8 +3477,14 @@ class AutoML(BaseEstimator):
                         # no search: report the size actually fitted when a finite budget capped it
                         iter_hp = getattr(self._trained_estimator, "ITER_HP", None)
                         fitted = self._trained_estimator.params.get(iter_hp)
-                        if iter_hp in state.best_config and fitted not in (None, state.best_config[iter_hp]):
+                        # a partial configuration without the size key stands for the estimator's default size
+                        default_iter = getattr(self._trained_estimator, "DEFAULT_ITER", None)
+                        requested = state.best_config.get(iter_hp, default_iter)
+                        if iter_hp and fitted is not None and requested is not None and fitted != requested:
                             state.best_config = {**state.best_config, iter_hp: fitted}
+                            entry = self._config_history.get(self._best_iteration)
+                            if entry is not None:
+                                self._config_history[self._best_iteration] = (entry[0], state.best_config, *entry[2:])
                     if self._trained_estimator:
                         logger.info(f"retrained model: {self._trained_estimator.model}")
                         if self.best_run_id is not None:
