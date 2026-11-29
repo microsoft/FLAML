@@ -36,7 +36,7 @@ def test_metric_constraint_is_checked_when_the_metric_is_zero():
     assert penalized == 1 and unpenalized == 1
 
 
-def _modified_score(zero, sign):
+def _modified_score(zero, sign, threshold=1):
     def evaluate_config(config):
         return {"score": 5.0, "errors": zero}
 
@@ -45,7 +45,7 @@ def _modified_score(zero, sign):
         config={"x": tune.uniform(0, 10)},
         metric="score",
         mode="min",
-        metric_constraints=[("errors", sign, 1)],
+        metric_constraints=[("errors", sign, threshold)],
         points_to_evaluate=[{"x": 2.0}],
         num_samples=1,
         use_ray=False,
@@ -70,4 +70,23 @@ def test_unsigned_zero_metric_constraint(dtype, sign):
         assert modified == score
     else:
         # 0 >= 1 is violated, so the minimized objective must get worse
+        assert modified > score
+
+
+@pytest.mark.parametrize("zero", [0, np.uint8(0), np.float64(0.0)], ids=["int", "uint8", "float64"])
+@pytest.mark.parametrize(
+    "threshold",
+    [np.uint8(1), np.uint64(1), np.array(1, dtype=np.uint8)],
+    ids=["uint8_scalar", "uint64_scalar", "uint8_0d_array"],
+)
+@pytest.mark.parametrize("sign", ["<=", ">="])
+def test_unsigned_threshold_metric_constraint(zero, threshold, sign):
+    # an unsigned fixed-width threshold must not wrap around either: 0 - np.uint8(1) is 255 in NumPy 2
+    score, modified = _modified_score(zero, sign, threshold)
+    ref_score, ref_modified = _modified_score(0.0, sign, 1)
+    assert score == ref_score
+    assert modified == ref_modified
+    if sign == "<=":
+        assert modified == score
+    else:
         assert modified > score

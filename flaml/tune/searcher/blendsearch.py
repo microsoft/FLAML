@@ -462,6 +462,8 @@ class BlendSearch(Searcher):
                     if isinstance(value, np.generic):
                         # fixed-width numpy scalars (e.g. uint8) wrap around or overflow in the arithmetic below
                         value = value.item()
+                    if isinstance(threshold, (np.generic, np.ndarray)) and np.ndim(threshold) == 0:
+                        threshold = threshold.item()
                     sign_op = 1 if sign == "<=" else -1
                     violation = (value - threshold) * sign_op
                     if violation > 0:
