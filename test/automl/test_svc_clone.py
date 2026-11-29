@@ -10,11 +10,15 @@ from flaml.automl.model import SVCEstimator
 
 @pytest.mark.parametrize("random_state", [None, 7, np.int64(13), np.random.RandomState(17)])
 def test_svc_clone_preserves_random_state(random_state):
+    if isinstance(random_state, np.random.RandomState):
+        random_state.normal()
+        expected_state = random_state.get_state()
     estimator = SVCEstimator(random_state=random_state)
     cloned = clone(estimator)
     actual = cloned.get_params()["random_state"]
     if isinstance(random_state, np.random.RandomState):
-        np.testing.assert_array_equal(actual.get_state()[1], random_state.get_state()[1])
+        np.testing.assert_equal(actual.get_state(), expected_state)
+        np.testing.assert_equal(random_state.get_state(), expected_state)
     else:
         assert actual == random_state
     assert "random_seed" not in cloned.get_params()
@@ -38,9 +42,10 @@ def test_svc_random_seed_alias(config, expected):
 def test_svc_stacking():
     X, y = make_classification(n_samples=60, n_features=4, random_state=0)
     stacking = StackingClassifier(
-        estimators=[("svc", SVCEstimator().set_params(random_state=7))],
+        estimators=[("svc", SVCEstimator(random_state=np.int64(7)))],
         final_estimator=LogisticRegression(),
         cv=2,
     )
     stacking.fit(X, y)
+    assert stacking.named_estimators_["svc"].model.random_state == 7
     assert stacking.predict(X).shape == y.shape
