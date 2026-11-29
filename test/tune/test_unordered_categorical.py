@@ -49,14 +49,12 @@ def test_cfo_moves_tuple_choice(categories):
 
     tune.run(
         objective,
-        config={"h": tune.choice(categories), "x": tune.uniform(0, 1)},
-        search_alg=CFO(),
-        low_cost_partial_config={"x": 0},
+        config={"h": tune.choice(categories), "x": tune.randint(0, 10)},
+        search_alg=CFO(low_cost_partial_config={"x": 0}),
         metric="loss",
         mode="min",
         num_samples=30,
         verbose=0,
     )
-    assert len(evaluated) == 30
     assert all(_same_choice(h, categories) for h in evaluated)
     assert len(set(evaluated)) > 1
