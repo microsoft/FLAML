@@ -957,7 +957,7 @@ class AutoML(BaseEstimator):
             (i, j) is the probability for instance i to be in class `classes_[j]`.
             For tabular classification, classes absent from a retained sampled model
             receive zero probability, including with sparse inputs or disabled
-            preprocessing. A single-class LightGBM or XGBoost sample is
+            preprocessing. A single-class LightGBM, XGBoost, or HistGB sample is
             normalized over its observed class; non-finite backend rows remain
             non-finite. These aligned probabilities can therefore differ from the
             raw output of `automl.model.predict_proba(automl.preprocess(X))`.

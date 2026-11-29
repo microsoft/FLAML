@@ -581,7 +581,8 @@ def test_histgb_single_class_sample_preserves_probability_labels():
     y[[1500, 2500]] = 10
     X = rng.randn(len(y), 4)
     X_val = rng.randn(300, 4)
-    y_val = np.resize([10, 20], len(X_val))
+    # Unequal class counts make reversed scoring columns change the loss.
+    y_val = np.resize([10, 20, 20], len(X_val))
     automl = AutoML()
     automl.fit(
         X,
@@ -604,9 +605,9 @@ def test_histgb_single_class_sample_preserves_probability_labels():
     )
     np.testing.assert_array_equal(automl.model.classes_, [20])
     np.testing.assert_array_equal(automl.classes_, [10, 20])
-    probabilities = automl.predict_proba(X_val)
-    np.testing.assert_array_equal(automl.classes_[probabilities.argmax(axis=1)], automl.predict(X_val))
-    assert automl.best_loss == pytest.approx(log_loss(y_val, probabilities, labels=automl.classes_))
+    expected = np.broadcast_to([0.0, 1.0], (len(X_val), 2))
+    np.testing.assert_array_equal(automl.predict_proba(X_val), expected)
+    assert automl.best_loss == pytest.approx(log_loss(y_val, expected, labels=automl.classes_))
 
 
 @pytest.mark.parametrize("input_mode", ["skip", "sparse"])
