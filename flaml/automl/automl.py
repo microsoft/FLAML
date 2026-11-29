@@ -3477,9 +3477,14 @@ class AutoML(BaseEstimator):
                         # no search: report the size actually fitted when a finite budget capped it
                         iter_hp = getattr(self._trained_estimator, "ITER_HP", None)
                         fitted = self._trained_estimator.params.get(iter_hp)
-                        # a partial configuration without the size key stands for the estimator's default size
+                        # a partial configuration without the size key stands for the estimator's default size,
+                        # but only where the size is capped through the parameters (no early-stopping callback):
+                        # estimators that stop through a callback (e.g. CatBoost) were never capped here
                         default_iter = getattr(self._trained_estimator, "DEFAULT_ITER", None)
-                        requested = state.best_config.get(iter_hp, default_iter)
+                        requested = state.best_config.get(
+                            iter_hp,
+                            None if getattr(self._trained_estimator, "HAS_CALLBACK", True) else default_iter,
+                        )
                         if iter_hp and fitted is not None and requested is not None and fitted != requested:
                             state.best_config = {**state.best_config, iter_hp: fitted}
                             entry = self._config_history.get(self._best_iteration)

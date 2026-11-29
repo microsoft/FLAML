@@ -1,7 +1,7 @@
 import pytest
 from sklearn.datasets import make_classification
 
-from flaml import AutoML
+from flaml import AutoML, tune
 
 
 @pytest.mark.parametrize("max_iter", [0, 1])
@@ -219,3 +219,46 @@ def test_fresh_retrain_releases_the_probe_before_the_final_fit(monkeypatch):
     assert est.params["n_estimators"] > 1
     # the probe's memory is not held on top of the final forest: peak stays within what was available
     assert max(peaks) <= start
+
+
+def test_no_search_uncapped_partial_config_does_not_gain_a_size_key():
+    from sklearn.ensemble import ExtraTreesClassifier
+
+    from flaml.automl.model import SKLearnEstimator
+
+    class DefaultSizeDiffersEstimator(SKLearnEstimator):
+        # stops by itself (no HAS_CALLBACK attribute), like CatBoost, whose config2params default size (8192)
+        # differs from DEFAULT_ITER (1000): nothing is capped, so no size key may appear
+        ITER_HP = "n_estimators"
+        DEFAULT_ITER = 1000
+
+        @classmethod
+        def search_space(cls, data_size, **params):
+            return {"n_estimators": {"domain": tune.lograndint(lower=4, upper=64), "init_value": 8}}
+
+        def config2params(self, config: dict) -> dict:
+            params = super().config2params(config)
+            params["n_estimators"] = params.get("n_estimators", 8)
+            return params
+
+        def __init__(self, task="binary", **config):
+            super().__init__(task, **config)
+            self.estimator_class = ExtraTreesClassifier
+
+    X, y = make_classification(n_samples=200, n_features=6, random_state=0)
+    automl = AutoML()
+    automl.add_learner("stub", DefaultSizeDiffersEstimator)
+    automl.fit(
+        X,
+        y,
+        task="classification",
+        time_budget=60,
+        max_iter=0,
+        starting_points={"stub": [{}]},
+        estimator_list=["stub"],
+        verbose=0,
+    )
+    assert automl.model.estimator.n_estimators == 8
+    assert automl.best_config == {}
+    assert not automl.best_config_per_estimator["stub"]
+    assert automl.config_history[automl.best_iteration][1] == {}
