@@ -296,12 +296,62 @@ def test_group_labels_follow_rows_in_every_fold(kind, eval_method):
     for call in calls:
         assert call["groups_val"] is not None
         np.testing.assert_array_equal(np.asarray(call["groups_val"]), labels[call["val_ids"]])
-        if call["groups"] is not None:
-            np.testing.assert_array_equal(np.asarray(call["groups"]), labels[call["train_ids"]])
+        assert call["groups"] is not None
+        np.testing.assert_array_equal(np.asarray(call["groups"]), labels[call["train_ids"]])
         train_groups, val_groups = set(labels[call["train_ids"]]), set(labels[call["val_ids"]])
         assert not train_groups & val_groups
         held_out |= bool(val_groups)
     assert held_out
+
+
+@pytest.mark.parametrize("kind", ["list", "series_offset_index", "series_permuted_index"])
+def test_group_cv_validation_folds_partition_the_rows(kind):
+    """three-fold group CV: the validation sets are disjoint, cover every row and hold whole groups"""
+    from unittest.mock import patch
+
+    n = 200
+    rng = np.random.default_rng(11)
+    X = pd.DataFrame({"id": np.arange(n, dtype=float), "feat": rng.normal(size=n)})
+    labels = np.repeat(np.arange(20), 10)
+    y = pd.Series((labels % 2).astype(int))
+    groups = {
+        "list": labels.tolist(),
+        "series_offset_index": pd.Series(labels, index=np.arange(n) + 500),
+        "series_permuted_index": pd.Series(labels, index=rng.permutation(n)),
+    }[kind]
+    calls, spy = _spy_val_loss_calls()
+    with patch("flaml.automl.ml.get_val_loss", spy), patch("flaml.automl.task.generic_task.get_val_loss", spy):
+        AutoML().fit(
+            X_train=X,
+            y_train=y,
+            groups=groups,
+            split_type="group",
+            eval_method="cv",
+            n_splits=3,
+            task="classification",
+            time_budget=-1,
+            max_iter=2,
+            estimator_list=["rf"],
+            verbose=0,
+        )
+    # every evaluated configuration is scored on exactly three folds
+    assert calls and len(calls) % 3 == 0
+    for start in range(0, len(calls), 3):
+        _check_cv_folds(calls[start : start + 3], labels, n)
+
+
+def _check_cv_folds(calls, labels, n):
+    val_sets = [set(call["val_ids"].tolist()) for call in calls]
+    assert all(val_sets)
+    assert sum(len(v) for v in val_sets) == n  # pairwise disjoint (sizes add up to n) ...
+    assert set().union(*val_sets) == set(range(n))  # ... and together they cover every row
+    for call, val in zip(calls, val_sets):
+        train = set(call["train_ids"].tolist())
+        assert not train & val
+        assert train | val == set(range(n))
+        # whole groups only: the validation labels match the rows and no group is on both sides
+        np.testing.assert_array_equal(np.asarray(call["groups_val"]), labels[call["val_ids"]])
+        assert not set(labels[call["train_ids"]]) & set(labels[call["val_ids"]])
 
 
 @pytest.mark.parametrize("kind", ["list", "tuple", "series_offset_index"])
@@ -344,9 +394,11 @@ def test_group_labels_with_caller_supplied_validation_data(kind):
     assert calls
     for call in calls:
         np.testing.assert_array_equal(call["val_ids"], X_val["id"].to_numpy().astype(int))
-        np.testing.assert_array_equal(np.asarray(call["groups_val"]), labels_val)
-        if call["groups"] is not None:
-            np.testing.assert_array_equal(np.asarray(call["groups"]), labels_train[call["train_ids"]])
+        # the captured labels are indexed by position directly, the way the estimators use them
+        assert isinstance(call["groups_val"], np.ndarray)
+        assert [call["groups_val"][i] for i in range(len(labels_val))] == labels_val.tolist()
+        assert call["groups"] is not None
+        np.testing.assert_array_equal(np.asarray(call["groups"]), labels_train[call["train_ids"]])
 
 
 def test_group_holdout_with_permuted_index_series_keeps_group_alignment():
