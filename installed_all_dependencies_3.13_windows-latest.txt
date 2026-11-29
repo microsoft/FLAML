@@ -42,8 +42,8 @@ evaluate==0.4.6
 executing==2.3.0
 fastapi==0.165.0
 fastjsonschema==2.22.3
-filelock==4.3.1
--e git+https://github.com/microsoft/FLAML@4d551ef254c0ac4e9c764092d9d3af97bf4100de#egg=FLAML
+filelock==4.3.2
+-e git+https://github.com/microsoft/FLAML@ba065cd763c9ab63a450c25c1e955804ceaf6f2a#egg=FLAML
 fonttools==4.69.1
 formulaic==1.2.2
 fqdn==1.6.0
@@ -83,7 +83,7 @@ jupyter==1.1.1
 jupyter-console==6.6.3
 jupyter-events==0.12.1
 jupyter-lsp==2.3.1
-jupyter_builder==1.3.0
+jupyter_builder==1.3.1
 jupyter_client==8.10.0
 jupyter_core==5.9.1
 jupyter_server==2.21.1
@@ -133,7 +133,7 @@ pandocfilters==1.5.1
 parso==0.8.7
 patsy==1.0.3
 pillow==13.0.0
-platformdirs==4.14.8
+platformdirs==4.14.9
 plotly==7.2.0
 pluggy==1.7.0
 pre_commit==4.7.0
@@ -157,7 +157,7 @@ pyparsing==3.3.3
 pytest==9.2.0
 pytest-rerunfailures==16.7
 python-dateutil==4.0.0
-python-discovery==1.9.7
+python-discovery==1.9.8
 python-json-logger==4.2.0
 pytorch-forecasting==1.8.0
 pytorch-lightning==2.6.6
@@ -211,7 +211,7 @@ typing_extensions==4.16.0
 tzdata==2026.6
 uri-template==1.3.0
 urllib3==2.8.0
-uvicorn==0.54.0
+uvicorn==0.55.0
 virtualenv==21.14.5
 wcwidth==0.9.5
 webcolors==25.10.0
