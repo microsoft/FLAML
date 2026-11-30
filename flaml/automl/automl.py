@@ -3487,22 +3487,14 @@ class AutoML(BaseEstimator):
                             iter_hp,
                             None if getattr(self._trained_estimator, "HAS_CALLBACK", True) else default_iter,
                         )
-                        if iter_hp and fitted is not None and requested is not None and fitted != requested:
-                            # report a cap under the key of the learner's configuration, not the converted parameter
-                            size_key = iter_hp
-                            if iter_hp not in state.best_config:
-                                probe = object()
-                                for key in state.search_space:
-                                    try:
-                                        converted = self._trained_estimator.config2params(
-                                            {**state.best_config, key: probe}
-                                        )
-                                    except Exception:  # a hyperparameter that is not meant to hold an object
-                                        continue
-                                    if converted.get(iter_hp) is probe:
-                                        size_key = key
-                                        break
-                            state.best_config = {**state.best_config, size_key: fitted}
+                        # a size parameter that is not a search-space key (histgb: max_iter) is never reported
+                        if (
+                            iter_hp in state.search_space
+                            and fitted is not None
+                            and requested is not None
+                            and fitted != requested
+                        ):
+                            state.best_config = {**state.best_config, iter_hp: fitted}
                             entry = self._config_history.get(self._best_iteration)
                             if entry is not None:
                                 self._config_history[self._best_iteration] = (entry[0], state.best_config, *entry[2:])
