@@ -35,6 +35,13 @@ PENALTY = 1e10  # penalty term for constraints
 logger = logging.getLogger(__name__)
 
 
+def _as_python_number(value):
+    """A NumPy scalar or 0-d array as the equivalent Python number, anything else unchanged."""
+    if isinstance(value, (np.generic, np.ndarray)) and np.ndim(value) == 0:
+        return value.item()
+    return value
+
+
 class BlendSearch(Searcher):
     """class for BlendSearch algorithm."""
 
@@ -454,16 +461,15 @@ class BlendSearch(Searcher):
         metric_constraint_satisfied = True
         if result and not error and self._metric_constraints:
             # account for metric constraints if any
-            objective = result[self._metric]
+            # fixed-width numpy scalars and 0-d arrays (e.g. uint8, float16) wrap around, overflow or change the
+            # promotion in the arithmetic below: work on Python numbers (the reported result is left as it is)
+            objective = _as_python_number(result[self._metric])
             for i, constraint in enumerate(self._metric_constraints):
                 metric_constraint, sign, threshold = constraint
                 value = result.get(metric_constraint)
                 if value is not None:
-                    if isinstance(value, np.generic):
-                        # fixed-width numpy scalars (e.g. uint8) wrap around or overflow in the arithmetic below
-                        value = value.item()
-                    if isinstance(threshold, (np.generic, np.ndarray)) and np.ndim(threshold) == 0:
-                        threshold = threshold.item()
+                    value = _as_python_number(value)
+                    threshold = _as_python_number(threshold)
                     sign_op = 1 if sign == "<=" else -1
                     violation = (value - threshold) * sign_op
                     if violation > 0:

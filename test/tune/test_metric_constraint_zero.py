@@ -36,9 +36,9 @@ def test_metric_constraint_is_checked_when_the_metric_is_zero():
     assert penalized == 1 and unpenalized == 1
 
 
-def _modified_score(zero, sign, threshold=1):
+def _modified_score(zero, sign, threshold=1, score=5.0):
     def evaluate_config(config):
-        return {"score": 5.0, "errors": zero}
+        return {"score": score, "errors": zero}
 
     analysis = tune.run(
         evaluate_config,
@@ -53,7 +53,7 @@ def _modified_score(zero, sign, threshold=1):
     )
     assert len(analysis.trials) == 1
     result = analysis.trials[0].last_result
-    assert result["errors"] == 0 and type(result["errors"]) is type(zero)
+    assert type(result["errors"]) is type(zero)
     return result["score"], result["score" + BlendSearch.lagrange]
 
 
@@ -90,3 +90,39 @@ def test_unsigned_threshold_metric_constraint(zero, threshold, sign):
         assert modified == score
     else:
         assert modified > score
+
+
+def _same_values(a, b):
+    return np.isfinite(a) and np.isfinite(b) and a == b
+
+
+@pytest.mark.parametrize("sign", ["<=", ">="])
+@pytest.mark.parametrize(
+    "errors",
+    [np.array(0, dtype=np.uint8), np.array(0, dtype=np.uint64), np.array(0.0, dtype=np.float32), np.array(0)],
+    ids=["uint8_0d_array", "uint64_0d_array", "float32_0d_array", "int_0d_array"],
+)
+def test_zero_dimensional_array_metric_constraint(errors, sign):
+    # a 0-d array behaves like the number it holds (np.array(0, dtype=np.uint8) wrapped around like a uint8 scalar)
+    score, modified = _modified_score(errors, sign, score=5.0)
+    ref_score, ref_modified = _modified_score(0.0, sign, score=5.0)
+    assert score == ref_score == 5.0
+    assert _same_values(modified, ref_modified)
+    assert modified == (5.0 if sign == "<=" else ref_modified)
+
+
+@pytest.mark.parametrize("sign", ["<=", ">="])
+@pytest.mark.parametrize(
+    "score",
+    [np.float16(5), np.float32(5), np.int8(5), np.array(5, dtype=np.float16)],
+    ids=["f16", "f32", "i8", "f16_0d"],
+)
+@pytest.mark.parametrize("errors", [np.float64(2), 2.0, np.float64(0)], ids=["f64_two", "float_two", "f64_zero"])
+def test_numpy_objective_is_not_promoted_into_infinity(score, errors, sign):
+    # np.float16(5) + 1e10 * 1.0 overflows float16: the penalty is added to the Python number, the reported
+    # score stays as it was returned
+    result_score, modified = _modified_score(errors, sign, 1, score=score)
+    ref_score, ref_modified = _modified_score(errors.item() if hasattr(errors, "item") else errors, sign, 1, 5.0)
+    assert type(result_score) is type(score)
+    assert result_score == 5
+    assert _same_values(modified, ref_modified)
