@@ -107,10 +107,6 @@ class SearchThread:
                 self._proposed.add(trial_id)
         return config
 
-    def has_proposal(self, trial_id: str) -> bool:
-        """Whether the underlying search algorithm still holds the proposal it made for the trial."""
-        return trial_id in self._proposed
-
     def retire_proposal(self, trial_id: str, replaced: bool = False) -> bool:
         """Drop the proposal of the underlying search algorithm for the trial without recording a result:
         the algorithm is told the trial failed (so that it can propose again) and the running slot is released.
@@ -118,6 +114,9 @@ class SearchThread:
         Set `replaced` when the trial goes on with another configuration: its later result and completion are
         then not reported to the algorithm, which never proposed that configuration.
         """
+        if replaced:
+            # also when the proposal was completed already (e.g. by _should_skip): the backend has had its say
+            self._replaced.add(trial_id)
         if trial_id not in self._proposed:
             return False
         self._proposed.discard(trial_id)
@@ -127,8 +126,6 @@ class SearchThread:
         if ot_trials is None or trial_id in ot_trials:
             search_alg.on_trial_complete(trial_id, None, error=True)
         self.running -= 1
-        if replaced:
-            self._replaced.add(trial_id)
         return True
 
     def update_priority(self, eci: Optional[float] = 0):

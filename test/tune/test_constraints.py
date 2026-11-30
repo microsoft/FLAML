@@ -248,11 +248,9 @@ def test_blendsearch_rejected_global_proposal_is_retired_when_a_local_backup_is_
     glob, local = searcher._search_thread_pool[0], searcher._search_thread_pool[1]
     baseline = glob.running, local.running
     assert not _optuna_trials(searcher, TrialState.RUNNING)
-    with (
-        mock.patch.object(searcher, "_valid", return_value=False),
-        mock.patch.object(local, "suggest", return_value=None),
-    ):
-        assert searcher.suggest("t2") is None
+    with mock.patch.object(searcher, "_valid", return_value=False):
+        with mock.patch.object(local, "suggest", return_value=None):
+            assert searcher.suggest("t2") is None
     assert (glob.running, local.running) == baseline
     assert not _optuna_trials(searcher, TrialState.RUNNING)
     assert "t2" not in searcher._trial_proposed_by
@@ -339,3 +337,35 @@ def test_blendsearch_constraint_rejected_first_proposal_is_completed_in_the_back
     assert "t2" not in searcher._trial_proposed_by
     searcher.on_trial_complete("t1", {"m": 1.0, "config": {"n": 0}, "time_total_s": 1.0})
     assert glob.running == baseline - 1
+
+
+def test_blendsearch_random_replacement_of_a_completed_proposal_is_not_reported_to_the_backend(caplog):
+    from unittest import mock
+
+    searcher, glob = _single_thread_setup()
+    study = glob._search_alg._ot_study
+    searcher.on_trial_complete("t1", {"m": 1.0, "config": {"n": 0}, "time_total_s": 1.0})
+    # a later stage of a run: the global thread passes completions on to its backend
+    glob._init_config = False
+    baseline = glob.running
+    original_complete = searcher._ls.complete_config
+
+    def complete_config(partial, *args, **kwargs):
+        if partial == {}:  # the random fallback
+            return original_complete({"n": 2}, *args, **kwargs)
+        return original_complete(partial, *args, **kwargs)
+
+    # the proposal duplicates the finished initial point: _should_skip completes it in the backend,
+    # then a random configuration runs in its place under the same trial id
+    study.enqueue_trial({"n": 0})
+    with mock.patch.object(searcher._ls, "complete_config", side_effect=complete_config):
+        with mock.patch.object(searcher, "_valid", return_value=True):
+            with mock.patch.object(searcher, "_select_thread", return_value=(0, 0)):
+                config = searcher.suggest("t2")
+    assert config == {"n": 2}
+    assert glob.running == baseline + 1
+    with caplog.at_level("WARNING"):
+        searcher.on_trial_complete("t2", {"m": 2.0, "config": config, "time_total_s": 1.0})
+    assert glob.running == baseline
+    # the backend is not told about this trial a second time
+    assert not [r for r in caplog.records if "already finished" in r.getMessage()]
