@@ -119,6 +119,8 @@ To run the retained live OpenML integrations, set `FLAML_RUN_OPENML_LIVE=1`
 before test collection and select the `live_openml` pytest marker. These checks
 use the original OpenML dataset and task, including the Spark notebook and parallel-training test when
 Spark is available; TLS and response validation remain enabled.
+In this opt-in mode, the Spark notebook propagates OpenML loader errors rather
+than using its normal interactive California housing fallback.
 
 ### Documentation
 

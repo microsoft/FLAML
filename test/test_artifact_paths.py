@@ -84,10 +84,21 @@ def test_housing_inputs_use_the_checked_in_cache_from_another_directory(tmp_path
         assert len(features) == len(labels) > 0
 
 
-@pytest.mark.parametrize("fixture_present", [True, False])
-def test_spark_notebook_fixture_never_falls_back_to_downloads(tmp_path, monkeypatch, fixture_present):
+def _spark_notebook_data_cell():
     import json
 
+    path = Path(__file__).resolve().parents[1] / "notebook" / "integrate_spark.ipynb"
+    notebook = json.loads(path.read_text(encoding="utf-8"))
+    source = next(
+        "".join(cell["source"])
+        for cell in notebook["cells"]
+        if cell["cell_type"] == "code" and "load_openml_dataset" in "".join(cell["source"])
+    )
+    return compile(source, str(path), "exec")
+
+
+@pytest.mark.parametrize("fixture_present", [True, False])
+def test_spark_notebook_fixture_never_falls_back_to_downloads(tmp_path, monkeypatch, fixture_present):
     from sklearn import datasets
 
     from flaml.automl import data
@@ -107,22 +118,64 @@ def test_spark_notebook_fixture_never_falls_back_to_downloads(tmp_path, monkeypa
     monkeypatch.setattr(data, "load_openml_dataset", unexpected_download)
     monkeypatch.setenv("FLAML_TEST_DATA_HOME", str(data_home))
     monkeypatch.chdir(tmp_path)
-    notebook_path = Path(__file__).resolve().parents[1] / "notebook" / "integrate_spark.ipynb"
-    notebook = json.loads(notebook_path.read_text(encoding="utf-8"))
-    source = next(
-        "".join(cell["source"])
-        for cell in notebook["cells"]
-        if cell["cell_type"] == "code" and "load_openml_dataset" in "".join(cell["source"])
-    )
     namespace = {}
     if not fixture_present:
         with pytest.raises(OSError, match="Data not found"):
-            exec(compile(source, str(notebook_path), "exec"), namespace)
+            exec(_spark_notebook_data_cell(), namespace)
     else:
-        exec(compile(source, str(notebook_path), "exec"), namespace)
+        exec(_spark_notebook_data_cell(), namespace)
         assert len(namespace["X_train"]) == len(namespace["y_train"]) > 0
         assert len(namespace["X_test"]) == len(namespace["y_test"]) > 0
         assert namespace["X_train"].columns.equals(namespace["X_test"].columns)
+
+
+@pytest.mark.parametrize("live_flag", [None, "0", "1"])
+@pytest.mark.parametrize("failure_kind", ["tls", "malformed-response"])
+def test_spark_notebook_only_falls_back_outside_live_mode(tmp_path, monkeypatch, live_flag, failure_kind):
+    from types import ModuleType
+    from unittest.mock import Mock
+
+    import numpy as np
+    from requests.exceptions import SSLError
+    from sklearn import datasets
+
+    from flaml.automl import data
+
+    minio = ModuleType("minio")
+    minio.__path__ = []
+    minio.error = ModuleType("minio.error")
+    minio.error.ServerError = type("ServerError", (Exception,), {})
+    monkeypatch.setitem(sys.modules, "minio", minio)
+    monkeypatch.setitem(sys.modules, "minio.error", minio.error)
+    monkeypatch.delenv("FLAML_TEST_DATA_HOME", raising=False)
+    if live_flag is None:
+        monkeypatch.delenv("FLAML_RUN_OPENML_LIVE", raising=False)
+    else:
+        monkeypatch.setenv("FLAML_RUN_OPENML_LIVE", live_flag)
+    monkeypatch.chdir(tmp_path)
+    error = (
+        SSLError("certificate hostname mismatch")
+        if failure_kind == "tls"
+        else ValueError("malformed OpenML dataset response")
+    )
+    load_openml = Mock(side_effect=error)
+    features, labels = np.arange(40).reshape(20, 2), np.arange(20)
+    fetch_housing = Mock(return_value=(features, labels))
+    monkeypatch.setattr(data, "load_openml_dataset", load_openml)
+    monkeypatch.setattr(datasets, "fetch_california_housing", fetch_housing)
+    namespace = {}
+    if live_flag == "1":
+        with pytest.raises(type(error)) as raised:
+            exec(_spark_notebook_data_cell(), namespace)
+        assert raised.value is error
+        fetch_housing.assert_not_called()
+    else:
+        exec(_spark_notebook_data_cell(), namespace)
+        fetch_housing.assert_called_once_with(return_X_y=True)
+        assert len(namespace["X_train"]) == len(namespace["y_train"]) > 0
+        assert len(namespace["X_test"]) == len(namespace["y_test"]) > 0
+        assert len(namespace["X_train"]) + len(namespace["X_test"]) == len(features)
+    load_openml.assert_called_once_with(dataset_id=537, data_dir="./")
 
 
 def _spark_performance_module(monkeypatch):
