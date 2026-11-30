@@ -343,12 +343,18 @@ def test_group_cv_validation_folds_partition_the_rows(kind):
 def _check_cv_folds(calls, labels, n):
     val_sets = [set(call["val_ids"].tolist()) for call in calls]
     assert all(val_sets)
-    assert sum(len(v) for v in val_sets) == n  # pairwise disjoint (sizes add up to n) ...
+    # the raw validation ids are counted (a repeated row must not hide behind a set): they add up to n ...
+    assert sum(len(call["val_ids"]) for call in calls) == n
     assert set().union(*val_sets) == set(range(n))  # ... and together they cover every row
     for call, val in zip(calls, val_sets):
         train = set(call["train_ids"].tolist())
+        assert len(call["val_ids"]) == len(val) and len(call["train_ids"]) == len(train)
+        assert len(call["train_ids"]) + len(call["val_ids"]) == n
         assert not train & val
         assert train | val == set(range(n))
+        # one label per row, no more and no fewer
+        assert len(call["groups_val"]) == len(call["val_ids"])
+        assert len(call["groups"]) == len(call["train_ids"])
         # whole groups only: the validation labels match the rows and no group is on both sides
         np.testing.assert_array_equal(np.asarray(call["groups_val"]), labels[call["val_ids"]])
         assert not set(labels[call["train_ids"]]) & set(labels[call["val_ids"]])
@@ -395,9 +401,53 @@ def test_group_labels_with_caller_supplied_validation_data(kind):
     for call in calls:
         np.testing.assert_array_equal(call["val_ids"], X_val["id"].to_numpy().astype(int))
         # the captured labels are indexed by position directly, the way the estimators use them
+        assert len(call["groups_val"]) == len(labels_val)
+        assert len(call["groups"]) == len(call["train_ids"])
         assert [call["groups_val"][i] for i in range(len(labels_val))] == labels_val.tolist()
         assert call["groups"] is not None
         np.testing.assert_array_equal(np.asarray(call["groups"]), labels_train[call["train_ids"]])
+
+
+@pytest.mark.parametrize("kind", ["list", "tuple"])
+def test_group_labels_of_mixed_types_stay_distinct(kind):
+    """the integer 1 and the string "1" are two different groups: labels reach the metric as they were given"""
+    from unittest.mock import patch
+
+    n_train = 160
+    rng = np.random.default_rng(5)
+    X_all = pd.DataFrame({"id": np.arange(200, dtype=float), "feat": rng.normal(size=200)})
+    y_all = pd.Series((np.arange(200) % 2).astype(int))
+    X_train, X_val = X_all.iloc[:n_train], X_all.iloc[n_train:].reset_index(drop=True)
+    y_train, y_val = y_all.iloc[:n_train], y_all.iloc[n_train:].reset_index(drop=True)
+    labels_train = np.repeat(np.arange(16), 10).tolist()
+    # validation rows: groups 0..3 as integers and the same numbers as strings
+    labels_val = [i for i in range(4) for _ in range(5)] + [str(i) for i in range(4) for _ in range(5)]
+    wrap = {"list": list, "tuple": tuple}[kind]
+    calls, spy = _spy_val_loss_calls()
+    with patch("flaml.automl.ml.get_val_loss", spy), patch("flaml.automl.task.generic_task.get_val_loss", spy):
+        automl = AutoML()
+        automl.fit(
+            X_train=X_train,
+            y_train=y_train,
+            X_val=X_val,
+            y_val=y_val,
+            groups=wrap(labels_train),
+            groups_val=wrap(labels_val),
+            split_type="group",
+            eval_method="holdout",
+            task="classification",
+            time_budget=-1,
+            max_iter=2,
+            estimator_list=["rf"],
+            verbose=0,
+        )
+    assert automl.model is not None
+    assert calls
+    for call in calls:
+        assert len(call["groups_val"]) == len(labels_val)
+        assert [call["groups_val"][i] for i in range(len(labels_val))] == labels_val
+        assert [type(g) for g in call["groups_val"]] == [type(g) for g in labels_val]
+        assert len(set(call["groups_val"])) == 8
 
 
 def test_group_holdout_with_permuted_index_series_keeps_group_alignment():

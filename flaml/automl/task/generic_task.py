@@ -262,12 +262,21 @@ class GenericTask(Task):
             state.groups = groups
         # positional indexing of the group labels (holdout and CV splits) needs an ndarray:
         # a list has no iloc and a Series with a non-default index would be indexed by label
+        # (labels of mixed types, e.g. 1 and "1", stay distinct: np.asarray would turn both into "1")
         if isinstance(state.groups, (list, tuple, pd.Series)):
-            state.groups = np.asarray(state.groups)
+            state.groups = GenericTask._group_labels_as_array(state.groups)
         if isinstance(state.groups_val, (list, tuple, pd.Series)):
-            state.groups_val = np.asarray(state.groups_val)
+            state.groups_val = GenericTask._group_labels_as_array(state.groups_val)
 
         automl.data_size_full = len(automl._y_train_all)
+
+    @staticmethod
+    def _group_labels_as_array(groups):
+        arr = np.asarray(groups)
+        if arr.dtype.kind in "US" and any(not isinstance(g, str) for g in groups):
+            # numpy converted labels of different types (e.g. 1 and "1") to one string type: keep them as they are
+            arr = np.asarray(groups, dtype=object)
+        return arr
 
     @staticmethod
     def _split_pyspark(state, X_train_all, y_train_all, split_ratio, stratify=None):
