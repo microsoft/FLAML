@@ -99,6 +99,16 @@ coverage combine
 Then you can see the coverage report by
 `coverage report -m` or `coverage html`.
 
+The notebook smoke tests use the existing 122 KB classification fixture in
+`test/pipeline_tuning_example/data/data.csv`, resolved relative to the test file.
+They still fit real models and verify predictions and model reloads without
+depending on a live data service. Keep small, redistributable fixtures in the
+repository rather than downloading them during ordinary CI.
+
+To run the retained live OpenML integrations, set `FLAML_RUN_OPENML_LIVE=1`
+before test collection and select the `live_openml` pytest marker. These checks
+use the original OpenML dataset and task; TLS and response validation remain enabled.
+
 ### Documentation
 
 To build and test documentation locally, install [Node.js](https://nodejs.org/en/download/). For example,

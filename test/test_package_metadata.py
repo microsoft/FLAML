@@ -53,6 +53,33 @@ def test_arrow_compatibility_cap_does_not_expand_other_profiles():
     assert "pyarrow" not in requirements_for("automl", "3.12")
 
 
+@pytest.mark.parametrize("python_version", ["3.11", "3.12", "3.13"])
+def test_windows_arm_test_profile_requires_the_fixed_openml_client(python_version):
+    dependencies = requirements_for("test", python_version, "ARM64")
+    assert "1.9.0" in dependencies["scikit-learn"].specifier
+    assert "1.8.0" not in dependencies["scikit-learn"].specifier
+    assert "1.4.0" in dependencies["joblib"].specifier
+    assert "1.3.2" not in dependencies["joblib"].specifier
+    assert "openml" not in dependencies
+
+
+@pytest.mark.parametrize(
+    "extra,python_version,machine,platform",
+    [
+        ("test", "3.10", "ARM64", "win32"),
+        ("test", "3.13", "AMD64", "win32"),
+        ("test", "3.12", "x86_64", "linux"),
+        ("spark", "3.13", "ARM64", "win32"),
+    ],
+)
+def test_arm_openml_fix_preserves_other_dependency_profiles(extra, python_version, machine, platform):
+    dependencies = requirements_for(extra, python_version, machine, platform)
+    assert "1.3.2" in dependencies["joblib"].specifier
+    assert "1.4.0" not in dependencies["joblib"].specifier
+    if extra == "test":
+        assert "1.2.0" in dependencies["scikit-learn"].specifier
+
+
 @pytest.mark.parametrize("python_version", ["3.10", "3.13"])
 def test_mlflow_test_profile_uses_compatible_sqlalchemy(python_version):
     dependencies = requirements_for("test", python_version)
@@ -285,8 +312,11 @@ def test_parallel_coverage_entrypoints_can_report_fresh_data(tmp_path, entrypoin
         workflow = yaml.safe_load((root / ".github" / "workflows" / "openai.yml").read_text(encoding="utf-8"))
         step = next(step for step in workflow["jobs"]["test"]["steps"] if step.get("name") == entrypoint)
         commands = [line for line in step["run"].splitlines() if line.startswith("coverage ")]
+    package = tmp_path / "flaml"
+    package.mkdir()
+    (package / "__init__.py").write_text("COVERAGE_PROBE = 1\n", encoding="utf-8")
     smoke = tmp_path / "smoke.py"
-    smoke.write_text("from flaml.version import __version__\nprint(__version__)\n", encoding="utf-8")
+    smoke.write_text("import flaml\nassert flaml.COVERAGE_PROBE == 1\n", encoding="utf-8")
     environment = {
         **os.environ,
         "COVERAGE_RCFILE": str(root / ".coveragerc"),

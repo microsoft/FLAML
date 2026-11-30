@@ -46,6 +46,23 @@ _OPENML_AVAILABILITY_ERRORS = (
 )
 
 
+def _load_notebook_fixture(dataset_format="dataframe", string_labels=False):
+    from pathlib import Path
+
+    import pandas as pd
+
+    path = Path(__file__).resolve().parents[1] / "pipeline_tuning_example" / "data" / "data.csv"
+    frame = pd.read_csv(path)
+    labels = frame.pop("target")
+    frame["fixture_category"] = ["a" if index % 2 else "b" for index in range(len(frame))]
+    if string_labels:
+        labels = labels.map({0: "negative", 1: "positive"})
+    if dataset_format == "array":
+        frame, labels = frame.to_numpy(), labels.to_numpy()
+        return frame[:400], frame[400:], labels[:400], labels[400:]
+    return frame.iloc[:400], frame.iloc[400:], labels.iloc[:400], labels.iloc[400:]
+
+
 def _skip_openml_unavailability(error, resource):
     cause, seen = error, set()
     while isinstance(cause, (MaxRetryError, ChunkedEncodingError, ProtocolError, ConnectionError)):
@@ -150,7 +167,7 @@ def test_minio_errors_require_a_transient_http_status(status):
         _skip_openml_unavailability(error, "dataset")
 
 
-def test_automl(tmp_path, budget=10, dataset_format="dataframe", hpo_method=None):
+def test_automl(tmp_path, budget=10, dataset_format="dataframe", hpo_method=None, live=False):
     from flaml.automl.data import load_openml_dataset
 
     performance_check_budget = 600
@@ -166,12 +183,15 @@ def test_automl(tmp_path, budget=10, dataset_format="dataframe", hpo_method=None
         max_iter = 60
     else:
         max_iter = None if budget is None or budget < 0 else 4
-    try:
-        X_train, X_test, y_train, y_test = load_openml_dataset(
-            dataset_id=1169, data_dir=artifact_path(__file__, "datasets"), dataset_format=dataset_format
-        )
-    except _OPENML_AVAILABILITY_ERRORS as e:
-        _skip_openml_unavailability(e, "dataset")
+    if live:
+        try:
+            X_train, X_test, y_train, y_test = load_openml_dataset(
+                dataset_id=1169, data_dir=artifact_path(__file__, "datasets"), dataset_format=dataset_format
+            )
+        except _OPENML_AVAILABILITY_ERRORS as e:
+            _skip_openml_unavailability(e, "dataset")
+    else:
+        X_train, X_test, y_train, y_test = _load_notebook_fixture(dataset_format)
     if budget is not None and budget > 0:
         X_train, y_train = X_train[:8192], y_train[:8192]
         X_test, y_test = X_test[:2048], y_test[:2048]
@@ -246,7 +266,7 @@ def test_automl(tmp_path, budget=10, dataset_format="dataframe", hpo_method=None
     print(automl.feature_names_in_)
     print(automl.feature_importances_)
     if budget is not None:
-        automl.fit(X_train=X_train, y_train=y_train, ensemble=True, **settings)
+        automl.fit(X_train=X_train, y_train=y_train, ensemble={"n_jobs": 1}, **settings)
 
 
 @pytest.mark.skipif(
@@ -255,6 +275,22 @@ def test_automl(tmp_path, budget=10, dataset_format="dataframe", hpo_method=None
 )
 def test_automl_array(tmp_path):
     test_automl(tmp_path, 5, "array", "bs")
+
+
+@pytest.mark.live_openml
+@pytest.mark.skipif(
+    os.environ.get("FLAML_RUN_OPENML_LIVE") != "1",
+    reason="Set FLAML_RUN_OPENML_LIVE=1 to exercise the external OpenML service.",
+)
+@pytest.mark.parametrize("dataset_format", ["dataframe", "array"])
+def test_live_openml_dataset(tmp_path, dataset_format):
+    test_automl(
+        tmp_path,
+        10 if dataset_format == "dataframe" else 5,
+        dataset_format,
+        None if dataset_format == "dataframe" else "bs",
+        live=True,
+    )
 
 
 def test_notebook_cache_corruption_is_not_silently_accepted(tmp_path, monkeypatch):
@@ -267,7 +303,7 @@ def test_notebook_cache_corruption_is_not_silently_accepted(tmp_path, monkeypatc
 
     monkeypatch.setattr(data, "load_openml_dataset", corrupted)
     with pytest.raises(pickle.UnpicklingError, match="invalid local cache"):
-        test_automl(tmp_path)
+        test_automl(tmp_path, live=True)
 
 
 @pytest.mark.parametrize("example", ["dataset", "task"])
@@ -287,6 +323,8 @@ def test_notebook_cache_corruption_is_not_silently_accepted(tmp_path, monkeypatc
         "urllib_client",
         "urllib_service",
         "urllib_scheme",
+        "urllib_tls",
+        "requests_tls",
         "urllib_missing_file",
         "urllib_connection",
         "socket_connection",
@@ -298,12 +336,15 @@ def test_notebook_cache_corruption_is_not_silently_accepted(tmp_path, monkeypatc
     ],
 )
 def test_notebook_network_unavailability_is_explicitly_skipped(tmp_path, monkeypatch, example, failure):
+    from ssl import SSLCertVerificationError
     from types import ModuleType, SimpleNamespace
     from urllib.error import HTTPError as UrllibHTTPError
 
     from requests import Response
     from requests.exceptions import ConnectionError, ContentDecodingError, HTTPError, InvalidURL, MissingSchema, Timeout
+    from requests.exceptions import SSLError as RequestsSSLError
     from urllib3.exceptions import MaxRetryError, ProtocolError, ReadTimeoutError
+    from urllib3.exceptions import SSLError as Urllib3SSLError
 
     from flaml.automl import data
 
@@ -323,6 +364,14 @@ def test_notebook_network_unavailability_is_explicitly_skipped(tmp_path, monkeyp
         "urllib_client": UrllibHTTPError("https://example.invalid", 400, "invalid request", None, None),
         "urllib_service": UrllibHTTPError("https://example.invalid", 503, "unavailable", None, None),
         "urllib_scheme": URLError("unknown url type: broken"),
+        "urllib_tls": URLError(SSLCertVerificationError("certificate hostname mismatch")),
+        "requests_tls": RequestsSSLError(
+            MaxRetryError(
+                None,
+                "https://example.invalid",
+                Urllib3SSLError(SSLCertVerificationError("certificate hostname mismatch")),
+            )
+        ),
         "urllib_missing_file": URLError(FileNotFoundError("missing local resource")),
         "urllib_connection": URLError(ConnectionRefusedError("connection refused")),
         "socket_connection": ConnectionResetError("connection reset"),
@@ -346,13 +395,13 @@ def test_notebook_network_unavailability_is_explicitly_skipped(tmp_path, monkeyp
         monkeypatch.setattr(data, "load_openml_task", unavailable)
 
         def invoke():
-            return test_mlflow(tmp_path)
+            return test_mlflow(tmp_path, live=True)
 
     else:
         monkeypatch.setattr(data, "load_openml_dataset", unavailable)
 
         def invoke():
-            return test_automl(tmp_path)
+            return test_automl(tmp_path, live=True)
 
     if failure in {
         "invalid_url",
@@ -361,6 +410,8 @@ def test_notebook_network_unavailability_is_explicitly_skipped(tmp_path, monkeyp
         "http_client",
         "urllib_client",
         "urllib_scheme",
+        "urllib_tls",
+        "requests_tls",
         "urllib_missing_file",
         "malformed_chunk",
         "unknown_protocol",
@@ -378,30 +429,28 @@ def test_notebook_network_unavailability_is_explicitly_skipped(tmp_path, monkeyp
 
 def test_notebook_smoke_fits_and_reloads_without_network(tmp_path, monkeypatch):
     import pickle
-
-    from sklearn.datasets import load_breast_cancer
+    from unittest.mock import Mock
 
     from flaml.automl import data
 
-    X, y = load_breast_cancer(return_X_y=True, as_frame=True)
-    X["hospital"] = ["a" if index % 2 else "b" for index in range(len(X))]
-    monkeypatch.setattr(
-        data, "load_openml_dataset", lambda **kwargs: (X.iloc[:400], X.iloc[400:], y.iloc[:400], y.iloc[400:])
-    )
+    loader = Mock(side_effect=AssertionError("Default notebook CI must use its checked-in fixture."))
+    monkeypatch.setattr(data, "load_openml_dataset", loader)
+    monkeypatch.chdir(tmp_path)
     test_automl(tmp_path)
+    loader.assert_not_called()
+    _, X_test, _, _ = _load_notebook_fixture()
     with open(tmp_path / "automl.pkl", "rb") as stream:
         fitted = pickle.load(stream)
-    assert len(fitted.predict(X.iloc[400:])) == len(y.iloc[400:])
+    assert len(fitted.predict(X_test)) == len(X_test)
     assert set(fitted.classes_) == {0, 1}
 
 
 def _test_nobudget(tmp_path):
     # needs large RAM to run this test
-    test_automl(tmp_path, -1)
+    test_automl(tmp_path, -1, live=True)
 
 
-def test_mlflow(tmp_path):
-    pytest.importorskip("openml", reason="The OpenML task example requires the optional OpenML SDK.")
+def test_mlflow(tmp_path, live=False):
     # subprocess.check_call([sys.executable, "-m", "pip", "install", "mlflow"])
     from importlib import import_module
 
@@ -412,10 +461,16 @@ def test_mlflow(tmp_path):
 
     from flaml.automl.data import load_openml_task
 
-    try:
-        X_train, X_test, y_train, y_test = load_openml_task(task_id=7592, data_dir=artifact_path(__file__, "datasets"))
-    except _OPENML_AVAILABILITY_ERRORS as e:
-        _skip_openml_unavailability(e, "task")
+    if live:
+        pytest.importorskip("openml", reason="The live OpenML task example requires the optional OpenML SDK.")
+        try:
+            X_train, X_test, y_train, y_test = load_openml_task(
+                task_id=7592, data_dir=artifact_path(__file__, "datasets")
+            )
+        except _OPENML_AVAILABILITY_ERRORS as e:
+            _skip_openml_unavailability(e, "task")
+    else:
+        X_train, X_test, y_train, y_test = _load_notebook_fixture(string_labels=True)
     """ import AutoML class from flaml package """
     from flaml import AutoML
 
@@ -493,6 +548,31 @@ def test_mlflow(tmp_path):
             last.set(previous_last)
         else:
             fluent._last_active_run_id = previous_last
+
+
+@pytest.mark.live_openml
+@pytest.mark.skipif(
+    os.environ.get("FLAML_RUN_OPENML_LIVE") != "1",
+    reason="Set FLAML_RUN_OPENML_LIVE=1 to exercise the external OpenML service.",
+)
+def test_live_openml_task(tmp_path):
+    test_mlflow(tmp_path, live=True)
+
+
+def test_notebook_task_smoke_runs_without_openml(tmp_path, monkeypatch):
+    from unittest.mock import Mock
+
+    from flaml.automl import data
+
+    loader = Mock(side_effect=AssertionError("Default task CI must use its checked-in fixture."))
+    monkeypatch.setitem(sys.modules, "openml", None)
+    monkeypatch.setattr(data, "load_openml_task", loader)
+    monkeypatch.chdir(tmp_path)
+    try:
+        test_mlflow(tmp_path)
+    except pytest.skip.Exception as error:
+        raise AssertionError("Offline task coverage must not require the optional OpenML SDK.") from error
+    loader.assert_not_called()
 
 
 def test_mlflow_iris():
