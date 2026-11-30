@@ -212,3 +212,130 @@ def test_blendsearch_duplicate_proposal_with_duplicate_replacement_retires_propo
         assert searcher.suggest("t2") is None
     assert (thread.running, len(running_trials())) == baseline
     assert "t2" not in searcher._trial_proposed_by
+
+
+def _optuna_trials(searcher, *states):
+    return [
+        t for t in searcher._search_thread_pool[0]._search_alg._ot_study.get_trials(deepcopy=False) if t.state in states
+    ]
+
+
+def _with_local_thread():
+    """the initial trial is complete, so a local search thread (1) exists next to the global one (0)"""
+    from flaml import BlendSearch, tune
+
+    space = {"x": tune.uniform(0, 10), "y": tune.uniform(0, 10)}
+    searcher = BlendSearch(
+        space=space,
+        metric="m",
+        mode="min",
+        low_cost_partial_config={"x": 5, "y": 5},
+        points_to_evaluate=[{"x": 1.0, "y": 1.0}],
+    )
+    first = searcher.suggest("t1")
+    searcher.on_trial_complete("t1", {"m": 3.0, "config": first, "time_total_s": 1.0})
+    assert sorted(searcher._search_thread_pool) == [0, 1]
+    assert searcher._select_thread() == (0, 1)
+    return searcher
+
+
+def test_blendsearch_rejected_global_proposal_is_retired_when_a_local_backup_is_rejected_too():
+    from unittest import mock
+
+    from optuna.trial import TrialState
+
+    searcher = _with_local_thread()
+    glob, local = searcher._search_thread_pool[0], searcher._search_thread_pool[1]
+    baseline = glob.running, local.running
+    assert not _optuna_trials(searcher, TrialState.RUNNING)
+    with (
+        mock.patch.object(searcher, "_valid", return_value=False),
+        mock.patch.object(local, "suggest", return_value=None),
+    ):
+        assert searcher.suggest("t2") is None
+    assert (glob.running, local.running) == baseline
+    assert not _optuna_trials(searcher, TrialState.RUNNING)
+    assert "t2" not in searcher._trial_proposed_by
+
+
+def test_blendsearch_rejected_global_proposal_is_retired_when_a_local_backup_is_used():
+    from unittest import mock
+
+    from optuna.trial import TrialState
+
+    searcher = _with_local_thread()
+    glob, local = searcher._search_thread_pool[0], searcher._search_thread_pool[1]
+    baseline = glob.running, local.running
+    with mock.patch.object(searcher, "_valid", return_value=False):
+        config = searcher.suggest("t2")
+    assert config is not None and searcher._trial_proposed_by["t2"] == 1
+    # the trial runs on the local thread: the global proposal is gone, the local thread holds the one slot
+    assert (glob.running, local.running) == (baseline[0], baseline[1] + 1)
+    assert not _optuna_trials(searcher, TrialState.RUNNING)
+    searcher.on_trial_complete("t2", {"m": 2.0, "config": config, "time_total_s": 1.0})
+    assert (glob.running, local.running) == baseline
+
+
+def _single_thread_setup(constraints=None):
+    from flaml import BlendSearch, tune
+
+    searcher = BlendSearch(
+        space={"n": tune.randint(0, 11)},
+        metric="m",
+        mode="min",
+        low_cost_partial_config={"n": 5},
+        points_to_evaluate=[{"n": 0}],
+        config_constraints=constraints,
+    )
+    assert searcher.suggest("t1") == {"n": 0}  # the initial trial stays outstanding
+    return searcher, searcher._search_thread_pool[0]
+
+
+def test_blendsearch_replaced_proposal_is_retired_and_counted_once(caplog):
+    from unittest import mock
+
+    from optuna.trial import TrialState
+
+    searcher, glob = _single_thread_setup()
+    study = glob._search_alg._ot_study
+    baseline = glob.running
+    study.enqueue_trial({"n": 1})
+    # the proposal (n=1) is not admissible: the low cost init point (n=5) is run in its place
+    with mock.patch.object(searcher, "_valid", return_value=False):
+        config = searcher.suggest("t2")
+    assert config == {"n": 5}
+    assert glob.running == baseline + 1
+    assert not _optuna_trials(searcher, TrialState.RUNNING)
+    with caplog.at_level("WARNING"):
+        searcher.on_trial_complete("t2", {"m": 5.0, "config": config, "time_total_s": 1.0})
+    assert glob.running == baseline
+    # the search never saw a result for the configuration it proposed, and is not told about this trial twice
+    assert [t.params for t in _optuna_trials(searcher, TrialState.COMPLETE)] == []
+    assert [t.params for t in _optuna_trials(searcher, TrialState.FAIL)] == [{"n": 1}]
+    assert not [r for r in caplog.records if "already finished" in r.getMessage()]
+
+
+def test_blendsearch_constraint_rejected_first_proposal_is_completed_in_the_backend():
+    from unittest import mock
+
+    from optuna.trial import TrialState
+
+    # the initial trial is still outstanding, so the global thread has not completed anything yet
+    searcher, glob = _single_thread_setup([(lambda config: config["n"], "<", 5)])
+    study = glob._search_alg._ot_study
+    baseline = glob.running
+    original_complete = searcher._ls.complete_config
+
+    def complete_config(partial, *args, **kwargs):
+        if partial == {}:  # the random fallback is a violating configuration as well
+            return original_complete({"n": 8}, *args, **kwargs)
+        return original_complete(partial, *args, **kwargs)
+
+    study.enqueue_trial({"n": 7})
+    with mock.patch.object(searcher._ls, "complete_config", side_effect=complete_config):
+        assert searcher.suggest("t2") is None
+    assert glob.running == baseline
+    assert not _optuna_trials(searcher, TrialState.RUNNING)
+    assert "t2" not in searcher._trial_proposed_by
+    searcher.on_trial_complete("t1", {"m": 1.0, "config": {"n": 0}, "time_total_s": 1.0})
+    assert glob.running == baseline - 1

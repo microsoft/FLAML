@@ -75,6 +75,10 @@ class SearchThread:
         self.priority = self.speed = 0
         self._init_config = True
         self.running = 0  # the number of running trials from the thread
+        # trials whose proposal of the underlying search algorithm is still outstanding (not completed or retired)
+        self._proposed = set()
+        # trials whose proposal was retired while the trial runs another configuration
+        self._replaced = set()
         self.cost_attr = cost_attr
         if search_alg:
             self.space = self._space = search_alg.space  # unflattened space
@@ -99,7 +103,33 @@ class SearchThread:
                 config = None
         if config is not None:
             self.running += 1
+            if not isinstance(self._search_alg, FLOW2):
+                self._proposed.add(trial_id)
         return config
+
+    def has_proposal(self, trial_id: str) -> bool:
+        """Whether the underlying search algorithm still holds the proposal it made for the trial."""
+        return trial_id in self._proposed
+
+    def retire_proposal(self, trial_id: str, replaced: bool = False) -> bool:
+        """Drop the proposal of the underlying search algorithm for the trial without recording a result:
+        the algorithm is told the trial failed (so that it can propose again) and the running slot is released.
+
+        Set `replaced` when the trial goes on with another configuration: its later result and completion are
+        then not reported to the algorithm, which never proposed that configuration.
+        """
+        if trial_id not in self._proposed:
+            return False
+        self._proposed.discard(trial_id)
+        search_alg = self._search_alg
+        ot_trials = getattr(search_alg, "_ot_trials", None)
+        # an Optuna backend only knows the trials it asked for; any other Searcher is told through the protocol
+        if ot_trials is None or trial_id in ot_trials:
+            search_alg.on_trial_complete(trial_id, None, error=True)
+        self.running -= 1
+        if replaced:
+            self._replaced.add(trial_id)
+        return True
 
     def update_priority(self, eci: Optional[float] = 0):
         # optimistic projection
@@ -128,9 +158,16 @@ class SearchThread:
         """Update the statistics of the thread."""
         if not self._search_alg:
             return
-        if not hasattr(self._search_alg, "_ot_trials") or (not error and trial_id in self._search_alg._ot_trials):
+        proposed = trial_id in self._proposed
+        self._proposed.discard(trial_id)
+        replaced = trial_id in self._replaced
+        self._replaced.discard(trial_id)
+        if replaced:
+            # the proposal of the search algorithm for this trial was retired
+            pass
+        elif not hasattr(self._search_alg, "_ot_trials") or (not error and trial_id in self._search_alg._ot_trials):
             # optuna doesn't handle error
-            if self._is_ls or not self._init_config:
+            if self._is_ls or not self._init_config or proposed:
                 try:
                     self._search_alg.on_trial_complete(trial_id, result, error)
                 except RuntimeError as e:
@@ -166,7 +203,9 @@ class SearchThread:
         # TODO update the statistics of the thread with partial result?
         if not self._search_alg:
             return
-        if not hasattr(self._search_alg, "_ot_trials") or (trial_id in self._search_alg._ot_trials):
+        if trial_id in self._replaced:
+            pass
+        elif not hasattr(self._search_alg, "_ot_trials") or (trial_id in self._search_alg._ot_trials):
             try:
                 self._search_alg.on_trial_result(trial_id, result)
             except RuntimeError as e:
