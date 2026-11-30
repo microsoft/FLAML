@@ -4,6 +4,7 @@ import importlib.util
 import sys
 import unittest
 from pathlib import Path
+from test._artifact_paths import TEST_DATA_HOME
 from types import SimpleNamespace
 from unittest.mock import Mock, call
 
@@ -354,3 +355,78 @@ def test_ensemble_still_skips_missing_prerequisites(monkeypatch, spark_dependenc
     assert not result.failures
     assert len(result.skipped) == 1
     spark_dependencies.automl.assert_not_called()
+
+
+@pytest.mark.parametrize("outcome", ["passed", "failed", "rerun"])
+def test_container_logs_failures_before_session_finish(outcome):
+    module = _load_spark_test(Path("containers") / "run_tests")
+    guard = module.ClusterTests("spark://master:7077", 2)
+    terminal = Mock()
+    guard.terminal = terminal
+    report = SimpleNamespace(
+        outcome=outcome,
+        nodeid="test/spark/test_notebook.py::test_automl_lightgbm_test",
+        when="call",
+        longreprtext="CellExecutionError: fixture download failed",
+    )
+
+    guard.pytest_runtest_logreport(report)
+
+    if outcome == "passed":
+        terminal.write_line.assert_not_called()
+    else:
+        output = terminal.write_line.call_args.args[0]
+        assert report.nodeid in output
+        assert report.longreprtext in output
+
+
+@pytest.mark.parametrize("live", [False, True])
+@pytest.mark.parametrize("execution_fails", [False, True])
+def test_notebook_isolates_writes_and_retains_execution_diagnostics(
+    tmp_path, monkeypatch, spark_dependencies, live, execution_fails
+):
+    import os
+
+    import nbformat
+
+    module = _load_spark_test("test_notebook")
+    monkeypatch.setenv("FLAML_TEST_DATA_HOME", "inherited-invalid-cache")
+    monkeypatch.setenv("FLAML_TEST_SPARK_DIAGNOSTICS", str(tmp_path))
+    notebook_path = TEST_ROOT.parent / "notebook" / "integrate_spark.ipynb"
+    original = nbformat.read(notebook_path, as_version=4)
+    workdirs = []
+
+    class Kernel:
+        def __init__(self, **kwargs):
+            pass
+
+        def preprocess(self, notebook, resources):
+            directory = Path(resources["metadata"]["path"])
+            assert directory.is_dir()
+            assert not directory.is_relative_to(TEST_ROOT.parent)
+            workdirs.append(directory)
+            exec(notebook.cells[0].source, {})
+            if live:
+                assert "FLAML_TEST_DATA_HOME" not in os.environ
+            else:
+                assert Path(os.environ["FLAML_TEST_DATA_HOME"]) == Path(TEST_DATA_HOME)
+            assert [cell.source for cell in notebook.cells[1:]] == [cell.source for cell in original.cells]
+            publication_directory = Path(spark_dependencies.utils.__file__).parent
+            assert publication_directory.is_relative_to(directory)
+            (publication_directory / "mylearner.py").write_text("value = 1\n", encoding="utf-8")
+            notebook.metadata["kernel_reached"] = True
+            if execution_fails:
+                raise RuntimeError("notebook execution failed")
+
+    monkeypatch.setattr(module, "ExecutePreprocessor", Kernel)
+    if execution_fails:
+        with pytest.raises(RuntimeError, match="notebook execution failed"):
+            module.run_notebook("integrate_spark.ipynb", data_home=None if live else TEST_DATA_HOME)
+    else:
+        module.run_notebook("integrate_spark.ipynb", data_home=None if live else TEST_DATA_HOME)
+
+    reports = list(tmp_path.glob("*.ipynb"))
+    assert len(reports) == 1
+    assert nbformat.read(reports[0], as_version=4).metadata["kernel_reached"]
+    assert len(workdirs) == 1
+    assert not workdirs[0].exists()

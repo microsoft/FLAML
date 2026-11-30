@@ -1,7 +1,7 @@
 import subprocess
 import sys
 from pathlib import Path
-from test._artifact_paths import artifact_path
+from test._artifact_paths import TEST_DATA_HOME, artifact_path
 
 import pytest
 
@@ -54,6 +54,7 @@ def test_shared_nlp_settings_allocate_distinct_logs():
         "automl/test_python_log.py",
         "automl/test_score.py",
         "automl/test_regression.py",
+        "spark/test_exceptions.py",
     ],
 )
 def test_housing_inputs_use_the_checked_in_cache_from_another_directory(tmp_path, monkeypatch, module):
@@ -81,3 +82,123 @@ def test_housing_inputs_use_the_checked_in_cache_from_another_directory(tmp_path
     for call in calls:
         features, labels = eval(compile(ast.Expression(body=call), str(path), "eval"), namespace)
         assert len(features) == len(labels) > 0
+
+
+@pytest.mark.parametrize("fixture_present", [True, False])
+def test_spark_notebook_fixture_never_falls_back_to_downloads(tmp_path, monkeypatch, fixture_present):
+    import json
+
+    from sklearn import datasets
+
+    from flaml.automl import data
+
+    data_home = TEST_DATA_HOME if fixture_present else str(tmp_path / "missing-cache")
+    fetch_housing = datasets.fetch_california_housing
+
+    def offline_housing(**kwargs):
+        assert kwargs.get("download_if_missing", True) is False
+        assert Path(kwargs["data_home"]) == Path(data_home)
+        return fetch_housing(**kwargs)
+
+    def unexpected_download(*args, **kwargs):
+        pytest.fail("The offline notebook must not request OpenML data")
+
+    monkeypatch.setattr(datasets, "fetch_california_housing", offline_housing)
+    monkeypatch.setattr(data, "load_openml_dataset", unexpected_download)
+    monkeypatch.setenv("FLAML_TEST_DATA_HOME", str(data_home))
+    monkeypatch.chdir(tmp_path)
+    notebook_path = Path(__file__).resolve().parents[1] / "notebook" / "integrate_spark.ipynb"
+    notebook = json.loads(notebook_path.read_text(encoding="utf-8"))
+    source = next(
+        "".join(cell["source"])
+        for cell in notebook["cells"]
+        if cell["cell_type"] == "code" and "load_openml_dataset" in "".join(cell["source"])
+    )
+    namespace = {}
+    if not fixture_present:
+        with pytest.raises(OSError, match="Data not found"):
+            exec(compile(source, str(notebook_path), "exec"), namespace)
+    else:
+        exec(compile(source, str(notebook_path), "exec"), namespace)
+        assert len(namespace["X_train"]) == len(namespace["y_train"]) > 0
+        assert len(namespace["X_test"]) == len(namespace["y_test"]) > 0
+        assert namespace["X_train"].columns.equals(namespace["X_test"].columns)
+
+
+def _spark_performance_module(monkeypatch):
+    import importlib.util
+
+    import flaml.tune.spark.utils as utils
+
+    monkeypatch.setattr(utils, "check_spark", lambda: (False, ImportError("No JVM needed for this regression")))
+    monkeypatch.setenv("FLAML_MAX_CONCURRENT", "2")
+    path = Path(__file__).resolve().parent / "spark" / "test_performance.py"
+    spec = importlib.util.spec_from_file_location("offline_spark_performance", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+@pytest.mark.parametrize("dataset_format", ["dataframe", "array"])
+def test_spark_parallel_training_receives_local_data(tmp_path, monkeypatch, dataset_format):
+    import numpy as np
+    import pandas as pd
+
+    import flaml
+    from flaml.automl import data
+
+    module = _spark_performance_module(monkeypatch)
+    calls = []
+
+    class FitReached(Exception):
+        pass
+
+    class Learner:
+        def fit(self, **kwargs):
+            calls.append(kwargs)
+            raise FitReached()
+
+    def unexpected_download(*args, **kwargs):
+        pytest.fail("The default parallel-training test must not request OpenML data")
+
+    monkeypatch.setattr(data, "load_openml_dataset", unexpected_download)
+    monkeypatch.setattr(flaml, "AutoML", Learner)
+    monkeypatch.chdir(tmp_path)
+    with pytest.raises(FitReached):
+        module.run_automl(dataset_format=dataset_format)
+    assert len(calls) == 1
+    settings = calls[0]
+    assert settings["use_spark"] is True
+    assert settings["n_concurrent_trials"] > 1
+    assert isinstance(settings["X_train"], np.ndarray if dataset_format == "array" else pd.DataFrame)
+    assert len(settings["X_train"]) == len(settings["y_train"]) > 0
+
+
+def test_spark_parallel_training_cannot_pass_without_a_model(monkeypatch):
+    from test.automl.test_notebook_example import _load_notebook_fixture
+    from types import SimpleNamespace
+
+    import flaml
+    from flaml.automl import data
+
+    module = _spark_performance_module(monkeypatch)
+    learner = SimpleNamespace(fit=lambda **kwargs: None, best_estimator=None, best_config={}, best_loss=1.0)
+    monkeypatch.setattr(data, "load_openml_dataset", lambda **kwargs: _load_notebook_fixture())
+    monkeypatch.setattr(flaml, "AutoML", lambda: learner)
+    with pytest.raises(AssertionError, match="must train a model"):
+        module.run_automl()
+
+
+def test_live_spark_parallel_training_propagates_tls_errors(monkeypatch):
+    from requests.exceptions import SSLError
+
+    from flaml.automl import data
+
+    module = _spark_performance_module(monkeypatch)
+
+    def certificate_failure(*args, **kwargs):
+        raise SSLError("certificate hostname mismatch")
+
+    monkeypatch.setattr(data, "load_openml_dataset", certificate_failure)
+    with pytest.raises(SSLError, match="certificate hostname mismatch"):
+        module.run_automl(live=True)

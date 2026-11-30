@@ -105,9 +105,20 @@ They still fit real models and verify predictions and model reloads without
 depending on a live data service. Keep small, redistributable fixtures in the
 repository rather than downloading them during ordinary CI.
 
+The Spark notebook and exception tests similarly use the existing 367 KB
+California housing cache, with downloads disabled. The Spark parallel-training
+smoke test reuses the classification fixture and requires a trained model;
+data errors or missing models no longer silently pass that test. The notebook keeps its
+original live-data default outside the test harness; `FLAML_TEST_DATA_HOME`
+explicitly selects the offline cache. Its models, logs, and published custom
+learner are isolated from the checkout. Spark CI retains executed notebooks
+and logs failures immediately so a later job timeout cannot hide an earlier
+test failure.
+
 To run the retained live OpenML integrations, set `FLAML_RUN_OPENML_LIVE=1`
 before test collection and select the `live_openml` pytest marker. These checks
-use the original OpenML dataset and task; TLS and response validation remain enabled.
+use the original OpenML dataset and task, including the Spark notebook and parallel-training test when
+Spark is available; TLS and response validation remain enabled.
 
 ### Documentation
 

@@ -462,6 +462,7 @@ jobs:
           name: spark-cluster-py${{ matrix.python-version }}-${{ matrix.spark-version }}
           path: |
             ${{ runner.temp }}/flaml-spark-results/*.log
+            ${{ runner.temp }}/flaml-spark-results/*.ipynb
             ${{ runner.temp }}/flaml-spark-results/pytest.xml
 
   # Combine coverage data files from every test-matrix job into a single

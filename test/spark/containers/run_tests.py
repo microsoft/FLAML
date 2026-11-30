@@ -129,15 +129,19 @@ class ClusterTests:
         self.master = master
         self.worker_count = worker_count
         self.spark = None
+        self.terminal = None
 
     def pytest_sessionstart(self, session):
         from test.spark._init_spark import init_spark_session
 
+        self.terminal = session.config.pluginmanager.get_plugin("terminalreporter")
         self.spark = init_spark_session("flaml-container-tests")
         evidence = verify_cluster(self.spark, self.master, self.worker_count)
-        session.config.pluginmanager.get_plugin("terminalreporter").write_line(
-            "Container executor proof: " + json.dumps(evidence)
-        )
+        self.terminal.write_line("Container executor proof: " + json.dumps(evidence))
+
+    def pytest_runtest_logreport(self, report):
+        if self.terminal is not None and report.outcome in ("failed", "rerun"):
+            self.terminal.write_line(f"\n{report.nodeid} [{report.when}]:\n{report.longreprtext}")
 
     def pytest_sessionfinish(self, session, exitstatus):
         if exitstatus == 0:
@@ -171,6 +175,7 @@ def main():
                 "--reruns-delay",
                 "10",
                 "--junitxml=/coverage/pytest.xml",
+                "-v",
                 "-m",
                 "spark",
             ],
