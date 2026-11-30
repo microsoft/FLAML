@@ -543,6 +543,7 @@ jobs:
           title: Coverage Report
           badge-title: coverage
           hide-badge: false
-          hide-report: false
+          # Keep the full report in artifacts/Codecov; GitHub comments have a size limit.
+          hide-report: true
           create-new-comment: false
           unique-id-for-comment: pytest-coverage-comment
