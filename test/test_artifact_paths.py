@@ -72,8 +72,8 @@ def test_housing_inputs_use_the_checked_in_cache_from_another_directory(tmp_path
     assert calls
 
     def offline_housing(**kwargs):
-        assert kwargs.get("download_if_missing", False) is False
-        return fetch_california_housing(**{**kwargs, "download_if_missing": False})
+        assert kwargs.get("download_if_missing", True) is False
+        return fetch_california_housing(**kwargs)
 
     namespace = {"__file__": str(path), "as_frame": True, "fetch_california_housing": offline_housing}
     exec(compile(ast.Module(body=imports, type_ignores=[]), str(path), "exec"), namespace)

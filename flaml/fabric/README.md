@@ -412,6 +412,9 @@ check and restore the caller's option after success or failure. They leave
 `spark.sql.ansi.enabled` unchanged. Importing FLAML does not change ANSI settings,
 and ordinary pandas/NumPy operations do not start a Spark session. The guard also
 works when a session is created after FLAML was imported.
+Overlapping calls share a session-scoped reference count: the last call restores
+the original option, including an unset value. Synchronization covers only
+configuration bookkeeping, not distributed Spark actions.
 
 `broadcast_code` accepts a non-reserved Python module name and publishes immutable
 code revisions through Spark's file distribution. Reimport the public module on

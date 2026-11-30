@@ -51,31 +51,68 @@ except ImportError:
 
 logger = logging.getLogger(__name__)
 _pandas_option_lock = RLock()
+_pandas_ansi_scopes = {}
+_PANDAS_ANSI_CONF = "pandas_on_Spark.compute.fail_on_ansi_mode"
+
+
+def _restore_pandas_ansi_option(scope):
+    if scope["original"] is None:
+        scope["conf"].unset(_PANDAS_ANSI_CONF)
+    else:
+        scope["conf"].set(_PANDAS_ANSI_CONF, scope["original"])
+
+
+def _acquire_pandas_ansi_scope():
+    with _pandas_option_lock:
+        try:
+            original = ps.get_option("compute.fail_on_ansi_mode")
+        except (AttributeError, KeyError):
+            return None, None
+        if original is None or not original and not _pandas_ansi_scopes:
+            return None, None
+        session = SparkSession.getActiveSession() or SparkSession.builder.getOrCreate()
+        key = session._jsparkSession.sessionUUID()
+        scope = _pandas_ansi_scopes.get(key)
+        if scope is not None:
+            scope["users"] += 1
+        elif original:
+            # Restore the session that was changed, not the last exiting thread's active session.
+            conf = session.conf
+            scope = {"users": 1, "conf": conf, "original": conf.get(_PANDAS_ANSI_CONF, None)}
+            try:
+                conf.set(_PANDAS_ANSI_CONF, "false")
+            except BaseException:
+                try:
+                    _restore_pandas_ansi_option(scope)
+                except Exception:
+                    logger.exception("Failed to restore pandas-on-Spark ANSI compatibility.")
+                raise
+            _pandas_ansi_scopes[key] = scope
+        return key, scope
 
 
 @contextmanager
 def _pandas_on_spark_ansi_context():
-    with _pandas_option_lock:
-        try:
-            original = ps.get_option("compute.fail_on_ansi_mode")
-        except Exception:
-            original = None
-        primary = None
-        try:
-            if original:
-                ps.set_option("compute.fail_on_ansi_mode", False)
-            yield
-        except BaseException as error:
-            primary = error
-            raise
-        finally:
-            if original:
-                try:
-                    ps.set_option("compute.fail_on_ansi_mode", original)
-                except Exception:
-                    if primary is None:
-                        raise
-                    logger.exception("Failed to restore pandas-on-Spark ANSI compatibility.")
+    key, scope = _acquire_pandas_ansi_scope()
+    primary = None
+    try:
+        yield
+    except BaseException as error:
+        primary = error
+        raise
+    finally:
+        if scope is not None:
+            with _pandas_option_lock:
+                scope["users"] -= 1
+                if scope["users"] == 0:
+                    try:
+                        _restore_pandas_ansi_option(scope)
+                    except Exception:
+                        if primary is None:
+                            raise
+                        logger.exception("Failed to restore pandas-on-Spark ANSI compatibility.")
+                    finally:
+                        _pandas_ansi_scopes.pop(key, None)
 
 
 def _spark_ansi_guard(function):

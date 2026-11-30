@@ -131,6 +131,68 @@ def test_concat_restores_ansi_compatibility_after_failure(monkeypatch):
 
 
 @pytest.mark.skipif(_spark_major_minor_version[0] < 4, reason="Requires Spark 4.0+")
+@pytest.mark.parametrize("original", [False, True])
+def test_guarded_spark_actions_can_overlap(original):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Event
+
+    from flaml.automl.spark import _spark_ansi_guard
+
+    session = SparkSession.builder.getOrCreate()
+    previous = ps.get_option("compute.fail_on_ansi_mode")
+    entered = [Event(), Event()]
+    release = [Event(), Event()]
+
+    @_spark_ansi_guard
+    def operation(frame, index):
+        result = frame.count()
+        entered[index].set()
+        assert release[index].wait(45)
+        return result
+
+    try:
+        ps.set_option("compute.fail_on_ansi_mode", original)
+        with ThreadPoolExecutor(max_workers=2) as executor:
+            try:
+                left = executor.submit(operation, session.range(4), 0)
+                assert entered[0].wait(30)
+                right = executor.submit(operation, session.range(4), 1)
+                assert entered[1].wait(30), "A completed Spark action is still blocking the next guarded action."
+                release[0].set()
+                assert left.result(timeout=10) == 4
+                assert ps.get_option("compute.fail_on_ansi_mode") is False
+                release[1].set()
+                assert right.result(timeout=10) == 4
+            finally:
+                for event in release:
+                    event.set()
+        assert ps.get_option("compute.fail_on_ansi_mode") is original
+    finally:
+        ps.set_option("compute.fail_on_ansi_mode", previous)
+
+
+@pytest.mark.skipif(_spark_major_minor_version[0] < 4, reason="Requires Spark 4.0+")
+def test_ansi_guard_restores_an_unset_session_option():
+    from flaml.automl.spark import _pandas_on_spark_ansi_context
+
+    session = SparkSession.builder.getOrCreate()
+    key = "pandas_on_Spark.compute.fail_on_ansi_mode"
+    original = session.conf.get(key, None)
+    try:
+        ps.reset_option("compute.fail_on_ansi_mode")
+        with _pandas_on_spark_ansi_context():
+            assert ps.get_option("compute.fail_on_ansi_mode") is False
+            assert session.range(4).count() == 4
+        assert session.conf.get(key, None) is None
+        assert ps.get_option("compute.fail_on_ansi_mode") is True
+    finally:
+        if original is None:
+            session.conf.unset(key)
+        else:
+            session.conf.set(key, original)
+
+
+@pytest.mark.skipif(_spark_major_minor_version[0] < 4, reason="Requires Spark 4.0+")
 def test_automl_spark_data_entry_preserves_ansi_options():
     from flaml import AutoML
 
