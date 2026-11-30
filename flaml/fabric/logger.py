@@ -80,7 +80,10 @@ class _RuntimeLogger(KustoLogger):
                             "Fabric diagnostic logger initialization failed.", exc_info=True
                         )
                         self._backend = kusto_logger
-        getattr(self._backend, level)(*args, **kwargs)
+        try:
+            getattr(self._backend, level)(*args, **kwargs)
+        except Exception:
+            logging.getLogger(__name__).warning("Fabric diagnostic logger write failed.", exc_info=True)
 
     def debug(self, *args, **kwargs):
         self._log("debug", *args, **kwargs)

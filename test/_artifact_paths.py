@@ -1,10 +1,11 @@
-"""Process- and module-owned paths for legacy test artifacts."""
+"""Shared fixture locations and process-owned paths for test artifacts."""
 
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
 _temporary_directory = TemporaryDirectory(prefix="flaml_test_artifacts_")
 _test_root = Path(__file__).resolve().parent
+TEST_DATA_HOME = str(_test_root)
 
 
 def artifact_path(module_file, relative_path):

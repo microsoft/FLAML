@@ -441,6 +441,34 @@ def test_optional_diagnostic_logger_failure_is_nonfatal(monkeypatch, caplog):
     assert any("diagnostic" in record.message.lower() for record in caplog.records)
 
 
+@pytest.mark.parametrize("entrypoint", ["automl", "tune"])
+def test_diagnostic_write_failure_does_not_abort_public_entrypoints(monkeypatch, caplog, entrypoint):
+    module = importlib.import_module("flaml.fabric.logger")
+    owner = importlib.import_module("flaml.automl.automl" if entrypoint == "automl" else "flaml.tune.tune")
+    backend = Mock()
+    backend.info.side_effect = RuntimeError("diagnostic write unavailable")
+    monkeypatch.setenv("FLAML_FABRIC_RUNTIME", "true")
+    monkeypatch.setattr(module, "_create_logger", Mock(return_value=backend))
+    monkeypatch.setattr(owner, "kusto_logger", module.init_kusto_logger("write-failure-test"))
+    monkeypatch.setattr(owner, "is_log_telemetry" if entrypoint == "automl" else "is_log_telemetry_tune", False)
+    if entrypoint == "automl":
+        assert isinstance(AutoML(mlflow_logging=False), AutoML)
+    else:
+        result = tune.run(
+            lambda config: {"loss": 1.0},
+            config={},
+            metric="loss",
+            mode="min",
+            num_samples=1,
+            use_ray=False,
+            mlflow_logging=False,
+            verbose=0,
+        )
+        assert result.best_result["loss"] == 1.0
+    assert backend.info.called
+    assert any("diagnostic logger write failed" in record.message.lower() for record in caplog.records)
+
+
 def test_diagnostic_logger_honors_runtime_changes_without_reimport(monkeypatch):
     import pickle
 

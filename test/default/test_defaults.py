@@ -1,7 +1,7 @@
 import pickle
 import sys
 from copy import deepcopy
-from test._artifact_paths import artifact_path
+from test._artifact_paths import TEST_DATA_HOME, artifact_path
 
 import numpy as np
 import pandas as pd
@@ -66,7 +66,7 @@ def test_housing(as_frame=True):
         "max_iter": 0,
     }
     X_train, y_train = fetch_california_housing(
-        return_X_y=True, as_frame=as_frame, data_home=artifact_path(__file__, "datasets")
+        return_X_y=True, as_frame=as_frame, data_home=TEST_DATA_HOME, download_if_missing=False
     )
     automl.fit(X_train, y_train, **automl_settings)
 
@@ -123,7 +123,7 @@ def test_suggest_classification():
 def test_suggest_regression():
     location = "test/default"
     X_train, y_train = fetch_california_housing(
-        return_X_y=True, as_frame=True, data_home=artifact_path(__file__, "datasets")
+        return_X_y=True, as_frame=True, data_home=TEST_DATA_HOME, download_if_missing=False
     )
     suggested = suggest_hyperparams("regression", X_train, y_train, "lgbm", location=location)
     print(suggested)
@@ -147,7 +147,7 @@ def test_rf():
 
     location = "test/default"
     X_train, y_train = fetch_california_housing(
-        return_X_y=True, as_frame=True, data_home=artifact_path(__file__, "datasets")
+        return_X_y=True, as_frame=True, data_home=TEST_DATA_HOME, download_if_missing=False
     )
     rf = RandomForestRegressor(default_location=location)
     rf.fit(X_train[:100], y_train[:100])
@@ -167,7 +167,7 @@ def test_extratrees():
 
     location = "test/default"
     X_train, y_train = fetch_california_housing(
-        return_X_y=True, as_frame=True, data_home=artifact_path(__file__, "datasets")
+        return_X_y=True, as_frame=True, data_home=TEST_DATA_HOME, download_if_missing=False
     )
     regressor = ExtraTreesRegressor(default_location=location)
     regressor.fit(X_train[:100], y_train[:100])
@@ -189,7 +189,7 @@ def test_lgbm():
 
     location = "test/default"
     X_train, y_train = fetch_california_housing(
-        return_X_y=True, as_frame=True, data_home=artifact_path(__file__, "datasets")
+        return_X_y=True, as_frame=True, data_home=TEST_DATA_HOME, download_if_missing=False
     )
     regressor = LGBMRegressor(default_location=location)
     regressor.fit(X_train, y_train)
@@ -212,7 +212,7 @@ def test_xgboost():
 
     location = "test/default"
     X_train, y_train = fetch_california_housing(
-        return_X_y=True, as_frame=True, data_home=artifact_path(__file__, "datasets")
+        return_X_y=True, as_frame=True, data_home=TEST_DATA_HOME, download_if_missing=False
     )
     regressor = XGBRegressor(default_location=location)
     regressor.fit(X_train[:100], y_train[:100])

@@ -266,6 +266,49 @@ def test_nlp_execution_is_not_excluded_from_coverage():
     assert not any(fnmatch.fnmatch(source, pattern.strip()) for pattern in config["run"]["omit"].splitlines())
 
 
+@pytest.mark.parametrize("entrypoint", ["contributor", "Coverage", "Coverage and check notebook outputs"])
+def test_parallel_coverage_entrypoints_can_report_fresh_data(tmp_path, entrypoint):
+    import os
+    import shlex
+    import subprocess
+    import sys
+
+    pytest.importorskip("coverage")
+    root = Path(__file__).resolve().parents[1]
+    if entrypoint == "contributor":
+        document = (root / "website" / "docs" / "Contribute.md").read_text(encoding="utf-8")
+        section = document.split("### Coverage\n", 1)[1].split("### Documentation\n", 1)[0]
+        commands = re.findall(r"(?m)^coverage .+$", section)
+        commands.append(re.search(r"`(coverage report -m)`", section)[1])
+    else:
+        yaml = pytest.importorskip("yaml")
+        workflow = yaml.safe_load((root / ".github" / "workflows" / "openai.yml").read_text(encoding="utf-8"))
+        step = next(step for step in workflow["jobs"]["test"]["steps"] if step.get("name") == entrypoint)
+        commands = [line for line in step["run"].splitlines() if line.startswith("coverage ")]
+    smoke = tmp_path / "smoke.py"
+    smoke.write_text("from flaml.version import __version__\nprint(__version__)\n", encoding="utf-8")
+    environment = {
+        **os.environ,
+        "COVERAGE_RCFILE": str(root / ".coveragerc"),
+        "COVERAGE_FILE": str(tmp_path / ".coverage"),
+    }
+    for command in commands:
+        arguments = shlex.split(command)
+        if arguments[1] == "run":
+            arguments = arguments[: arguments.index("-m")] + [str(smoke)]
+        elif arguments[1] in {"report", "xml"}:
+            assert (tmp_path / ".coverage").is_file(), "Combine parallel shards before reporting."
+        result = subprocess.run(
+            [sys.executable, "-m", *arguments],
+            cwd=tmp_path,
+            env=environment,
+            capture_output=True,
+            text=True,
+            timeout=60,
+        )
+        assert result.returncode == 0, f"{command}\n{result.stdout}\n{result.stderr}"
+
+
 @pytest.mark.parametrize("job_name", ["build", "spark", "coverage"])
 @pytest.mark.parametrize("upstream_status", ["success", "failure", "cancelled"])
 def test_missing_coverage_fails_successful_jobs(tmp_path, job_name, upstream_status):

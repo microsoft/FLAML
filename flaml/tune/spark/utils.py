@@ -151,6 +151,22 @@ def _publication_file(directory, name):
     return os.path.join(directory, ".flaml-code-state", name + ".json")
 
 
+def _publish_code_archive(path, name, revision, code, alias):
+    if os.path.exists(path):
+        return False
+    descriptor, temporary = tempfile.mkstemp(dir=os.path.dirname(path), suffix=".zip")
+    os.close(descriptor)
+    try:
+        with ZipFile(temporary, "w", compression=ZIP_DEFLATED) as archive:
+            archive.writestr(f"_flaml_code/{revision}.py", code)
+            archive.writestr(f"_flaml_code/{name}.py", alias)
+        os.replace(temporary, path)
+        return True
+    finally:
+        if os.path.exists(temporary):
+            os.unlink(temporary)
+
+
 def _latest_archive_sequence(directory, name):
     if directory is None:
         return -1
@@ -293,6 +309,8 @@ def broadcast_code(custom_code="", file_name="mylearner"):
     The path of the immutable learner/metric source file will be returned.
     Reimport the public module after publishing changed code; its classes retain
     revision-specific identities so existing and future Spark workers agree.
+    Workers reject prepared revisions until a committed activation is delivered.
+    Retry a failed publication before using its public alias on workers.
     The driver installation must be writable, as in previous versions.
 
     Args:
@@ -344,7 +362,7 @@ def broadcast_code(custom_code="", file_name="mylearner"):
     spark_available, _ = check_spark()
     flaml_path = os.path.dirname(os.path.abspath(__file__))
     custom_code = textwrap.dedent(custom_code)
-    digest = hashlib.sha256(("flaml-code-v4\0" + file_name + "\0" + custom_code).encode("utf-8")).hexdigest()
+    digest = hashlib.sha256(("flaml-code-v5\0" + file_name + "\0" + custom_code).encode("utf-8")).hexdigest()
     revision = f"_flaml_custom_{file_name}_{digest}"
     custom_path = os.path.join(flaml_path, revision + ".py")
     alias_path = os.path.join(flaml_path, file_name + ".py")
@@ -394,6 +412,15 @@ def broadcast_code(custom_code="", file_name="mylearner"):
             "from . import _install_code_alias as _flaml_install_alias\n"
             f"_flaml_install_alias(__name__, {revision!r}, {sequence})\n"
         )
+        prepared_alias = (
+            "from . import _install_code_alias as _flaml_install_alias\n"
+            f"_flaml_install_alias(__name__, {revision!r}, {sequence}, committed=False)\n"
+        )
+        prepared_path = (
+            os.path.join(root, f"{sequence:020d}_{file_name}_{digest}_flaml_prepared_code.zip")
+            if root is not None
+            else None
+        )
         publication = _validate_publication({"revision": revision, "sequence": sequence}, file_name)
         cached_alias = importlib.util.cache_from_source(alias_path)
         alias_prepared = False
@@ -402,27 +429,17 @@ def broadcast_code(custom_code="", file_name="mylearner"):
         try:
             if not os.path.exists(custom_path):
                 _publish_code_file(custom_path, custom_code)
-            if spark_available and not os.path.exists(archive_path):
-                descriptor, temporary = tempfile.mkstemp(dir=os.path.dirname(archive_path), suffix=".zip")
-                os.close(descriptor)
-                try:
-                    with ZipFile(temporary, "w", compression=ZIP_DEFLATED) as archive:
-                        archive.writestr(f"_flaml_code/{revision}.py", custom_code)
-                        archive.writestr(f"_flaml_code/{file_name}.py", alias)
-                    os.replace(temporary, archive_path)
-                    archive_created = True
-                finally:
-                    if os.path.exists(temporary):
-                        os.unlink(temporary)
+            if spark_available:
+                archive_created = _publish_code_archive(prepared_path, file_name, revision, custom_code, prepared_alias)
             if os.path.exists(cached_alias):
                 os.unlink(cached_alias)
             _publish_code_file(alias_path, alias)
             alias_prepared = True
             importlib.invalidate_caches()
-            # Complete fallible local preparation before making the revision visible to workers.
+            # A prepared archive cannot activate its public alias on workers.
             if spark_available:
                 delivery_attempted = True
-                spark.sparkContext.addPyFile(archive_path)
+                spark.sparkContext.addPyFile(prepared_path)
         except BaseException:
             if alias_prepared:
                 try:
@@ -437,12 +454,15 @@ def broadcast_code(custom_code="", file_name="mylearner"):
                     logger.exception("Failed to restore the driver alias after custom-code publication failed.")
             if archive_created and not delivery_attempted:
                 try:
-                    os.unlink(archive_path)
+                    os.unlink(prepared_path)
                 except OSError:
                     logger.exception("Failed to remove an uncommitted custom-code archive.")
             raise
-        # Retained archives also preserve possibly delivered sequences if an acknowledgement is lost.
         _publish_code_file(state_path, json.dumps(publication) + "\n")
+        # Once committed, failures must not roll the driver back behind a delivered activation.
+        if spark_available:
+            _publish_code_archive(archive_path, file_name, revision, custom_code, alias)
+            spark.sparkContext.addPyFile(archive_path)
         _published_code_aliases.add(file_name)
         _published_code_revisions[file_name] = (digest, root, sequence, archive_path)
 

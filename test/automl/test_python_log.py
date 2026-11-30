@@ -3,7 +3,7 @@ import logging
 import os
 import tempfile
 import unittest
-from test._artifact_paths import artifact_path
+from test._artifact_paths import TEST_DATA_HOME, artifact_path
 
 from sklearn.datasets import fetch_california_housing
 
@@ -39,7 +39,9 @@ class TestLogging(unittest.TestCase):
                 "keep_search_state": True,
                 "learner_selector": "roundrobin",
             }
-            X_train, y_train = fetch_california_housing(return_X_y=True, data_home=artifact_path(__file__, "datasets"))
+            X_train, y_train = fetch_california_housing(
+                return_X_y=True, data_home=TEST_DATA_HOME, download_if_missing=False
+            )
             n = len(y_train) >> 1
             print(automl.model, automl.classes_, automl.predict(X_train))
             automl.fit(

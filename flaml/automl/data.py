@@ -16,7 +16,7 @@ from typing import TYPE_CHECKING, Union
 
 import numpy as np
 
-from flaml.automl.spark import DataFrame, F, Series, T, pd, ps, psDataFrame, psSeries
+from flaml.automl.spark import DataFrame, F, Series, T, _spark_ansi_guard, pd, ps, psDataFrame, psSeries
 from flaml.automl.training_log import training_log_reader
 
 try:
@@ -245,6 +245,7 @@ def get_output_from_log(filename, time_budget):
     )
 
 
+@_spark_ansi_guard
 def concat(X1, X2):
     """concatenate two matrices vertically."""
     if type(X1) != type(X2):

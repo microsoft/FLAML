@@ -93,6 +93,7 @@ Any code you commit should not decrease coverage. To run all unit tests, install
 ```bash
 pip install -e."[test]"
 coverage run -m pytest test
+coverage combine
 ```
 
 Then you can see the coverage report by

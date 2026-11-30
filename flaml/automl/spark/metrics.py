@@ -10,9 +10,10 @@ from pyspark.ml.evaluation import (
     RegressionEvaluator,
 )
 
-from flaml.automl.spark import F, T, psDataFrame, psSeries, sparkDataFrame
+from flaml.automl.spark import F, T, _spark_ansi_guard, psDataFrame, psSeries, sparkDataFrame
 
 
+@_spark_ansi_guard
 def ps_group_counts(groups: Union[psSeries, np.ndarray]) -> np.ndarray:
     if isinstance(groups, np.ndarray):
         _, i, c = np.unique(groups, return_counts=True, return_index=True)
@@ -47,6 +48,7 @@ def string_to_array(s):
 string_to_array_udf = F.udf(string_to_array, T.ArrayType(T.DoubleType()))
 
 
+@_spark_ansi_guard
 def spark_metric_loss_score(
     metric_name: str,
     y_predict: psSeries,

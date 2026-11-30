@@ -78,6 +78,11 @@ class TestFlamlInit:
             "from pyspark import SparkContext; "
             "assert SparkContext._active_spark_context is None; "
             "import flaml; "
+            "import numpy as np; "
+            "from flaml.automl.data import concat; "
+            "from flaml.automl.spark.utils import len_labels; "
+            "assert concat(np.array([1]), np.array([2])).tolist() == [1, 2]; "
+            "assert len_labels(np.array([1, 1, 2])) == 2; "
             "assert SparkContext._active_spark_context is None; "
             "print('OK')"
         )

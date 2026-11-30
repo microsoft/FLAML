@@ -1,6 +1,8 @@
-import atexit
 import logging
 import os
+from contextlib import contextmanager
+from functools import wraps
+from threading import RLock
 
 os.environ["PYARROW_IGNORE_TIMEZONE"] = "1"
 try:
@@ -48,6 +50,43 @@ except ImportError:
 
 
 logger = logging.getLogger(__name__)
+_pandas_option_lock = RLock()
+
+
+@contextmanager
+def _pandas_on_spark_ansi_context():
+    with _pandas_option_lock:
+        try:
+            original = ps.get_option("compute.fail_on_ansi_mode")
+        except Exception:
+            original = None
+        primary = None
+        try:
+            if original:
+                ps.set_option("compute.fail_on_ansi_mode", False)
+            yield
+        except BaseException as error:
+            primary = error
+            raise
+        finally:
+            if original:
+                try:
+                    ps.set_option("compute.fail_on_ansi_mode", original)
+                except Exception:
+                    if primary is None:
+                        raise
+                    logger.exception("Failed to restore pandas-on-Spark ANSI compatibility.")
+
+
+def _spark_ansi_guard(function):
+    @wraps(function)
+    def guarded(*args, **kwargs):
+        if any(isinstance(value, (sparkDataFrame, psDataFrame, psSeries)) for value in (*args, *kwargs.values())):
+            with _pandas_on_spark_ansi_context():
+                return function(*args, **kwargs)
+        return function(*args, **kwargs)
+
+    return guarded
 
 
 def disable_spark_ansi_mode():
@@ -109,7 +148,3 @@ def restore_spark_ansi_mode(spark, ansi_conf, adjusted):
     if adjusted and ansi_conf[1]:
         logger.debug(f"Restoring pandas-on-Spark compute.fail_on_ansi_mode to {ansi_conf[1]}")
         ps.set_option("compute.fail_on_ansi_mode", ansi_conf[1])
-
-
-spark, ansi_conf, adjusted = disable_spark_ansi_mode()
-atexit.register(restore_spark_ansi_mode, spark, ansi_conf, adjusted)

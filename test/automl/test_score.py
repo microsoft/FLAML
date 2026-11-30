@@ -1,6 +1,6 @@
 import platform
 import sys
-from test._artifact_paths import artifact_path
+from test._artifact_paths import TEST_DATA_HOME, artifact_path
 from urllib.error import URLError
 
 import pandas as pd
@@ -156,7 +156,9 @@ class TestScore:
     def test_regression(self):
         automl_experiment = AutoML()
 
-        X_train, y_train = fetch_california_housing(return_X_y=True, data_home=artifact_path(__file__, "datasets"))
+        X_train, y_train = fetch_california_housing(
+            return_X_y=True, data_home=TEST_DATA_HOME, download_if_missing=False
+        )
         n = int(len(y_train) * 9 // 10)
 
         for each_estimator in [

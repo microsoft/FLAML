@@ -887,6 +887,7 @@ def test_fallible_alias_preparation_does_not_publish_code_to_workers(monkeypatch
     qualified = f"flaml.tune.spark.{name}"
     context.addPyFile.side_effect = monkeypatch.syspath_prepend
     utils.broadcast_code("value = 1\n", name)
+    deliveries = context.addPyFile.call_count
     original = importlib.import_module(qualified)
     alias_path = driver / f"{name}.py"
     before = alias_path.read_bytes()
@@ -913,7 +914,7 @@ def test_fallible_alias_preparation_does_not_publish_code_to_workers(monkeypatch
     try:
         with pytest.raises(PermissionError, match="locked"):
             utils.broadcast_code("value = 2\n", name)
-        assert (context.addPyFile.call_count, original.value) == (1, 1)
+        assert (context.addPyFile.call_count, original.value) == (deliveries, 1)
         assert alias_path.read_bytes() == before
     finally:
         for key in list(sys.modules):
@@ -1006,7 +1007,7 @@ def test_restarted_driver_keeps_its_on_disk_publication_after_failure(monkeypatc
     utils.broadcast_code("value = 1\n", name)
     alias_path = driver / f"{name}.py"
     original = alias_path.read_bytes()
-    archives = set(driver.parent.joinpath("spark-files").glob("*_flaml_custom_code.zip"))
+    archives = set(driver.parent.joinpath("spark-files").glob("*_flaml_*_code.zip"))
     state_file = driver / ".flaml-code-state" / f"{name}.json"
     if state_file.exists():
         state_file.unlink()
@@ -1028,7 +1029,7 @@ def test_restarted_driver_keeps_its_on_disk_publication_after_failure(monkeypatc
             utils.broadcast_code("value = 2\n", name)
         assert alias_path.read_bytes() == original
         assert importlib.import_module(qualified).value == 1
-        retained = set(driver.parent.joinpath("spark-files").glob("*_flaml_custom_code.zip"))
+        retained = set(driver.parent.joinpath("spark-files").glob("*_flaml_*_code.zip"))
         assert archives.issubset(retained)
         assert len(retained - archives) == (1 if failure == "distribution" else 0)
     finally:
@@ -1165,6 +1166,36 @@ def test_state_publication_error_keeps_delivered_code_recoverable(monkeypatch, b
                 sys.modules.pop(key, None)
 
 
+def _worker_publication_values(name, requests):
+    script = """
+import importlib
+import json
+import sys
+package = importlib.import_module("flaml.tune.spark")
+package.__path__ = type(package.__path__)([])
+values = []
+for archives in json.loads(sys.argv[2]):
+    sys.path[:] = archives + [
+        path for path in sys.path
+        if not path.endswith(("_flaml_custom_code.zip", "_flaml_prepared_code.zip"))
+    ]
+    try:
+        values.append(importlib.import_module("flaml.tune.spark." + sys.argv[1]).value)
+    except ModuleNotFoundError as error:
+        assert "uncommitted" in str(error), error
+        values.append("uncommitted")
+print(json.dumps(values))
+"""
+    result = subprocess.run(
+        [sys.executable, "-c", script, name, json.dumps(requests)],
+        capture_output=True,
+        text=True,
+        timeout=45,
+        check=True,
+    )
+    return json.loads(result.stdout.strip().splitlines()[-1])
+
+
 @pytest.mark.parametrize("restarted", [False, True])
 @pytest.mark.parametrize("worker_kind", ["reused", "late"])
 @pytest.mark.parametrize("failure_point", ["state", "delivery"])
@@ -1176,16 +1207,18 @@ def test_revert_after_failed_publication_outranks_delivered_archives(
     worker = driver.parent / "delivered-worker"
     worker.mkdir()
     archives = []
+    fail_delivery = False
 
     def deliver(path):
         target = worker / Path(path).name
         shutil.copyfile(path, target)
         archives.append(str(target))
-        if failure_point == "delivery" and len(archives) == 2:
+        if failure_point == "delivery" and fail_delivery:
             raise RuntimeError("publication acknowledgement lost")
 
     context.addPyFile.side_effect = deliver
     utils.broadcast_code("value = 1\n", name)
+    initial = archives.copy()
     spark_root = Path(context.addPyFile.call_args.args[0]).parent
     state_path = Path(utils._publication_file(str(driver), name))
     publish = utils._publish_code_file
@@ -1198,8 +1231,11 @@ def test_revert_after_failed_publication_outranks_delivered_archives(
     with monkeypatch.context() as failure:
         if failure_point == "state":
             failure.setattr(utils, "_publish_code_file", reject_commit)
+        fail_delivery = True
         with pytest.raises(RuntimeError, match="publication acknowledgement lost"):
             utils.broadcast_code("value = 2\n", name)
+    fail_delivery = False
+    pending = archives.copy()
     if restarted:
         script = """
 import importlib
@@ -1224,27 +1260,52 @@ utils.broadcast_code("value = 1\\n", sys.argv[3])
         deliver(result.stdout.strip().splitlines()[-1])
     else:
         utils.broadcast_code("value = 1\n", name)
-    requests = [archives[:1], archives[:2], archives] if worker_kind == "reused" else [archives]
-    script = """
-import importlib
-import json
-import sys
-package = importlib.import_module("flaml.tune.spark")
-package.__path__ = type(package.__path__)([])
-values = []
-for archives in json.loads(sys.argv[2]):
-    sys.path[:0] = archives
-    values.append(importlib.import_module("flaml.tune.spark." + sys.argv[1]).value)
-print(json.dumps(values))
-"""
-    result = subprocess.run(
-        [sys.executable, "-c", script, name, json.dumps(requests)],
-        capture_output=True,
-        text=True,
-        timeout=45,
-        check=True,
+    requests = [initial, pending, archives] if worker_kind == "reused" else [archives]
+    assert _worker_publication_values(name, requests) == ([1, "uncommitted", 1] if worker_kind == "reused" else [1])
+
+
+def test_first_delivered_archive_requires_a_committed_activation(broadcast_files):
+    utils, context, _ = broadcast_files
+    name = "_test_uncommitted_worker"
+    archives = []
+
+    def fail(path):
+        archives.append(path)
+        raise RuntimeError("acknowledgement lost")
+
+    context.addPyFile.side_effect = fail
+    with pytest.raises(RuntimeError, match="acknowledgement lost"):
+        utils.broadcast_code("value = 2\n", name)
+    assert _worker_publication_values(name, [archives]) == ["uncommitted"]
+
+
+@pytest.mark.parametrize("activation_delivered", [False, True])
+def test_failed_activation_is_committed_or_unavailable_on_workers(monkeypatch, broadcast_files, activation_delivered):
+    utils, context, driver = broadcast_files
+    package = importlib.import_module("flaml.tune.spark")
+    monkeypatch.setattr(package, "__path__", type(package.__path__)([str(driver)]))
+    name = "_test_activation_failure"
+    utils.broadcast_code("value = 1\n", name)
+    archives = [context.addPyFile.call_args.args[0]]
+    initial = archives.copy()
+
+    def deliver(path):
+        prepared = path.endswith("_flaml_prepared_code.zip")
+        if prepared or activation_delivered:
+            archives.append(path)
+        if not prepared:
+            raise RuntimeError("activation acknowledgement lost")
+
+    context.addPyFile.side_effect = deliver
+    with pytest.raises(RuntimeError, match="activation acknowledgement lost"):
+        utils.broadcast_code("value = 2\n", name)
+    assert importlib.import_module(f"flaml.tune.spark.{name}").value == 2
+    pending = archives.copy()
+    context.addPyFile.side_effect = archives.append
+    utils.broadcast_code("value = 2\n", name)
+    assert _worker_publication_values(name, [initial, pending, archives]) == (
+        [1, 2, 2] if activation_delivered else [1, "uncommitted", 2]
     )
-    assert json.loads(result.stdout.strip().splitlines()[-1]) == ([1, 2, 1] if worker_kind == "reused" else [1])
 
 
 def test_worker_archives_supersede_a_copied_older_installation(broadcast_files):
@@ -1317,7 +1378,7 @@ with open(sys.argv[1], "r+b") as stream:
     context.addPyFile.side_effect = probe_lock
     utils.broadcast_code("value = 1\n", name)
     utils.broadcast_code("value = 2\n", name)
-    assert observed == ["blocked", "blocked"]
+    assert observed == ["blocked"] * 4
 
 
 @pytest.mark.parametrize("handled_caller", [False, True])

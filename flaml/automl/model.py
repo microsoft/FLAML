@@ -41,7 +41,7 @@ from flaml import tune
 from flaml.automl._lightgbm_compat import patch_lightgbm_sklearn_validation
 from flaml.automl.data import group_counts
 from flaml.automl.spark import ERROR as SPARK_ERROR
-from flaml.automl.spark import DataFrame, Series, psDataFrame, psSeries, sparkDataFrame
+from flaml.automl.spark import DataFrame, Series, _spark_ansi_guard, psDataFrame, psSeries, sparkDataFrame
 from flaml.automl.spark.utils import len_labels, to_pandas_on_spark
 from flaml.automl.task.factory import task_factory
 from flaml.automl.task.task import NLG_TASKS, SEQCLASSIFICATION, SEQREGRESSION, SUMMARIZATION, TOKENCLASSIFICATION, Task
@@ -509,6 +509,7 @@ class SparkEstimator(BaseEstimator):
         self.df_train = None
         self.estimator_baseclass = "spark"
 
+    @_spark_ansi_guard
     def _preprocess(
         self,
         X_train: Union[psDataFrame, sparkDataFrame],

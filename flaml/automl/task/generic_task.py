@@ -7,7 +7,7 @@ from sklearn.base import BaseEstimator as SKLearnBaseEstimator
 
 from flaml.automl.data import TS_TIMESTAMP_COL, concat
 from flaml.automl.ml import EstimatorSubclass, default_cv_score_agg_func, get_val_loss
-from flaml.automl.spark import pd, ps, psDataFrame, psSeries
+from flaml.automl.spark import _spark_ansi_guard, pd, ps, psDataFrame, psSeries
 from flaml.automl.spark.utils import (
     iloc_pandas_on_spark,
     len_labels,
@@ -136,6 +136,7 @@ class GenericTask(Task):
             }
         return self._estimators
 
+    @_spark_ansi_guard
     def validate_data(
         self,
         automl,
@@ -307,6 +308,7 @@ class GenericTask(Task):
         automl.data_size_full = len(automl._y_train_all)
 
     @staticmethod
+    @_spark_ansi_guard
     def _split_pyspark(state, X_train_all, y_train_all, split_ratio, stratify=None):
         # TODO: optimize this
         set_option("compute.ops_on_diff_frames", True)
@@ -868,6 +870,7 @@ class GenericTask(Task):
 
         return X_train, X_val, y_train, y_val
 
+    @_spark_ansi_guard
     def prepare_data(
         self,
         state,

@@ -78,6 +78,95 @@ def test_to_pandas_on_spark_temp_override():
         spark_session.conf.set("spark.sql.ansi.enabled", "false")
 
 
+@pytest.mark.skipif(_spark_major_minor_version[0] < 4, reason="Requires Spark 4.0+")
+@pytest.mark.parametrize("spark_side", ["left", "right", "both"])
+def test_concat_scopes_ansi_compatibility(spark_side):
+    from flaml.automl.data import concat
+
+    session = SparkSession.builder.getOrCreate()
+    original_ansi = session.conf.get("spark.sql.ansi.enabled")
+    original_fail = ps.get_option("compute.fail_on_ansi_mode")
+    try:
+        session.conf.set("spark.sql.ansi.enabled", "true")
+        ps.set_option("compute.fail_on_ansi_mode", True)
+        left = pd.DataFrame({"value": [1, 2]})
+        right = pd.DataFrame({"value": [3, 4]})
+        if spark_side in {"left", "both"}:
+            left = to_pandas_on_spark(left)
+        if spark_side in {"right", "both"}:
+            right = to_pandas_on_spark(right)
+        combined = concat(left, right)
+        assert session.conf.get("spark.sql.ansi.enabled") == "true"
+        assert ps.get_option("compute.fail_on_ansi_mode") is True
+        assert sorted(combined.to_pandas()["value"].tolist()) == [1, 2, 3, 4]
+    finally:
+        ps.set_option("compute.fail_on_ansi_mode", original_fail)
+        session.conf.set("spark.sql.ansi.enabled", original_ansi)
+
+
+@pytest.mark.skipif(_spark_major_minor_version[0] < 4, reason="Requires Spark 4.0+")
+def test_concat_restores_ansi_compatibility_after_failure(monkeypatch):
+    from flaml.automl.data import concat
+
+    session = SparkSession.builder.getOrCreate()
+    original_ansi = session.conf.get("spark.sql.ansi.enabled")
+    original_fail = ps.get_option("compute.fail_on_ansi_mode")
+    try:
+        session.conf.set("spark.sql.ansi.enabled", "true")
+        ps.set_option("compute.fail_on_ansi_mode", True)
+        frame = to_pandas_on_spark(pd.DataFrame({"value": [1, 2]}))
+
+        def fail(*args, **kwargs):
+            assert ps.get_option("compute.fail_on_ansi_mode") is False
+            raise RuntimeError("concat failed")
+
+        monkeypatch.setattr(ps, "concat", fail)
+        with pytest.raises(RuntimeError, match="concat failed"):
+            concat(frame, frame)
+        assert session.conf.get("spark.sql.ansi.enabled") == "true"
+        assert ps.get_option("compute.fail_on_ansi_mode") is True
+    finally:
+        ps.set_option("compute.fail_on_ansi_mode", original_fail)
+        session.conf.set("spark.sql.ansi.enabled", original_ansi)
+
+
+@pytest.mark.skipif(_spark_major_minor_version[0] < 4, reason="Requires Spark 4.0+")
+def test_automl_spark_data_entry_preserves_ansi_options():
+    from flaml import AutoML
+
+    session = SparkSession.builder.getOrCreate()
+    original_ansi = session.conf.get("spark.sql.ansi.enabled")
+    original_fail = ps.get_option("compute.fail_on_ansi_mode")
+    try:
+        session.conf.set("spark.sql.ansi.enabled", "true")
+        ps.set_option("compute.fail_on_ansi_mode", True)
+        frame = to_pandas_on_spark(
+            session.createDataFrame(
+                [(Vectors.dense(float(value), float(value % 3)), value % 2) for value in range(60)],
+                ["features", "target"],
+            )
+        )
+        automl = AutoML(
+            estimator_list=["rf_spark"],
+            task="classification",
+            metric="accuracy",
+            eval_method="holdout",
+            max_iter=2,
+            retrain_full=False,
+            n_jobs=1,
+            verbose=0,
+            mlflow_logging=False,
+        )
+        automl.fit(dataframe=frame, label="target")
+        assert automl.model is not None
+        assert np.isfinite(automl.best_loss)
+        assert session.conf.get("spark.sql.ansi.enabled") == "true"
+        assert ps.get_option("compute.fail_on_ansi_mode") is True
+    finally:
+        ps.set_option("compute.fail_on_ansi_mode", original_fail)
+        session.conf.set("spark.sql.ansi.enabled", original_ansi)
+
+
 def test_with_parameters_spark():
     def train(config, data=None):
         if isinstance(data, pyspark.broadcast.Broadcast):
@@ -360,6 +449,64 @@ def test_broadcast_code(publication_namespace):
             for owned_path in (path, importlib.util.cache_from_source(path)):
                 if os.path.exists(owned_path):
                     os.remove(owned_path)
+
+
+@pytest.mark.parametrize("failure_point", ["delivery", "state"])
+def test_failed_publication_is_unavailable_on_real_workers(publication_namespace, monkeypatch, failure_point):
+    utils = importlib.import_module("flaml.tune.spark.utils")
+    name, directory = publication_namespace
+    qualified = f"flaml.tune.spark.{name}"
+    context = SparkSession.builder.getOrCreate().sparkContext
+    workers = os.environ.get("FLAML_TEST_SPARK_WORKERS")
+    partitions = min(context.defaultParallelism, int(workers or "2"))
+
+    def read_partition(_):
+        import importlib
+        import socket
+
+        from pyspark import BarrierTaskContext
+
+        BarrierTaskContext.get().barrier()
+        try:
+            value = importlib.import_module(qualified).value
+        except ModuleNotFoundError as error:
+            assert "uncommitted" in str(error), error
+            value = "uncommitted"
+        return [(socket.gethostname(), value)]
+
+    def worker_values():
+        records = context.parallelize(range(partitions), partitions).barrier().mapPartitions(read_partition).collect()
+        assert len(records) == partitions
+        if workers:
+            assert len({host for host, _ in records}) == int(workers)
+        return [value for _, value in records]
+
+    utils.broadcast_code("value = 1\n", name)
+    assert worker_values() == [1] * partitions
+    deliver = context.addPyFile
+    publish = utils._publish_code_file
+    state = Path(utils._publication_file(str(directory), name))
+
+    def fail_delivery(path):
+        deliver(path)
+        raise RuntimeError("publication acknowledgement lost")
+
+    def fail_state(path, contents):
+        if Path(path) == state:
+            raise RuntimeError("publication acknowledgement lost")
+        return publish(path, contents)
+
+    with monkeypatch.context() as failure:
+        if failure_point == "delivery":
+            failure.setattr(context, "addPyFile", fail_delivery)
+        else:
+            failure.setattr(utils, "_publish_code_file", fail_state)
+        with pytest.raises(RuntimeError, match="publication acknowledgement lost"):
+            utils.broadcast_code("value = 2\n", name)
+    assert importlib.import_module(qualified).value == 1
+    assert worker_values() == ["uncommitted"] * partitions
+    utils.broadcast_code("value = 1\n", name)
+    assert worker_values() == [1] * partitions
 
 
 @pytest.mark.parametrize("prior_success", [False, True])
