@@ -99,8 +99,15 @@ def _same_values(a, b):
 @pytest.mark.parametrize("sign", ["<=", ">="])
 @pytest.mark.parametrize(
     "errors",
-    [np.array(0, dtype=np.uint8), np.array(0, dtype=np.uint64), np.array(0.0, dtype=np.float32), np.array(0)],
-    ids=["uint8_0d_array", "uint64_0d_array", "float32_0d_array", "int_0d_array"],
+    [
+        np.array(0, dtype=np.uint8),
+        np.array(0, dtype=np.uint64),
+        np.array(0.0, dtype=np.float32),
+        np.array(0),
+        np.array([0], dtype=np.uint8),
+        np.array([[0]], dtype=np.uint8),
+    ],
+    ids=["uint8_0d_array", "uint64_0d_array", "float32_0d_array", "int_0d_array", "uint8_1d_array", "uint8_2d_array"],
 )
 def test_zero_dimensional_array_metric_constraint(errors, sign):
     # a 0-d array behaves like the number it holds (np.array(0, dtype=np.uint8) wrapped around like a uint8 scalar)

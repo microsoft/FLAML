@@ -36,8 +36,8 @@ logger = logging.getLogger(__name__)
 
 
 def _as_python_number(value):
-    """A NumPy scalar or 0-d array as the equivalent Python number, anything else unchanged."""
-    if isinstance(value, (np.generic, np.ndarray)) and np.ndim(value) == 0:
+    """A NumPy scalar or one-element array as the equivalent Python number, anything else unchanged."""
+    if isinstance(value, (np.generic, np.ndarray)) and np.size(value) == 1:
         return value.item()
     return value
 
