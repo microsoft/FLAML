@@ -166,7 +166,6 @@ flaml/tune/spark/.flaml-code-state/
 *.pkl
 
 data/
-benchmark/pmlb/csv_datasets
 benchmark/*.csv
 
 checkpoints/

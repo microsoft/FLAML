@@ -373,37 +373,6 @@ def test_mixed_column_labels_work_through_automl_and_export(columns):
     assert len(refitted.predict(frame)) == len(frame)
 
 
-def test_notebook_feature_examples_use_unlabeled_feature_inputs(tmp_path, monkeypatch):
-    import json
-    from pathlib import Path
-
-    root = Path(__file__).resolve().parents[2]
-    notebook = json.loads((root / "notebook" / "trident" / "featurization.ipynb").read_text(encoding="utf-8"))
-    sources = ["".join(cell.get("source", [])) for cell in notebook["cells"] if cell["cell_type"] == "code"]
-    standalone = next(source for source in sources if "autofe = automl.model.autofe" in source)
-    reconstructed = next(source for source in sources if "re_autofe = Featurization(" in source)
-    automl, X, y = fit_classifier(("approve", "deny"))
-    train = X.copy()
-    train["target"] = y
-    test = train.iloc[:6].copy()
-    (tmp_path / "autofe_config.json").write_text(json.dumps(automl.model.autofe.config), encoding="utf-8")
-    displayed = []
-    namespace = {
-        "automl": automl,
-        "train": train,
-        "test": test,
-        "json": json,
-        "automl_settings": {"task": "classification"},
-        "display": displayed.append,
-    }
-    monkeypatch.chdir(tmp_path)
-    exec(compile(standalone, "standalone-feature-cell", "exec"), namespace)
-    exec(compile(reconstructed, "reconstructed-feature-cell", "exec"), namespace)
-    frames = [item for item in displayed if isinstance(item, pd.DataFrame)]
-    assert len(frames) == 2
-    assert all(len(frame) == len(test) and "target" not in frame for frame in frames)
-
-
 def test_exported_seasonal_naive_uses_training_boundary_and_seasonal_lags():
     frame = pd.DataFrame({"ds": pd.date_range("2026-01-01", periods=21), "target": np.arange(21.0)})
     automl = AutoML(

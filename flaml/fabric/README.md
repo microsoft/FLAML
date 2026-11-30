@@ -480,11 +480,42 @@ collected by a maintained CI step. Spark
 model persistence is tested separately from metadata-only visualization loads;
 native save/load requires Hadoop filesystem tooling on Windows.
 
-Fabric demo installation cells and the combined-notebook generator use the
-public GitHub source, not internal release-wheel feeds. The `synapse` extra
-remains available publicly for demos that need Spark dependencies. Stale
-installation outputs have been cleared rather than presented as fresh execution.
-
 The obsolete OpenAI code/math demos using the removed `flaml.oai` namespace are
 not included in this consolidation. Use the separately maintained
 [AutoGen project](https://github.com/microsoft/autogen) for those workflows.
+
+## Plotting outside Fabric
+
+With `flaml[fabric_python]` installed, start an MLflow run **before fitting**
+to collect trial history under public defaults. Installing MLflow or setting
+`model_history=True` alone does not enable that history. This example uses the
+configured MLflow tracking store without enabling autologging or Fabric defaults:
+
+```python
+import mlflow
+from sklearn.datasets import load_diabetes
+
+from flaml import AutoML
+from flaml.visualization import plot_param_importance
+
+X, y = load_diabetes(return_X_y=True)
+automl = AutoML()
+with mlflow.start_run():
+    automl.fit(
+        X,
+        y,
+        task="regression",
+        estimator_list=["rf"],
+        metric="mse",
+        eval_method="holdout",
+        max_iter=4,
+        n_jobs=1,
+        seed=42,
+        verbose=0,
+    )
+figure = plot_param_importance(automl)
+```
+
+Call `figure.show()` to display the plot. Parameter importance requires multiple
+completed trials with varying scores; increase the search budget if your own
+dataset or search space produces insufficient variation.

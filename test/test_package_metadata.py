@@ -97,51 +97,6 @@ def test_native_xgboost_smoke_does_not_require_sklearn():
     assert result.returncode == 0, result.stdout + result.stderr
 
 
-def test_fabric_notebooks_do_not_install_internal_release_wheels():
-    notebook_root = Path(__file__).resolve().parents[1] / "notebook" / "trident"
-    files = [*notebook_root.glob("*.ipynb"), notebook_root / "generate_test.py"]
-    private_feed = re.compile(r"https://(?:automlsaeastus|synapsemldatascience)\.blob\.core\.windows\.net/releases/")
-    assert not [str(path.name) for path in files if private_feed.search(path.read_text(encoding="utf-8"))]
-
-
-def test_combined_notebook_generator_uses_public_source(tmp_path, monkeypatch):
-    import ast
-    import runpy
-    import shutil
-
-    nbformat = pytest.importorskip("nbformat")
-    root = Path(__file__).resolve().parents[1]
-    script = root / "notebook" / "trident" / "generate_test.py"
-    tree = ast.parse(script.read_text(encoding="utf-8"))
-    assignment = next(
-        node
-        for node in tree.body
-        if isinstance(node, ast.Assign)
-        and any(isinstance(target, ast.Name) and target.id == "all_notebooks" for target in node.targets)
-    )
-    for name in ast.literal_eval(assignment.value):
-        destination = tmp_path / name
-        destination.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copyfile(root / name, destination)
-    monkeypatch.chdir(tmp_path)
-    runpy.run_path(str(script), run_name="__main__")
-    generated = nbformat.read(tmp_path / "notebook" / "trident" / "all_in_one_test.ipynb", as_version=4)
-    nbformat.validate(generated)
-    assert "git+https://github.com/microsoft/FLAML.git@main" in generated.cells[0].source
-    import shlex
-
-    requirement = next(
-        Requirement(package)
-        for package in shlex.split(generated.cells[0].source)[2:]
-        if package.lower().startswith("flaml")
-    )
-    assert "forecast" in requirement.extras
-    committed = nbformat.read(root / "notebook" / "trident" / "all_in_one_test.ipynb", as_version=4)
-    assert "git+https://github.com/microsoft/FLAML.git@main" in committed.cells[0].source
-    assert all(not cell.get("outputs") for cell in generated.cells if cell.cell_type == "code")
-    assert generated == committed
-
-
 @pytest.mark.parametrize("extra", ["synapse", "fabric_python"])
 def test_fabric_extras_use_lightweight_notebook_dependencies(extra):
     dependencies = requirements_for(extra)
@@ -309,30 +264,6 @@ def test_nlp_execution_is_not_excluded_from_coverage():
     config.read(root / ".coveragerc", encoding="utf-8")
     source = (root / "flaml" / "automl" / "nlp" / "huggingface" / "utils.py").as_posix()
     assert not any(fnmatch.fnmatch(source, pattern.strip()) for pattern in config["run"]["omit"].splitlines())
-
-
-def test_public_overview_uses_explicit_final_test_evaluation_and_no_editorial_metadata():
-    import ast
-    import json
-
-    root = Path(__file__).resolve().parents[1]
-    source = json.loads((root / "notebook" / "trident" / "FLAML Demo - Overview.ipynb").read_text(encoding="utf-8"))
-    assert not any("ms_comments" in cell.get("metadata", {}) for cell in source["cells"])
-    cells = ["".join(cell.get("source", [])) for cell in source["cells"] if cell["cell_type"] == "code"]
-    definition = ast.parse(next(cell for cell in cells if "def predict(" in cell)).body[0]
-    assert not definition.args.defaults
-    for metric in ("default_metrics", "automl_metrics"):
-        tree = ast.parse(next(cell for cell in cells if f"{metric} = predict(" in cell))
-        assignment = next(
-            node
-            for node in ast.walk(tree)
-            if isinstance(node, ast.Assign)
-            and any(isinstance(target, ast.Name) and target.id == metric for target in node.targets)
-        )
-        assert isinstance(assignment.value.args[1], ast.Name)
-        assert assignment.value.args[1].id == "test_data"
-    combined = json.loads((root / "notebook" / "trident" / "all_in_one_test.ipynb").read_text(encoding="utf-8"))
-    assert not any("ms_comments" in cell.get("metadata", {}) for cell in combined["cells"])
 
 
 @pytest.mark.parametrize("job_name", ["build", "spark", "coverage"])

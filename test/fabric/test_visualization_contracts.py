@@ -134,6 +134,32 @@ def test_missing_public_trial_history_has_a_defined_error(monkeypatch):
         plot(result, "optimization_history")
 
 
+def test_public_parameter_importance_example_collects_trial_history(tmp_path, monkeypatch):
+    from pathlib import Path
+    from test._mlflow_test_utils import isolated_mlflow_state
+
+    from flaml.fabric import is_fabric_runtime
+
+    mlflow = pytest.importorskip("mlflow")
+    readme = Path(__file__).resolve().parents[2] / "flaml" / "fabric" / "README.md"
+    section = readme.read_text(encoding="utf-8").split("## Plotting outside Fabric\n", 1)[1]
+    source = section.split("```python\n", 1)[1].split("```", 1)[0]
+    monkeypatch.setenv("FLAML_FABRIC_RUNTIME", "false")
+    with isolated_mlflow_state(mlflow, monkeypatch, clear_autologging=True):
+        monkeypatch.delenv("MLFLOW_EXPERIMENT_NAME", raising=False)
+        monkeypatch.setenv("MLFLOW_EXPERIMENT_ID", "0")
+        mlflow.set_tracking_uri((tmp_path / "tracking").as_uri())
+        assert not is_fabric_runtime()
+        assert mlflow.active_run() is None
+        namespace = {}
+        exec(compile(source, str(readme), "exec"), namespace)
+        assert mlflow.active_run() is None
+        assert len(namespace["automl"].mlflow_integration.infos) == 4
+        weights = np.asarray(namespace["figure"].data[0].x)
+        assert np.isfinite(weights).all()
+        assert weights.sum() == pytest.approx(1.0)
+
+
 def test_visualization_uses_native_domain_conversion():
     from flaml.fabric.visualization import optuna_space
 
