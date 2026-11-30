@@ -262,3 +262,58 @@ def test_no_search_uncapped_partial_config_does_not_gain_a_size_key():
     assert automl.best_config == {}
     assert not automl.best_config_per_estimator["stub"]
     assert automl.config_history[automl.best_iteration][1] == {}
+
+
+@pytest.mark.parametrize("regression", [False, True])
+def test_no_search_histgb_keeps_the_search_space_key(regression):
+    """histgb converts n_estimators to max_iter: an uncapped fit reports the config as it was given and the
+    returned configuration can be reused as a starting point"""
+    if regression:
+        from sklearn.datasets import make_regression
+
+        X, y = make_regression(n_samples=200, n_features=6, random_state=0)
+        task = "regression"
+    else:
+        X, y = make_classification(n_samples=200, n_features=6, random_state=0)
+        task = "classification"
+    automl = AutoML()
+    automl.fit(
+        X,
+        y,
+        task=task,
+        time_budget=-1,
+        max_iter=0,
+        starting_points={"histgb": [{"n_estimators": 8}]},
+        estimator_list=["histgb"],
+        verbose=0,
+    )
+    assert automl.model.estimator.max_iter == 8
+    assert automl.best_config == {"n_estimators": 8}
+    assert automl.best_config_per_estimator["histgb"] == {"n_estimators": 8}
+    assert automl.config_history[automl.best_iteration][1] == {"n_estimators": 8}
+    # the returned configuration is a valid starting point and a later n_estimators is not masked
+    again = AutoML()
+    again.fit(
+        X,
+        y,
+        task=task,
+        time_budget=-1,
+        max_iter=0,
+        starting_points={"histgb": [{**automl.best_config, "n_estimators": 16}]},
+        estimator_list=["histgb"],
+        verbose=0,
+    )
+    assert again.model.estimator.max_iter == 16
+    assert again.best_config == {"n_estimators": 16}
+    searched = AutoML()
+    searched.fit(
+        X,
+        y,
+        task=task,
+        time_budget=-1,
+        max_iter=3,
+        starting_points={"histgb": [automl.best_config]},
+        estimator_list=["histgb"],
+        verbose=0,
+    )
+    assert searched.best_estimator == "histgb"

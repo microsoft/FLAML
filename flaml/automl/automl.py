@@ -3481,12 +3481,28 @@ class AutoML(BaseEstimator):
                         # but only where the size is capped through the parameters (no early-stopping callback):
                         # estimators that stop through a callback (e.g. CatBoost) were never capped here
                         default_iter = getattr(self._trained_estimator, "DEFAULT_ITER", None)
-                        requested = state.best_config.get(
+                        # the requested size is read from the converted configuration: the learner's own key may
+                        # differ from ITER_HP (HistGradientBoosting: n_estimators in the search space, max_iter here)
+                        requested = self._trained_estimator.config2params(state.best_config).get(
                             iter_hp,
                             None if getattr(self._trained_estimator, "HAS_CALLBACK", True) else default_iter,
                         )
                         if iter_hp and fitted is not None and requested is not None and fitted != requested:
-                            state.best_config = {**state.best_config, iter_hp: fitted}
+                            # report a cap under the key of the learner's configuration, not the converted parameter
+                            size_key = iter_hp
+                            if iter_hp not in state.best_config:
+                                probe = object()
+                                for key in state.search_space:
+                                    try:
+                                        converted = self._trained_estimator.config2params(
+                                            {**state.best_config, key: probe}
+                                        )
+                                    except Exception:  # a hyperparameter that is not meant to hold an object
+                                        continue
+                                    if converted.get(iter_hp) is probe:
+                                        size_key = key
+                                        break
+                            state.best_config = {**state.best_config, size_key: fitted}
                             entry = self._config_history.get(self._best_iteration)
                             if entry is not None:
                                 self._config_history[self._best_iteration] = (entry[0], state.best_config, *entry[2:])
