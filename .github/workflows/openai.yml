@@ -57,7 +57,8 @@ jobs:
           AZURE_OPENAI_API_BASE: ${{ secrets.AZURE_OPENAI_API_BASE }}
           OAI_CONFIG_LIST: ${{ secrets.OAI_CONFIG_LIST }}
         run: |
-          coverage run -a -m pytest test/autogen
+          coverage run -m pytest test/autogen
+          coverage combine
           coverage xml
       - name: Coverage and check notebook outputs
         if: matrix.python-version != '3.9'
@@ -69,7 +70,8 @@ jobs:
           OAI_CONFIG_LIST: ${{ secrets.OAI_CONFIG_LIST }}
         run: |
           pip install nbconvert nbformat ipykernel
-          coverage run -a -m pytest test/autogen/test_notebook.py
+          coverage run -m pytest test/autogen/test_notebook.py
+          coverage combine
           coverage xml
           cat "$(pwd)/test/autogen/executed_openai_notebook_output.txt"
       - name: Upload coverage to Codecov
