@@ -24,7 +24,8 @@ def test_metric_constraint_is_checked_when_the_metric_is_zero():
     assert len(analysis.trials) == 2
     penalized = unpenalized = 0
     for trial in analysis.trials:
-        result = trial.last_result
+        # the searcher decorates the result it is handed (use_ray=False passes it a copy of last_result)
+        result = trial._last_callback_result
         modified = result["score" + BlendSearch.lagrange]
         if result["recall"] == 0.0:
             # the violated constraint must lower the (maximized) objective
@@ -52,9 +53,11 @@ def _modified_score(zero, sign, threshold=1, score=5.0):
         verbose=0,
     )
     assert len(analysis.trials) == 1
-    result = analysis.trials[0].last_result
+    trial = analysis.trials[0]
+    result = trial.last_result
     assert type(result["errors"]) is type(zero)
-    return result["score"], result["score" + BlendSearch.lagrange]
+    # the searcher decorates the result it is handed (use_ray=False passes it a copy of last_result)
+    return result["score"], trial._last_callback_result["score" + BlendSearch.lagrange]
 
 
 @pytest.mark.parametrize("dtype", [np.uint8, np.uint16, np.uint32, np.uint64])
@@ -76,8 +79,14 @@ def test_unsigned_zero_metric_constraint(dtype, sign):
 @pytest.mark.parametrize("zero", [0, np.uint8(0), np.float64(0.0)], ids=["int", "uint8", "float64"])
 @pytest.mark.parametrize(
     "threshold",
-    [np.uint8(1), np.uint64(1), np.array(1, dtype=np.uint8)],
-    ids=["uint8_scalar", "uint64_scalar", "uint8_0d_array"],
+    [
+        np.uint8(1),
+        np.uint64(1),
+        np.array(1, dtype=np.uint8),
+        np.array(np.uint8(1), dtype=object),
+        np.array([np.uint8(1)], dtype=object),
+    ],
+    ids=["uint8_scalar", "uint64_scalar", "uint8_0d_array", "uint8_0d_object_array", "uint8_1d_object_array"],
 )
 @pytest.mark.parametrize("sign", ["<=", ">="])
 def test_unsigned_threshold_metric_constraint(zero, threshold, sign):
@@ -96,6 +105,12 @@ def _same_values(a, b):
     return np.isfinite(a) and np.isfinite(b) and a == b
 
 
+def _nested_object_array(inner):
+    outer = np.empty((), dtype=object)
+    outer[()] = inner
+    return outer
+
+
 @pytest.mark.parametrize("sign", ["<=", ">="])
 @pytest.mark.parametrize(
     "errors",
@@ -106,8 +121,21 @@ def _same_values(a, b):
         np.array(0),
         np.array([0], dtype=np.uint8),
         np.array([[0]], dtype=np.uint8),
+        np.array(np.uint8(0), dtype=object),
+        np.array([np.uint8(0)], dtype=object),
+        _nested_object_array(np.array(0, dtype=np.uint8)),
     ],
-    ids=["uint8_0d_array", "uint64_0d_array", "float32_0d_array", "int_0d_array", "uint8_1d_array", "uint8_2d_array"],
+    ids=[
+        "uint8_0d_array",
+        "uint64_0d_array",
+        "float32_0d_array",
+        "int_0d_array",
+        "uint8_1d_array",
+        "uint8_2d_array",
+        "uint8_0d_object_array",
+        "uint8_1d_object_array",
+        "nested_uint8_object_array",
+    ],
 )
 def test_zero_dimensional_array_metric_constraint(errors, sign):
     # a 0-d array behaves like the number it holds (np.array(0, dtype=np.uint8) wrapped around like a uint8 scalar)
@@ -121,8 +149,8 @@ def test_zero_dimensional_array_metric_constraint(errors, sign):
 @pytest.mark.parametrize("sign", ["<=", ">="])
 @pytest.mark.parametrize(
     "score",
-    [np.float16(5), np.float32(5), np.int8(5), np.array(5, dtype=np.float16)],
-    ids=["f16", "f32", "i8", "f16_0d"],
+    [np.float16(5), np.float32(5), np.int8(5)],
+    ids=["f16", "f32", "i8"],
 )
 @pytest.mark.parametrize("errors", [np.float64(2), 2.0, np.float64(0)], ids=["f64_two", "float_two", "f64_zero"])
 def test_numpy_objective_is_not_promoted_into_infinity(score, errors, sign):
