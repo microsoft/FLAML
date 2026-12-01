@@ -452,6 +452,89 @@ def test_group_labels_of_mixed_types_stay_distinct(kind):
         assert len(set(call["groups_val"])) == 8
 
 
+@pytest.mark.parametrize("eval_method", ["holdout", "cv"])
+@pytest.mark.parametrize("kind", ["list", "tuple"])
+def test_group_split_with_mixed_type_training_labels(kind, eval_method):
+    """eight distinct groups [0, 1, 2, 3, "0", "1", "2", "3"]: splitting must not order int against str"""
+    from unittest.mock import patch
+
+    n = 200
+    rng = np.random.default_rng(7)
+    X = pd.DataFrame({"id": np.arange(n, dtype=float), "feat": rng.normal(size=n)})
+    y = pd.Series(((np.arange(n) // 8) % 2).astype(int))
+    labels = [0, 1, 2, 3, "0", "1", "2", "3"] * 25
+    wrap = {"list": list, "tuple": tuple}[kind]
+    calls, spy = _spy_val_loss_calls()
+    with patch("flaml.automl.ml.get_val_loss", spy), patch("flaml.automl.task.generic_task.get_val_loss", spy):
+        automl = AutoML()
+        automl.fit(
+            X_train=X,
+            y_train=y,
+            groups=wrap(labels),
+            split_type="group",
+            eval_method=eval_method,
+            n_splits=2,
+            task="classification",
+            time_budget=-1,
+            max_iter=2,
+            estimator_list=["rf"],
+            verbose=0,
+        )
+    assert automl.model is not None
+    assert calls
+    for call in calls:
+        val_labels = [labels[i] for i in call["val_ids"]]
+        train_labels = [labels[i] for i in call["train_ids"]]
+        # the metric and the estimator get the labels as given, with their types
+        assert list(call["groups_val"]) == val_labels
+        assert list(call["groups"]) == train_labels
+        assert [type(g) for g in call["groups_val"]] == [type(g) for g in val_labels]
+        # whole groups only: 1 and "1" are two groups
+        assert not set(train_labels) & set(val_labels)
+    if eval_method == "cv":
+        # every evaluated configuration is scored on exactly two folds that partition the rows
+        assert len(calls) % 2 == 0
+        for start in range(0, len(calls), 2):
+            _check_cv_folds(calls[start : start + 2], np.asarray(labels, dtype=object), n)
+
+
+def test_group_counts_with_mixed_type_labels():
+    from flaml.automl.data import group_counts
+
+    assert group_counts([0, 0, "a", "a", "a"]).tolist() == [2, 3]
+    assert group_counts(np.asarray(["b", "b", 1, 1, 1, "a"], dtype=object)).tolist() == [2, 3, 1]
+    assert group_counts(np.asarray([3, 3, 1, 2, 2])).tolist() == [2, 1, 2]
+
+
+def test_rank_with_mixed_type_validation_labels():
+    """ndcg@k counts the validation groups: integer and string labels cannot be ordered against each other"""
+    from sklearn.datasets import make_classification
+
+    X, y = make_classification(n_samples=240, n_features=8, n_informative=5, random_state=0)
+    X, y = pd.DataFrame(X), pd.Series(y)
+    X_train, y_train, X_val, y_val = X.iloc[:160], y.iloc[:160], X.iloc[160:].reset_index(drop=True), y.iloc[160:]
+    y_val = y_val.reset_index(drop=True)
+    groups = np.repeat(np.arange(8), 20)
+    groups_val = [0] * 20 + [1] * 20 + ["a"] * 20 + ["b"] * 20
+    automl = AutoML()
+    automl.fit(
+        X_train=X_train,
+        y_train=y_train,
+        X_val=X_val,
+        y_val=y_val,
+        groups=groups,
+        groups_val=groups_val,
+        task="rank",
+        metric="ndcg@3",
+        eval_method="holdout",
+        estimator_list=["lgbm"],
+        time_budget=-1,
+        max_iter=2,
+        verbose=0,
+    )
+    assert automl.model is not None
+
+
 def test_group_holdout_with_permuted_index_series_keeps_group_alignment():
     """A Series whose index is a permutation of 0..n-1 does not raise, but was indexed by label."""
     from unittest.mock import patch

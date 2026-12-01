@@ -757,8 +757,26 @@ class DataTransformer:
 
 
 def group_counts(groups):
-    _, i, c = np.unique(groups, return_counts=True, return_index=True)
+    try:
+        _, i, c = np.unique(groups, return_counts=True, return_index=True)
+    except TypeError:
+        # labels of different types (e.g. 0 and "a") cannot be ordered: count them in order of appearance
+        codes, _ = pd.factorize(np.asarray(groups, dtype=object))
+        return np.bincount(codes)
     return c[np.argsort(i)]
+
+
+def group_split_codes(groups):
+    """Group labels in a form the splitters can sort.
+
+    Labels of different types (e.g. 0 and "0") cannot be ordered, so they are replaced by integer codes,
+    one per distinct label. The original labels are still the ones passed on to the estimators and metrics.
+    """
+    try:
+        np.unique(groups)
+    except TypeError:
+        return pd.factorize(np.asarray(groups, dtype=object))[0]
+    return groups
 
 
 def get_random_dataframe(n_rows: int = 200, ratio_none: float = 0.1, seed: int = 42) -> DataFrame:
