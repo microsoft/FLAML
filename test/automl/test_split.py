@@ -506,23 +506,20 @@ def test_group_counts_with_mixed_type_labels():
     assert group_counts(np.asarray([3, 3, 1, 2, 2])).tolist() == [2, 1, 2]
 
 
-def test_rank_with_mixed_type_validation_labels():
-    """ndcg@k counts the validation groups: integer and string labels cannot be ordered against each other"""
+def _rank_best_loss(groups_val):
     from sklearn.datasets import make_classification
 
     X, y = make_classification(n_samples=240, n_features=8, n_informative=5, random_state=0)
     X, y = pd.DataFrame(X), pd.Series(y)
     X_train, y_train, X_val, y_val = X.iloc[:160], y.iloc[:160], X.iloc[160:].reset_index(drop=True), y.iloc[160:]
     y_val = y_val.reset_index(drop=True)
-    groups = np.repeat(np.arange(8), 20)
-    groups_val = [0] * 20 + [1] * 20 + ["a"] * 20 + ["b"] * 20
     automl = AutoML()
     automl.fit(
         X_train=X_train,
         y_train=y_train,
         X_val=X_val,
         y_val=y_val,
-        groups=groups,
+        groups=np.repeat(np.arange(8), 20),
         groups_val=groups_val,
         task="rank",
         metric="ndcg@3",
@@ -530,9 +527,27 @@ def test_rank_with_mixed_type_validation_labels():
         estimator_list=["lgbm"],
         time_budget=-1,
         max_iter=2,
+        seed=1,
         verbose=0,
     )
-    assert automl.model is not None
+    return automl.best_loss
+
+
+def test_rank_with_mixed_type_validation_labels():
+    """ndcg@k counts the validation groups: 0 and "0" are two groups, as 0 and 2 would be"""
+    expected = _rank_best_loss([0] * 20 + [2] * 20 + [1] * 20 + [3] * 20)
+    assert np.isfinite(expected)
+    assert _rank_best_loss([0] * 20 + ["0"] * 20 + [1] * 20 + ["1"] * 20) == pytest.approx(expected)
+
+
+def test_missing_group_labels_are_rejected_clearly():
+    from flaml.automl.data import group_counts, group_split_codes
+
+    for labels in ([0, 0, None, None], [0, "a", None, 1]):
+        with pytest.raises(ValueError, match="must not be missing"):
+            group_counts(labels)
+        with pytest.raises(ValueError, match="must not be missing"):
+            group_split_codes(np.asarray(labels, dtype=object))
 
 
 def test_group_holdout_with_permuted_index_series_keeps_group_alignment():

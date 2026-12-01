@@ -756,13 +756,21 @@ class DataTransformer:
         return X
 
 
+def _object_group_codes(groups):
+    """one integer code per distinct label, in order of appearance, for labels that cannot be ordered"""
+    labels = np.asarray(groups, dtype=object)
+    if pd.isna(labels).any():
+        raise ValueError("group labels must not be missing (None or NaN)")
+    codes = {}
+    return np.fromiter((codes.setdefault(label, len(codes)) for label in labels), dtype=np.intp, count=len(labels))
+
+
 def group_counts(groups):
     try:
         _, i, c = np.unique(groups, return_counts=True, return_index=True)
     except TypeError:
         # labels of different types (e.g. 0 and "a") cannot be ordered: count them in order of appearance
-        codes, _ = pd.factorize(np.asarray(groups, dtype=object))
-        return np.bincount(codes)
+        return np.bincount(_object_group_codes(groups))
     return c[np.argsort(i)]
 
 
@@ -775,7 +783,7 @@ def group_split_codes(groups):
     try:
         np.unique(groups)
     except TypeError:
-        return pd.factorize(np.asarray(groups, dtype=object))[0]
+        return _object_group_codes(groups)
     return groups
 
 
