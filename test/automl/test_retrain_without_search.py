@@ -317,3 +317,131 @@ def test_no_search_histgb_keeps_the_search_space_key(regression):
         verbose=0,
     )
     assert searched.best_estimator == "histgb"
+    # the supplied n_estimators=8 starting point was the configuration that was evaluated and kept
+    assert searched.best_config["n_estimators"] == 8
+    assert searched.config_history[searched.best_iteration][1]["n_estimators"] == 8
+    assert searched.model.estimator.max_iter == 8
+
+
+def test_no_search_report_does_not_call_the_converter_again():
+    """a learner whose config2params needs the constructor-provided n_jobs is converted once, as without the report"""
+    from flaml.automl.model import RandomForestEstimator
+
+    calls = []
+
+    class StrictConverterRF(RandomForestEstimator):
+        def config2params(self, config: dict) -> dict:
+            params = config.copy()
+            calls.append(params["n_jobs"])
+            params.pop("FLAML_sample_size", None)
+            return params
+
+    X, y = make_classification(n_samples=200, n_features=6, random_state=0)
+    automl = AutoML()
+    automl.add_learner("strict_rf", StrictConverterRF)
+    automl.fit(
+        X,
+        y,
+        task="classification",
+        time_budget=60,
+        max_iter=0,
+        starting_points={"strict_rf": [{"n_estimators": 4}]},
+        estimator_list=["strict_rf"],
+        verbose=0,
+    )
+    assert len(automl.model.estimator.estimators_) == 4
+    assert automl.best_config == {"n_estimators": 4}
+    assert len(calls) == 1
+
+
+@pytest.mark.parametrize("starting_point", [{}, {"n_estimators": 8}], ids=["omitted", "supplied"])
+def test_no_search_callback_learner_default_size_stays_omitted(starting_point):
+    """a learner that records a smaller completed size than requested keeps its configuration as given: an
+    omitted size stays omitted and a supplied one is not replaced (only the capped tree learners report a size)"""
+    from sklearn.ensemble import ExtraTreesClassifier
+
+    from flaml.automl.model import SKLearnEstimator
+
+    class CompletesEarlyEstimator(SKLearnEstimator):
+        ITER_HP = "n_estimators"
+        DEFAULT_ITER = 8
+
+        @classmethod
+        def search_space(cls, data_size, **params):
+            return {"n_estimators": {"domain": tune.lograndint(lower=4, upper=64), "init_value": 8}}
+
+        def config2params(self, config: dict) -> dict:
+            params = super().config2params(config)
+            params["n_estimators"] = params.get("n_estimators", 8)
+            return params
+
+        def __init__(self, task="binary", **config):
+            super().__init__(task, **config)
+            self.estimator_class = ExtraTreesClassifier
+
+        def fit(self, X_train, y_train, budget=None, free_mem_ratio=0, **kwargs):
+            train_time = super().fit(X_train, y_train, budget=budget, free_mem_ratio=free_mem_ratio, **kwargs)
+            self.params["n_estimators"] = 3  # completed size, as an early-stopping learner records it
+            return train_time
+
+    X, y = make_classification(n_samples=200, n_features=6, random_state=0)
+    automl = AutoML()
+    automl.add_learner("early", CompletesEarlyEstimator)
+    automl.fit(
+        X,
+        y,
+        task="classification",
+        time_budget=60,
+        max_iter=0,
+        starting_points={"early": [starting_point]},
+        estimator_list=["early"],
+        verbose=0,
+    )
+    assert automl.best_config == starting_point
+    assert (automl.best_config_per_estimator["early"] or {}) == starting_point
+    assert automl.config_history[automl.best_iteration][1] == starting_point
+
+
+def test_no_search_capped_size_with_disabled_size_domain_is_reported():
+    """a size that is not searched (domain None) but was supplied is replaced by the fitted size, in every place"""
+    X, y = make_classification(n_samples=200, n_features=6, random_state=0)
+    automl = AutoML()
+    automl.fit(
+        X,
+        y,
+        task="classification",
+        time_budget=1e-6,
+        max_iter=0,
+        starting_points={"rf": [{"n_estimators": 100}]},
+        custom_hp={"rf": {"n_estimators": {"domain": None}}},
+        estimator_list=["rf"],
+        verbose=0,
+    )
+    fitted = automl.model.estimator.n_estimators
+    assert fitted < 100
+    assert automl.best_config["n_estimators"] == fitted
+    assert automl.best_config_per_estimator["rf"]["n_estimators"] == fitted
+    assert automl.config_history[automl.best_iteration][1]["n_estimators"] == fitted
+    # the configuration the search state hands to logging describes the fitted model too
+    assert automl._search_states["rf"].config["n_estimators"] == fitted
+
+
+def test_no_search_capped_omitted_size_with_disabled_size_domain_is_reported():
+    X, y = make_classification(n_samples=200, n_features=6, random_state=0)
+    automl = AutoML()
+    automl.fit(
+        X,
+        y,
+        task="classification",
+        time_budget=1e-6,
+        max_iter=0,
+        starting_points={"rf": [{}]},
+        custom_hp={"rf": {"n_estimators": {"domain": None}}},
+        estimator_list=["rf"],
+        verbose=0,
+    )
+    fitted = automl.model.estimator.n_estimators
+    assert fitted < 100
+    assert automl.best_config["n_estimators"] == fitted
+    assert automl.best_config_per_estimator["rf"]["n_estimators"] == fitted
+    assert automl.config_history[automl.best_iteration][1]["n_estimators"] == fitted

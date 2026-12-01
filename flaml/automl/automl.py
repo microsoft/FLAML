@@ -3733,27 +3733,20 @@ class AutoML(BaseEstimator):
                     logger.info(f"retrain {self._best_estimator} for {retrain_time:.1f}s")
                     state.best_config_train_time = retrain_time
                     if self._max_iter < 1 and self._trained_estimator:
-                        # no search: report the size actually fitted when a finite budget capped it
-                        iter_hp = getattr(self._trained_estimator, "ITER_HP", None)
-                        fitted = self._trained_estimator.params.get(iter_hp)
-                        # a partial configuration without the size key stands for the estimator's default size,
-                        # but only where the size is capped through the parameters (no early-stopping callback):
-                        # estimators that stop through a callback (e.g. CatBoost) were never capped here
-                        default_iter = getattr(self._trained_estimator, "DEFAULT_ITER", None)
-                        # the requested size is read from the converted configuration: the learner's own key may
-                        # differ from ITER_HP (HistGradientBoosting: n_estimators in the search space, max_iter here)
-                        requested = self._trained_estimator.config2params(state.best_config).get(
-                            iter_hp,
-                            None if getattr(self._trained_estimator, "HAS_CALLBACK", True) else default_iter,
-                        )
-                        # a size parameter that is not a search-space key (histgb: max_iter) is never reported
-                        if (
-                            iter_hp in state.search_space
-                            and fitted is not None
-                            and requested is not None
-                            and fitted != requested
-                        ):
+                        # no search: report the size the retrain capped, for the learners capped through their
+                        # parameters (random forest, extra trees); other learners keep the configuration as given
+                        from flaml.automl.model import LGBMEstimator
+
+                        est = self._trained_estimator
+                        iter_hp = getattr(est, "ITER_HP", None)
+                        fitted = est.params.get(iter_hp)
+                        if isinstance(est, LGBMEstimator) and not est.HAS_CALLBACK:
+                            requested = state.best_config.get(iter_hp, est.DEFAULT_ITER)
+                        else:
+                            requested = None
+                        if fitted is not None and requested is not None and fitted != requested:
                             state.best_config = {**state.best_config, iter_hp: fitted}
+                            state.config = state.best_config.copy()
                             entry = self._config_history.get(self._best_iteration)
                             if entry is not None:
                                 self._config_history[self._best_iteration] = (entry[0], state.best_config, *entry[2:])
