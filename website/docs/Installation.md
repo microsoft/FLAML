@@ -2,7 +2,7 @@
 
 ## Python
 
-FLAML requires **Python version >= 3.10**. It can be installed from pip:
+FLAML supports **Python 3.10 through 3.14**. It can be installed from pip:
 
 ```bash
 pip install flaml
@@ -99,6 +99,8 @@ pip install "flaml[ray]"
 ```bash
 pip install "flaml[spark]>=1.1.0"
 ```
+
+The distributed test matrix covers Spark 4.2 and 4.3 on Python 3.14.
 
 For cloud platforms such as [Azure Synapse](https://azure.microsoft.com/en-us/products/synapse-analytics/), Spark clusters are provided.
 But you may also need to install `Spark` manually when setting up your own environment.
