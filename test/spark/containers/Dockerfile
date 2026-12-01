@@ -28,7 +28,7 @@ COPY flaml ./flaml
 # The Spark suite collects the existing test extra, but does not use CUDA.
 RUN python -m pip install --no-cache-dir --upgrade pip wheel "setuptools<82" \
     && python -m pip install --no-cache-dir torch torchvision --index-url https://download.pytorch.org/whl/cpu \
-    && python -m pip install --no-cache-dir -e ".[test,forecast]" "pyspark==${SPARK_VERSION}" "pandas>=2.0,<3" \
+    && python -m pip install --no-cache-dir -e ".[test,forecast,spark]" "pyspark==${SPARK_VERSION}" "pandas>=2.0,<3" \
     && ln -s "$(python -c 'import os,pyspark; print(os.path.dirname(pyspark.__file__))')" /opt/spark \
     && mkdir -p /opt/spark/conf /shared /coverage \
     && python -c "import pathlib,sysconfig; (pathlib.Path(sysconfig.get_paths()['purelib'])/'coverage_subprocess.pth').write_text('import coverage; coverage.process_startup()\n')"
