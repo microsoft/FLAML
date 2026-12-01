@@ -20,7 +20,8 @@ from typing import Dict, Optional
 
 import numpy as np
 
-from .trial import Trial
+from ._objectives import _is_valid_score
+from .trial import Trial, flatten_dict
 
 logger = logging.getLogger(__name__)
 
@@ -133,14 +134,18 @@ class ExperimentAnalysis:
         best_trial = None
         best_metric_score = None
         for trial in self.trials:
-            if metric not in trial.metric_analysis:
+            if getattr(trial, "status", None) == Trial.ERROR:
                 continue
-            if scope in ["last", "avg", "last-5-avg", "last-10-avg"]:
+            if scope == "last":
+                metric_score = flatten_dict(trial.last_result or {}).get(metric)
+            elif metric not in trial.metric_analysis:
+                continue
+            elif scope in ["avg", "last-5-avg", "last-10-avg"]:
                 metric_score = trial.metric_analysis[metric][scope]
             else:
                 metric_score = trial.metric_analysis[metric][mode]
 
-            if filter_nan_and_inf and is_nan_or_inf(metric_score):
+            if not _is_valid_score(metric_score, finite=filter_nan_and_inf):
                 continue
 
             if best_metric_score is None:
