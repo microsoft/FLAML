@@ -90,6 +90,10 @@ class SearchThread:
 
     def __setstate__(self, state):
         self.__dict__.update(state)
+        # checkpoints written before proposals were tracked have no such sets: no proposal is outstanding in them
+        for name in ("_proposed", "_replaced"):
+            if not hasattr(self, name):
+                setattr(self, name, set())
         for name in ("obj_best1", "obj_best2"):
             if not FLOW2._valid_objective(getattr(self, name, None)):
                 setattr(self, name, np.inf)

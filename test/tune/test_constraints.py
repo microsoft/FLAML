@@ -369,3 +369,37 @@ def test_blendsearch_random_replacement_of_a_completed_proposal_is_not_reported_
     assert glob.running == baseline
     # the backend is not told about this trial a second time
     assert not [r for r in caplog.records if "already finished" in r.getMessage()]
+
+
+def _checkpoint_without_lifecycle_sets(searcher, path):
+    """a checkpoint as written before the threads tracked their proposals: the pickles carry no such sets"""
+    import pickle
+
+    searcher.save(path)
+    with open(path, "rb") as f:
+        state = pickle.load(f)
+    for thread in state._search_thread_pool.values():
+        thread.__dict__.pop("_proposed", None)
+        thread.__dict__.pop("_replaced", None)
+        assert "_proposed" not in thread.__dict__ and "_replaced" not in thread.__dict__
+    with open(path, "wb") as f:
+        pickle.dump(state, f)
+
+
+def test_blendsearch_restore_of_a_checkpoint_without_lifecycle_sets(tmp_path):
+    from flaml import BlendSearch, tune
+
+    searcher, glob = _single_thread_setup()  # the initial trial t1 is outstanding
+    path = str(tmp_path / "blendsearch.ckpt")
+    _checkpoint_without_lifecycle_sets(searcher, path)
+    restored = BlendSearch(space={"n": tune.randint(0, 11)}, metric="m", mode="min")
+    restored.restore(path)
+    thread = restored._search_thread_pool[0]
+    baseline = thread.running
+    assert baseline == 1
+    # the outstanding trial completes
+    restored.on_trial_complete("t1", {"m": 1.0, "config": {"n": 0}, "time_total_s": 1.0})
+    assert thread.running == baseline - 1
+    # the threads track their proposals again, and nothing is outstanding in the old checkpoint
+    assert thread._proposed == set() and thread._replaced == set()
+    assert thread.retire_proposal("t1") is False
