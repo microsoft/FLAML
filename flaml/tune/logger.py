@@ -26,7 +26,7 @@ class ColoredFormatter(logging.Formatter):
         return formatted
 
 
-logger = logging.getLogger(__name__)
+logger = logging.getLogger(__package__)
 use_color = True
 if os.getenv("FLAML_LOG_NO_COLOR"):
     use_color = False
@@ -34,4 +34,3 @@ if os.getenv("FLAML_LOG_NO_COLOR"):
 logger_formatter = ColoredFormatter(
     "[%(name)s: %(asctime)s] {%(lineno)d} %(levelname)s - %(message)s", "%m-%d %H:%M:%S", use_color
 )
-logger.propagate = False

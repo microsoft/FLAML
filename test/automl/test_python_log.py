@@ -5,10 +5,63 @@ import tempfile
 import unittest
 from test._artifact_paths import TEST_DATA_HOME, artifact_path
 
-from sklearn.datasets import fetch_california_housing
+import pytest
+from sklearn.datasets import fetch_california_housing, load_iris
 
-from flaml import AutoML
+from flaml import AutoML, tune
 from flaml.tune.space import unflatten_hierarchical
+
+
+@pytest.mark.parametrize("verbose", [0, 3, 4])
+def test_automl_module_verbosity(verbose, caplog):
+    X, y = load_iris(return_X_y=True)
+    AutoML().fit(
+        X_train=X,
+        y_train=y,
+        task="classification",
+        estimator_list=["rf"],
+        eval_method="holdout",
+        max_iter=1,
+        n_jobs=1,
+        verbose=verbose,
+    )
+    records = {(r.name, r.levelno) for r in caplog.records}
+    assert (("flaml.automl.automl", logging.INFO) in records) == (verbose >= 3)
+    assert (("flaml.automl.model", logging.DEBUG) in records) == (verbose == 4)
+
+
+@pytest.mark.parametrize("verbose", [0, 2, 3])
+def test_tune_module_verbosity(verbose, caplog):
+    tune.run(
+        lambda config: {"score": config["x"]},
+        config={"x": tune.randint(1, 5)},
+        metric="score",
+        mode="max",
+        num_samples=1,
+        verbose=verbose,
+    )
+    records = {(r.name, r.levelno) for r in caplog.records}
+    assert (("flaml.tune.searcher.blendsearch", logging.INFO) in records) == (verbose > 0)
+    assert (("flaml.tune.tune", logging.DEBUG) in records) == (verbose == 3)
+
+
+def test_automl_restores_logger_after_invalid_metric():
+    package_logger = logging.getLogger("flaml.automl")
+    level, handlers = package_logger.level, package_logger.handlers
+    X, y = load_iris(return_X_y=True)
+    with pytest.raises(ValueError, match="only supports binary classification"):
+        AutoML().fit(X_train=X, y_train=y, task="classification", metric="roc_auc", verbose=4)
+    assert package_logger.level == level
+    assert package_logger.handlers is handlers
+
+
+def test_tune_restores_logger_after_invalid_ray_argument():
+    package_logger = logging.getLogger("flaml.tune")
+    level, handlers = package_logger.level, package_logger.handlers
+    with pytest.raises(AssertionError, match="ray_args"):
+        tune.run(lambda config: 1, use_ray=False, checkpoint_at_end=True)
+    assert package_logger.level == level
+    assert package_logger.handlers is handlers
 
 
 class TestLogging(unittest.TestCase):

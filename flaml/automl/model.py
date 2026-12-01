@@ -86,7 +86,7 @@ try:
 except ImportError:  # for xgboost<1.3
     TrainingCallback = object
 
-logger = logging.getLogger("flaml.automl")
+logger = logging.getLogger(__name__)
 # FREE_MEM_RATIO = 0.2
 
 
@@ -278,11 +278,11 @@ class BaseEstimator(sklearn.base.ClassifierMixin, sklearn.base.BaseEstimator):
                 #     del kwargs['groups_val'], kwargs['X_val'], kwargs['y_val']
         X_train = self._preprocess(X_train)
         model = self.estimator_class(**self.params)
-        if logger.level == logging.DEBUG:
+        if logger.isEnabledFor(logging.DEBUG):
             # xgboost 1.6 doesn't display all the params in the model str
             logger.debug(f"flaml.automl.model - {model} fit started with params {self.params}")
         model.fit(X_train, y_train, **kwargs)
-        if logger.level == logging.DEBUG:
+        if logger.isEnabledFor(logging.DEBUG):
             logger.debug(f"flaml.automl.model - {model} fit finished")
         train_time = time.time() - current_time
         self._model = model
@@ -558,10 +558,10 @@ class SparkEstimator(BaseEstimator):
     def _fit(self, df_train: sparkDataFrame, **kwargs):
         current_time = time.time()
         pipeline_model = self.estimator_class(**self.params, **kwargs)
-        if logger.level == logging.DEBUG:
+        if logger.isEnabledFor(logging.DEBUG):
             logger.debug(f"flaml.automl.model - {pipeline_model} fit started with params {self.params}")
         self._model = pipeline_model.fit(df_train)
-        if logger.level == logging.DEBUG:
+        if logger.isEnabledFor(logging.DEBUG):
             logger.debug(f"flaml.automl.model - {pipeline_model} fit finished")
         train_time = time.time() - current_time
         return train_time
@@ -800,12 +800,12 @@ class SparkLGBMEstimator(SparkEstimator):
         if "dataTransferMode" not in kwargs:
             kwargs["dataTransferMode"] = "bulk"
         model = self.estimator_class(**self.params, **kwargs)
-        if logger.level == logging.DEBUG:
+        if logger.isEnabledFor(logging.DEBUG):
             logger.debug(f"flaml.automl.model - {model} fit started with params {self.params}")
         self._model = model.fit(df_train)
         self._model.classes_ = self.model_classes_
         self._model.n_classes_ = self.model_n_classes_
-        if logger.level == logging.DEBUG:
+        if logger.isEnabledFor(logging.DEBUG):
             logger.debug(f"flaml.automl.model - {model} fit finished")
         train_time = time.time() - current_time
         return train_time
@@ -908,12 +908,12 @@ class SparkRandomForestEstimator(SparkEstimator):
     def _fit(self, df_train: sparkDataFrame, **kwargs):
         current_time = time.time()
         model = self.estimator_class(**self.params, **kwargs)
-        if logger.level == logging.DEBUG:
+        if logger.isEnabledFor(logging.DEBUG):
             logger.debug(f"flaml.automl.model - {model} fit started with params {self.params}")
         self._model = model.fit(df_train)
         self._model.classes_ = self.model_classes_
         self._model.n_classes_ = self.model_n_classes_
-        if logger.level == logging.DEBUG:
+        if logger.isEnabledFor(logging.DEBUG):
             logger.debug(f"flaml.automl.model - {model} fit finished")
         train_time = time.time() - current_time
         return train_time
@@ -2508,11 +2508,11 @@ class SGDEstimator(SKLearnEstimator):
         if params.get("penalty") == "None":
             params["penalty"] = None
         model = self.estimator_class(**params)
-        if logger.level == logging.DEBUG:
+        if logger.isEnabledFor(logging.DEBUG):
             # xgboost 1.6 doesn't display all the params in the model str
             logger.debug(f"flaml.automl.model - {model} fit started with params {self.params}")
         model.fit(X_train, y_train, **kwargs)
-        if logger.level == logging.DEBUG:
+        if logger.isEnabledFor(logging.DEBUG):
             logger.debug(f"flaml.automl.model - {model} fit finished")
         train_time = time.time() - current_time
         self._model = model

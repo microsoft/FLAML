@@ -9,7 +9,7 @@ import os
 from contextlib import contextmanager
 from typing import IO
 
-logger = logging.getLogger("flaml.automl")
+logger = logging.getLogger(__name__)
 
 
 class TrainingLogRecord:
