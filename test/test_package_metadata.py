@@ -141,6 +141,20 @@ def test_synapse_joblib_constraints(python_version, maximum):
     assert joblib.specifier.contains("1.4.2") is (python_version == "3.13")
 
 
+@pytest.mark.parametrize("extra", ["spark", "synapse", "test"])
+def test_python_314_uses_the_compatible_spark_backend(extra):
+    legacy = requirements_for(extra, "3.13")
+    assert "joblibspark" in legacy and "joblibspark-fabric" not in legacy
+
+    dependencies = requirements_for(extra, "3.14")
+    assert "joblibspark-fabric" in dependencies and "joblibspark" not in dependencies
+    assert "1.3.2" not in dependencies["joblib"].specifier
+    if extra != "test":
+        spark = dependencies["pyspark"].specifier
+        assert "4.0.1" not in spark
+        assert "4.2.1" in spark and "4.3.0" in spark
+
+
 def test_arm64_dependencies_keep_plotting_and_async_support():
     dependencies = requirements_for("test", machine="ARM64")
     assert {"plotly", "pytest-asyncio", "pytest-xdist"} <= dependencies.keys()
@@ -163,15 +177,25 @@ def test_ci_matrix_preserves_arm64_and_split_spark_jobs():
     ]
     spark_job = jobs["spark"]
     spark_entries = spark_job["strategy"]["matrix"]["include"]
-    included.extend({"os": spark_job["runs-on"], "test-type": "spark", **entry} for entry in spark_entries)
-    assert len(included) == 14
-    assert sum(entry["os"] == "windows-11-arm" for entry in included) == 3
-    assert all(entry["os"] == "ubuntu-latest" for entry in included if entry["test-type"] == "spark")
+    assert {entry["python-version"] for entry in included if entry["os"] == "windows-11-arm"} == {
+        "3.11",
+        "3.12",
+        "3.13",
+        "3.14",
+    }
+    assert {entry["os"] for entry in included if entry["python-version"] == "3.14"} == {
+        "ubuntu-latest",
+        "windows-latest",
+        "windows-11-arm",
+    }
+    assert spark_job["runs-on"] == "ubuntu-latest"
     assert {(entry["python-version"], entry["spark-version"]) for entry in spark_entries} == {
         ("3.11", "3.5.1"),
-        ("3.12", "4.0.1"),
         ("3.13", "4.1.0"),
+        ("3.14", "4.2.1"),
+        ("3.14", "4.3.0"),
     }
+    assert len({entry["runtime-id"] for entry in spark_entries}) == len(spark_entries)
     assert set(jobs["coverage"]["needs"]) == {"build", "spark"}
     assert "public-install" in jobs
     test_step = next(step for step in jobs["build"]["steps"] if step.get("name") == "Test with pytest (notspark)")

@@ -36,6 +36,7 @@ first_tier_dependencies = [
     "pytorch-forecasting",
     "mlflow-skinny",
     "joblibspark",
+    "joblibspark-fabric",
     "joblib",
     "nbconvert",
     "nbformat",
