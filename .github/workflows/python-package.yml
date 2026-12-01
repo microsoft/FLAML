@@ -44,7 +44,7 @@ jobs:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, windows-latest]
-        python-version: ["3.10", "3.13"]
+        python-version: ["3.10", "3.13", "3.14"]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
@@ -88,7 +88,7 @@ jobs:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, windows-latest, windows-11-arm]
-        python-version: ["3.10", "3.11", "3.12", "3.13"]
+        python-version: ["3.10", "3.11", "3.12", "3.13", "3.14"]
         test-type: [notspark]
         exclude:
           - os: windows-11-arm
@@ -368,7 +368,7 @@ jobs:
           git push origin HEAD:refs/heads/unit-tests-installed-dependencies
 
   spark:
-    name: build (ubuntu-latest, ${{ matrix.python-version }}, spark)
+    name: build (ubuntu-latest, ${{ matrix.python-version }}, spark ${{ matrix.spark-version }})
     runs-on: ubuntu-latest
     timeout-minutes: 160
     permissions:
@@ -380,12 +380,15 @@ jobs:
           - python-version: "3.11"
             spark-version: "3.5.1"
             runtime-id: py311
-          - python-version: "3.12"
-            spark-version: "4.0.1"
-            runtime-id: py312
           - python-version: "3.13"
             spark-version: "4.1.0"
             runtime-id: py313
+          - python-version: "3.14"
+            spark-version: "4.2.1"
+            runtime-id: py314-spark42
+          - python-version: "3.14"
+            spark-version: "4.3.0"
+            runtime-id: py314-spark43
     env:
       COMPOSE_FILE: test/spark/containers/compose.yml
       COMPOSE_PROJECT_NAME: flaml-spark-${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.runtime-id }}
@@ -450,7 +453,7 @@ jobs:
         if: always() && steps.spark-coverage.outputs.has-data == 'true'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
-          name: coverage-data-ubuntu-latest-py${{ matrix.python-version }}-spark
+          name: coverage-data-ubuntu-latest-${{ matrix.runtime-id }}-spark
           path: ${{ runner.temp }}/flaml-spark-results/.coverage
           include-hidden-files: true
           if-no-files-found: error

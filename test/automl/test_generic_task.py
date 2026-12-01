@@ -70,6 +70,61 @@ class TestEstimatorsProperty:
 
 
 class TestValidateData:
+    @pytest.mark.parametrize("input_format", ["numpy", "pandas", "dataframe", "sparse"])
+    @pytest.mark.parametrize("labels", [[0] * 6, [0, 1, 2] * 2], ids=["single-class", "multiclass"])
+    def test_binary_task_rejects_nonbinary_target(self, input_format, labels):
+        task = GenericTask("binary")
+        automl = _make_automl()
+        state = _make_state()
+        X = np.arange(12).reshape(6, 2)
+        y = np.asarray(labels)
+        dataframe = label = None
+        if input_format in ("pandas", "dataframe"):
+            X = pd.DataFrame(X, columns=["a", "b"])
+            y = pd.Series(pd.Categorical(y, categories=[0, 1, 2, 3]))
+            if input_format == "dataframe":
+                dataframe = X.assign(target=y)
+                X = y = None
+                label = "target"
+        elif input_format == "sparse":
+            from scipy.sparse import csr_matrix
+
+            X = csr_matrix(X)
+
+        with pytest.raises(
+            ValueError,
+            match=f"task='binary' requires exactly 2 distinct target classes, but found {len(set(labels))}",
+        ):
+            task.validate_data(automl, state, X, y, dataframe, label)
+
+    def test_binary_task_accepts_categorical_target_with_unused_categories(self):
+        task = GenericTask("binary")
+        automl = _make_automl()
+        y = pd.Series(pd.Categorical(["no", "yes"] * 3, categories=["no", "yes", "unused"]))
+        task.validate_data(automl, _make_state(), np.arange(12).reshape(6, 2), y, None, None)
+        pd.testing.assert_series_equal(automl._y_train_all, y)
+
+    @pytest.mark.parametrize("skip_transform", [False, True])
+    def test_fit_rejects_binary_task_with_multiclass_target_before_search(self, skip_transform):
+        from flaml import AutoML
+
+        automl = AutoML()
+        with patch.object(automl, "_search", side_effect=AssertionError("Search started before validation")) as search:
+            with pytest.raises(ValueError, match="task='binary'.*found 3"):
+                automl.fit(
+                    X_train=np.arange(120).reshape(60, 2),
+                    y_train=np.tile(["a", "b", "c"], 20),
+                    task="binary",
+                    metric="accuracy",
+                    estimator_list=["rf"],
+                    max_iter=2,
+                    time_budget=1,
+                    skip_transform=skip_transform,
+                    mlflow_logging=False,
+                    verbose=0,
+                )
+            search.assert_not_called()
+
     def test_1d_numpy_array_reshape(self):
         """Line 125-126: 1D X_train_all gets reshaped to 2D."""
         task = GenericTask("regression")
