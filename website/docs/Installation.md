@@ -101,6 +101,9 @@ pip install "flaml[spark]>=1.1.0"
 ```
 
 The distributed test matrix covers Spark 4.2 and 4.3 on Python 3.14.
+On Python 3.14 and newer, the Spark extra installs `joblibspark-fabric` instead
+of `joblibspark`. Do not install both distributions in the same environment:
+they provide the same `joblibspark` Python module.
 
 For cloud platforms such as [Azure Synapse](https://azure.microsoft.com/en-us/products/synapse-analytics/), Spark clusters are provided.
 But you may also need to install `Spark` manually when setting up your own environment.
