@@ -1,3 +1,5 @@
+import random
+
 import numpy as np
 import pytest
 
@@ -16,8 +18,9 @@ def _same_choice(value, categories):
     return any(type(value) is type(cat) and value == cat for cat in categories)
 
 
+@pytest.mark.parametrize("make_rng", [np.random.RandomState, random.Random])
 @pytest.mark.parametrize("categories", CATEGORIES)
-def test_denormalize_unordered_categorical_keeps_choices(categories):
+def test_denormalize_unordered_categorical_keeps_choices(categories, make_rng):
     space = {"h": tune.choice(categories)}
     add_cost_to_space(space, {}, {})
     assert not space["h"].ordered
@@ -31,7 +34,7 @@ def test_denormalize_unordered_categorical_keeps_choices(categories):
             space,
             {"h": reference},
             {"h": normalized_reference},
-            np.random.RandomState(seed),
+            make_rng(seed),
         )
         assert _same_choice(config["h"], categories[1:]), repr(config["h"])
         seen.append(repr(config["h"]))
@@ -55,6 +58,7 @@ def test_cfo_moves_tuple_choice(categories):
         mode="min",
         num_samples=30,
         verbose=0,
+        mlflow_logging=False,
     )
     assert all(_same_choice(h, categories) for h in evaluated)
     assert len(set(evaluated)) > 1
