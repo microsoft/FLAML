@@ -328,8 +328,12 @@ become incumbents: observations must be numeric and finite; infinite configurati
 targets remain valid sentinels. Last-step selection uses the actual final score,
 while historical scopes retain earlier observations. Lexicographic percentage
 tolerances widen by the magnitude of the score in minimization units, including
-maximization and negative scores. An analysis without an eligible vector has no
-best result or iteration.
+maximization and negative scores. When a new observation changes the feasible
+lexicographic band, FLOW2 reselects its incumbent from retained observations,
+including an older candidate that is neither the previous incumbent nor the
+latest trial. Its configuration, search center, and recorded cost stay aligned;
+removing a failed observation recomputes the remaining band. An analysis without
+an eligible vector has no best result or iteration.
 
 Normal batch updates still wait for a full batch. A tuning invocation's final
 tail flush is scoped to its own trial IDs; checkpointing also settles cached

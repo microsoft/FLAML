@@ -447,42 +447,45 @@ class FLOW2(Searcher):
                 self._committed_observation = candidate
                 self._committed_order = order
 
+    def _best_observation(self):
+        observations = self._observations
+        baseline = self._initial_observation if self.lexico_objectives is not None else self._committed_observation
+        if self.lexico_objectives is None:
+            ordered = ([(self._committed_order, None, baseline)] if baseline[0] is not None else []) + [
+                (self._observation_order[key], key, history[0]) for key, history in observations.items() if history
+            ]
+        else:
+            ordered = ([(-1, None, baseline)] if baseline[0] is not None else []) + [
+                (order, key, observation)
+                for key, history in observations.items()
+                for order, observation in zip(self._observation_order[key], history)
+            ]
+        candidates = [(owner, observation) for _, owner, observation in sorted(ordered, key=lambda item: item[0])]
+        if self.lexico_objectives is not None:
+            self._histories = defaultdict(list) if candidates else None
+            self._f_best = {}
+            for _, (obj, _, _) in candidates:
+                for metric in self.lexico_objectives["metrics"]:
+                    self._histories[metric].append(obj[metric])
+            if candidates:
+                self.update_fbest()
+        owner, selected = candidates[0] if candidates else (None, baseline)
+        for candidate_owner, candidate in candidates[1:]:
+            if (
+                self._lexico_better(candidate[0], selected[0])
+                if self.lexico_objectives is not None
+                else candidate[0] < selected[0]
+            ):
+                owner, selected = candidate_owner, candidate
+        return owner, selected
+
     def _remove_failed_objectives(self, trial_id):
         observations = getattr(self, "_observations", None)
         if observations is None or trial_id not in observations:
             return
         del observations[trial_id]
         self._observation_order.pop(trial_id, None)
-        baseline = self._initial_observation if self.lexico_objectives is not None else self._committed_observation
-        if self.lexico_objectives is None:
-            ordered = ([(self._committed_order, baseline)] if baseline[0] is not None else []) + [
-                (self._observation_order[key], history[0]) for key, history in observations.items() if history
-            ]
-            candidates = [observation for _, observation in sorted(ordered, key=lambda item: item[0])]
-        else:
-            ordered = ([(-1, baseline)] if baseline[0] is not None else []) + [
-                (order, observation)
-                for key, history in observations.items()
-                for order, observation in zip(self._observation_order[key], history)
-            ]
-            candidates = [observation for _, observation in sorted(ordered, key=lambda item: item[0])]
-        if self.lexico_objectives is not None:
-            self._histories = defaultdict(list) if candidates else None
-            self._f_best = {}
-            for obj, _, _ in candidates:
-                for metric in self.lexico_objectives["metrics"]:
-                    self._histories[metric].append(obj[metric])
-            if candidates:
-                self.update_fbest()
-        selected = candidates[0] if candidates else baseline
-        for candidate in candidates[1:]:
-            if (
-                self._lexico_better(candidate[0], selected[0])
-                if self.lexico_objectives is not None
-                else candidate[0] < selected[0]
-            ):
-                selected = candidate
-        obj, config, cost = selected
+        _, (obj, config, cost) = self._best_observation()
         if self.best_obj == obj and self.best_config == config:
             self.cost_incumbent = cost
             return
@@ -528,17 +531,23 @@ class FLOW2(Searcher):
                     else obj * self.metric_op
                 )
                 self._remember_objective(trial_id, obj, result)
-                if (
-                    self.lexico_compare(obj)
-                    if self.lexico_objectives is not None
-                    else self.best_obj is None or obj < self.best_obj
-                ):
+                config, step = self._configs[trial_id]
+                cost = result.get(self.cost_attr, 1)
+                if self.lexico_objectives is not None:
+                    # A tighter frontier can make an older observation the new incumbent.
+                    owner, (obj, config, cost) = self._best_observation()
+                    config = config.copy()
+                    step = self._configs[owner][1] if owner is not None else self.step
+                    improved = self.best_obj != obj or self.best_config != config
+                else:
+                    improved = self.best_obj is None or obj < self.best_obj
+                if improved:
                     self.best_obj = obj
-                    self.best_config, self.step = self._configs[trial_id]
+                    self.best_config, self.step = config, step
                     self.incumbent = self.normalize(self.best_config)
-                    self.cost_incumbent = result.get(self.cost_attr, 1)
+                    self.cost_incumbent = cost
                     if self._resource:
-                        self._resource = self.best_config[self.resource_attr]
+                        self._resource = self.best_config.get(self.resource_attr, self._round(self.min_resource))
                     self._num_complete4incumbent = 0
                     self._cost_complete4incumbent = 0
                     self._num_proposedby_incumbent = 0
@@ -589,18 +598,21 @@ class FLOW2(Searcher):
                     else obj * self.metric_op
                 )
                 self._remember_objective(trial_id, obj, result)
-                if (
-                    self.lexico_compare(obj)
-                    if self.lexico_objectives is not None
-                    else self.best_obj is None or obj < self.best_obj
-                ):
+                config = self._configs[trial_id][0]
+                cost = result.get(self.cost_attr, 1)
+                if self.lexico_objectives is not None:
+                    _, (obj, config, cost) = self._best_observation()
+                    config = config.copy()
+                    improved = self.best_obj != obj or self.best_config != config
+                else:
+                    improved = self.best_obj is None or obj < self.best_obj
+                if improved:
                     self.best_obj = obj
-                    self.cost_incumbent = result.get(self.cost_attr, 1)
-                    config = self._configs[trial_id][0]
+                    self.cost_incumbent = cost
                     if self.best_config != config:
                         self.best_config = config
                         if self._resource:
-                            self._resource = config[self.resource_attr]
+                            self._resource = config.get(self.resource_attr, self._round(self.min_resource))
                         self.incumbent = self.normalize(self.best_config)
                         self._cost_complete4incumbent = 0
                         self._num_complete4incumbent = 0

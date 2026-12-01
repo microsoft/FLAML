@@ -498,6 +498,115 @@ def test_lexicographic_percentage_bounds_agree_with_search_for_signed_objectives
     assert searcher._f_best["cost"] == 1.0
 
 
+@pytest.mark.parametrize("backend", ["FLOW2", "CFO"])
+@pytest.mark.parametrize("failed_intermediate", [False, True])
+@pytest.mark.parametrize(
+    "mode,scores,tolerance",
+    [("min", [2, 1, 0], 1), ("min", [100, 96, 92], "5%"), ("max", [0.8, 0.84, 0.88], "5%")],
+)
+def test_lexicographic_incumbent_follows_a_moving_frontier(backend, failed_intermediate, mode, scores, tolerance):
+    import pickle
+
+    from flaml import tune
+    from flaml.tune.searcher.blendsearch import CFO
+    from flaml.tune.searcher.flow2 import FLOW2
+    from flaml.tune.trial_runner import SimpleTrial
+    from flaml.tune.tune import ExperimentAnalysis
+
+    objectives = {
+        "metrics": ["score", "cost"],
+        "modes": [mode, "min"],
+        "tolerances": {"score": tolerance, "cost": 0.0},
+        "targets": {"score": float("inf") if mode == "max" else -float("inf"), "cost": -float("inf")},
+    }
+    settings = {
+        "space": {"x": tune.uniform(0, 1)},
+        "metric": "score",
+        "mode": mode,
+        "lexico_objectives": objectives,
+        "cost_attr": "time_total_s",
+    }
+    searcher = FLOW2({"x": 0.5}, **settings) if backend == "FLOW2" else CFO(points_to_evaluate=[{"x": 0.5}], **settings)
+    trials = []
+
+    def assert_incumbent(index):
+        local = (
+            searcher
+            if backend == "FLOW2"
+            else next(thread._search_alg for thread in searcher._search_thread_pool.values() if thread._is_ls)
+        )
+        expected = trials[index]
+        assert local.best_config == expected.config
+        assert local.incumbent == local.normalize(expected.config)
+        assert local.best_obj == {
+            "score": -scores[index] if mode == "max" else scores[index],
+            "cost": index * 10,
+        }
+        assert local.cost_incumbent == (index + 1) * 11
+        assert local._f_best["cost"] == index * 10
+
+    for index, (score, cost) in enumerate(zip(scores, [0, 10, 20])):
+        trial_id = str(index)
+        config = searcher.suggest(trial_id)
+        assert config is not None
+        result = {"score": score, "cost": cost, "time_total_s": (index + 1) * 11, "config": config}
+        trial = SimpleTrial(config, trial_id)
+        trial.update_last_result(result.copy())
+        trial.set_status("ERROR" if index == 2 and failed_intermediate else "TERMINATED")
+        trials.append(trial)
+        if index == 2 and failed_intermediate:
+            searcher.on_trial_result(trial_id, result.copy())
+            assert_incumbent(1)
+        searcher.on_trial_complete(trial_id, result.copy(), error=index == 2 and failed_intermediate)
+
+    expected_index = 0 if failed_intermediate else 1
+    analysis = ExperimentAnalysis(trials, metric="score", mode=mode, lexico_objectives=objectives)
+    assert analysis.best_trial is trials[expected_index]
+    assert_incumbent(expected_index)
+    searcher = pickle.loads(pickle.dumps(searcher))
+    assert_incumbent(expected_index)
+
+
+@pytest.mark.parametrize("report_intermediate", [False, True])
+def test_lexicographic_frontier_can_restore_a_partial_resource_seed(report_intermediate):
+    from flaml import tune
+    from flaml.tune.searcher.flow2 import FLOW2
+
+    initial = {"x": 0.5}
+    space = {"x": tune.uniform(0, 1)}
+    objectives = {
+        "metrics": ["score", "cost"],
+        "modes": ["min", "min"],
+        "tolerances": {"score": 1.0, "cost": 0.0},
+        "targets": {"score": -float("inf"), "cost": -float("inf")},
+    }
+    searcher = FLOW2(
+        initial,
+        metric="score",
+        mode="min",
+        space=space,
+        lexico_objectives=objectives,
+        resource_attr="rows",
+        min_resource=1,
+        max_resource=4,
+    )
+    searcher = searcher.create(initial, {"score": 0.0, "cost": 10.0}, 11.0, space)
+    cheaper = searcher.suggest("cheaper")
+    searcher.on_trial_complete("cheaper", {"score": 1.0, "cost": 0.0})
+    assert searcher.best_config == cheaper
+    searcher.suggest("frontier")
+    result = {"score": -0.5, "cost": 20.0}
+    if report_intermediate:
+        searcher.on_trial_result("frontier", result)
+    else:
+        searcher.on_trial_complete("frontier", result)
+    assert searcher.best_config == initial
+    assert searcher.best_obj == {"score": 0.0, "cost": 10.0}
+    assert searcher.cost_incumbent == 11.0
+    assert searcher.resource == 1
+    assert searcher.suggest("next")["rows"] >= 1
+
+
 @pytest.mark.parametrize("invalid", [None, float("nan")])
 def test_cfo_starts_local_search_after_all_explicit_candidates_are_invalid(invalid):
     from flaml import CFO, tune
