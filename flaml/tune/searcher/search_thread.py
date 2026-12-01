@@ -90,7 +90,8 @@ class SearchThread:
 
     def __setstate__(self, state):
         self.__dict__.update(state)
-        # checkpoints written before proposals were tracked have no such sets: no proposal is outstanding in them
+        # checkpoints written before proposals were tracked have no such sets: their proposals are not tracked
+        # and complete as before
         for name in ("_proposed", "_replaced"):
             if not hasattr(self, name):
                 setattr(self, name, set())

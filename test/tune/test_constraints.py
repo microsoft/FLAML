@@ -403,3 +403,28 @@ def test_blendsearch_restore_of_a_checkpoint_without_lifecycle_sets(tmp_path):
     # the threads track their proposals again, and nothing is outstanding in the old checkpoint
     assert thread._proposed == set() and thread._replaced == set()
     assert thread.retire_proposal("t1") is False
+
+
+def test_blendsearch_restore_of_an_older_checkpoint_completes_an_outstanding_global_proposal(tmp_path):
+    from optuna.trial import TrialState
+
+    from flaml import BlendSearch, tune
+
+    space = {"n": tune.randint(0, 100)}
+    searcher = BlendSearch(space=space, metric="m", mode="min", low_cost_partial_config={"n": 5})
+    first = searcher.suggest("t1")
+    searcher.on_trial_complete("t1", {"m": 1.0, "config": first, "time_total_s": 1.0})
+    searcher.suggest("t2")  # goes to the local thread
+    proposal = searcher.suggest("t3")  # proposed by the global (Optuna) thread
+    assert searcher._trial_proposed_by["t3"] == 0 and searcher._search_thread_pool[0]._proposed == {"t3"}
+    path = str(tmp_path / "blendsearch.ckpt")
+    _checkpoint_without_lifecycle_sets(searcher, path)
+    restored = BlendSearch(space=space, metric="m", mode="min")
+    restored.restore(path)
+    glob = restored._search_thread_pool[0]
+    baseline = glob.running
+    restored.on_trial_complete("t3", {"m": 3.0, "config": proposal, "time_total_s": 1.0})
+    # the backend still gets the result of the trial it proposed
+    assert glob.running == baseline - 1
+    assert len(_optuna_trials(restored, TrialState.COMPLETE)) == 1
+    assert not [t for t in _optuna_trials(restored, TrialState.RUNNING) if t.params == proposal]
