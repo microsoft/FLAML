@@ -194,6 +194,14 @@ class GenericTask(Task):
         else:
             raise ValueError("either X_train+y_train or dataframe+label are required")
 
+        if self.is_binary():
+            num_classes = len_labels(y)
+            if num_classes != 2:
+                raise ValueError(
+                    f"task='binary' requires exactly 2 distinct target classes, but found {num_classes}. "
+                    "For multiclass targets, use task='multiclass' or task='classification'."
+                )
+
         # check the validity of input dimensions for NLP tasks, so need to check _is_nlp_task not estimator
         if self.is_nlp():
             from flaml.automl.nlp.utils import is_a_list_of_str
