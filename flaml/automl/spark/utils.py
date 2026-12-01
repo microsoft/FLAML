@@ -8,6 +8,8 @@ from flaml.automl.spark import (
     F,
     Series,
     T,
+    _pandas_on_spark_ansi_context,
+    _spark_ansi_guard,
     _spark_major_minor_version,
     ps,
     psDataFrame,
@@ -60,14 +62,7 @@ def to_pandas_on_spark(
     """
     if set_option is not None:
         set_option("compute.default_index_type", default_index_type)
-    try:
-        orig_ps_conf = ps.get_option("compute.fail_on_ansi_mode")
-    except Exception:
-        orig_ps_conf = None
-    if orig_ps_conf:
-        ps.set_option("compute.fail_on_ansi_mode", False)
-
-    try:
+    with _pandas_on_spark_ansi_context():
         if isinstance(df, (DataFrame, Series)):
             if set_option is not None:
                 return ps.from_pandas(df)
@@ -86,12 +81,9 @@ def to_pandas_on_spark(
             return df
         else:
             raise TypeError(f"{type(df)} is not one of pandas.DataFrame, pandas.Series and pyspark.sql.DataFrame")
-    finally:
-        # Restore original config
-        if orig_ps_conf:
-            ps.set_option("compute.fail_on_ansi_mode", orig_ps_conf)
 
 
+@_spark_ansi_guard
 def train_test_split_pyspark(
     df: Union[sparkDataFrame, psDataFrame],
     stratify_column: Optional[str] = None,
@@ -143,6 +135,7 @@ def train_test_split_pyspark(
     return [df_train, df_test]
 
 
+@_spark_ansi_guard
 def unique_pandas_on_spark(psds: Union[psSeries, psDataFrame]) -> Tuple[np.ndarray, np.ndarray]:
     """Get the unique values and counts of a pandas_on_spark series."""
     if isinstance(psds, psDataFrame):
@@ -153,6 +146,7 @@ def unique_pandas_on_spark(psds: Union[psSeries, psDataFrame]) -> Tuple[np.ndarr
     return label_set, counts
 
 
+@_spark_ansi_guard
 def len_labels(y: Union[psSeries, np.ndarray], return_labels=False) -> Union[int, Optional[np.ndarray]]:
     """Get the number of unique labels in y."""
     if not isinstance(y, (psDataFrame, psSeries)):
@@ -164,6 +158,7 @@ def len_labels(y: Union[psSeries, np.ndarray], return_labels=False) -> Union[int
     return len(labels)
 
 
+@_spark_ansi_guard
 def unique_value_first_index(y: Union[Series, psSeries, np.ndarray]) -> Tuple[np.ndarray, np.ndarray]:
     """Get the unique values and indices of a pandas series,
     pandas_on_spark series or numpy array."""
@@ -176,6 +171,7 @@ def unique_value_first_index(y: Union[Series, psSeries, np.ndarray]) -> Tuple[np
     return label_set, first_index
 
 
+@_spark_ansi_guard
 def iloc_pandas_on_spark(
     psdf: Union[psDataFrame, psSeries, DataFrame, Series],
     index: Union[int, slice, list],
@@ -212,6 +208,7 @@ def iloc_pandas_on_spark(
         raise TypeError(f"{type(index)} is not one of int, slice and list for pandas_on_spark iloc")
 
 
+@_spark_ansi_guard
 def spark_kFold(
     dataset: Union[sparkDataFrame, psDataFrame],
     nFolds: int = 3,
