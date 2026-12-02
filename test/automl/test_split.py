@@ -506,6 +506,22 @@ def test_group_counts_with_mixed_type_labels():
     assert group_counts(np.asarray([3, 3, 1, 2, 2])).tolist() == [2, 1, 2]
 
 
+def test_group_helpers_keep_list_labels_distinct_and_reject_missing_float_labels():
+    """a list is not coerced to one dtype before counting, and NaN is rejected whatever the container"""
+    from flaml.automl.data import group_counts, group_split_codes
+
+    mixed = [0, 0, "0", "0", "0"]
+    assert group_counts(mixed).tolist() == [2, 3]
+    assert group_counts(tuple(mixed)).tolist() == [2, 3]
+    assert group_counts(np.asarray(mixed, dtype=object)).tolist() == [2, 3]
+    assert group_split_codes(mixed).tolist() == [0, 0, 1, 1, 1]
+    for labels in ([1.0, 1.0, float("nan"), 2.0], pd.Series([1.0, float("nan"), 2.0]), np.array([1.0, np.nan])):
+        with pytest.raises(ValueError, match="must not be missing"):
+            group_counts(labels)
+        with pytest.raises(ValueError, match="must not be missing"):
+            group_split_codes(labels)
+
+
 def test_group_split_codes_leave_pandas_on_spark_labels_alone():
     """np.unique cannot iterate a pandas-on-Spark Series, so the labels are passed on untouched"""
     from flaml.automl.data import group_split_codes

@@ -756,21 +756,29 @@ class DataTransformer:
         return X
 
 
-def _object_group_codes(groups):
-    """one integer code per distinct label, in order of appearance, for labels that cannot be ordered"""
-    labels = np.asarray(groups, dtype=object)
+def _group_label_array(groups):
+    """the labels as an array that keeps every label as it was given, with a clear error for missing ones"""
+    # a list or tuple would otherwise be coerced to one dtype (0 and "0" would both become the string "0")
+    labels = np.asarray(groups, dtype=object) if isinstance(groups, (list, tuple)) else np.asarray(groups)
     if pd.isna(labels).any():
         raise ValueError("group labels must not be missing (None or NaN)")
+    return labels
+
+
+def _object_group_codes(labels):
+    """one integer code per distinct label, in order of appearance, for labels that cannot be ordered"""
+    labels = np.asarray(labels, dtype=object)
     codes = {}
     return np.fromiter((codes.setdefault(label, len(codes)) for label in labels), dtype=np.intp, count=len(labels))
 
 
 def group_counts(groups):
+    labels = _group_label_array(groups)
     try:
-        _, i, c = np.unique(groups, return_counts=True, return_index=True)
+        _, i, c = np.unique(labels, return_counts=True, return_index=True)
     except TypeError:
         # labels of different types (e.g. 0 and "a") cannot be ordered: count them in order of appearance
-        return np.bincount(_object_group_codes(groups))
+        return np.bincount(_object_group_codes(labels))
     return c[np.argsort(i)]
 
 
@@ -784,10 +792,11 @@ def group_split_codes(groups):
     """
     if any(base.__module__.startswith("pyspark.pandas.") for base in type(groups).__mro__):
         return groups
+    labels = _group_label_array(groups)
     try:
-        np.unique(groups)
+        np.unique(labels)
     except TypeError:
-        return _object_group_codes(groups)
+        return _object_group_codes(labels)
     return groups
 
 
