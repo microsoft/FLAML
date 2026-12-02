@@ -5,7 +5,7 @@ from typing import List, Optional
 import numpy as np
 from sklearn.base import BaseEstimator as SKLearnBaseEstimator
 
-from flaml.automl.data import TS_TIMESTAMP_COL, concat, group_split_codes
+from flaml.automl.data import TS_TIMESTAMP_COL, _group_label_array, concat, group_split_codes
 from flaml.automl.ml import EstimatorSubclass, default_cv_score_agg_func, get_val_loss
 from flaml.automl.spark import _spark_ansi_guard, pd, ps, psDataFrame, psSeries
 from flaml.automl.spark.utils import (
@@ -315,20 +315,13 @@ class GenericTask(Task):
         # positional indexing of the group labels (holdout and CV splits) needs an ndarray:
         # a list has no iloc and a Series with a non-default index would be indexed by label
         # (labels of mixed types, e.g. 1 and "1", stay distinct: np.asarray would turn both into "1")
-        if isinstance(state.groups, (list, tuple, pd.Series)):
-            state.groups = GenericTask._group_labels_as_array(state.groups)
-        if isinstance(state.groups_val, (list, tuple, pd.Series)):
-            state.groups_val = GenericTask._group_labels_as_array(state.groups_val)
+        # (missing labels are rejected here, once, rather than inside a metric where the error would be swallowed)
+        if isinstance(state.groups, (list, tuple, np.ndarray, pd.Series)):
+            state.groups = _group_label_array(state.groups)
+        if isinstance(state.groups_val, (list, tuple, np.ndarray, pd.Series)):
+            state.groups_val = _group_label_array(state.groups_val)
 
         automl.data_size_full = len(automl._y_train_all)
-
-    @staticmethod
-    def _group_labels_as_array(groups):
-        arr = np.asarray(groups)
-        if arr.dtype.kind in "US" and any(not isinstance(g, str) for g in groups):
-            # numpy converted labels of different types (e.g. 1 and "1") to one string type: keep them as they are
-            arr = np.asarray(groups, dtype=object)
-        return arr
 
     @staticmethod
     @_spark_ansi_guard

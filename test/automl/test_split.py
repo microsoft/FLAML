@@ -573,6 +573,35 @@ def test_rank_with_mixed_type_validation_labels():
     assert _rank_best_loss([0] * 20 + ["0"] * 20 + [1] * 20 + ["1"] * 20) == pytest.approx(expected)
 
 
+def test_nan_validation_group_label_raises_from_fit():
+    """a missing validation group label is an error of fit, not a metric failure that ends with best_loss=inf"""
+    with pytest.raises(ValueError, match="must not be missing"):
+        _rank_best_loss(np.repeat([0.0, 1.0, np.nan, 3.0], 20))
+
+
+def test_large_integer_group_labels_stay_distinct_in_cv():
+    """[2**53, 2**53 + 1, 0.5, 7] must not be turned into float64, where the first two labels are equal"""
+    from sklearn.datasets import make_classification
+
+    X, y = make_classification(n_samples=80, n_features=6, n_informative=4, random_state=0)
+    automl = AutoML()
+    automl.fit(
+        X_train=pd.DataFrame(X),
+        y_train=pd.Series(y),
+        groups=[2**53, 2**53 + 1, 0.5, 7] * 20,
+        task="classification",
+        split_type="group",
+        eval_method="cv",
+        n_splits=4,
+        estimator_list=["lgbm"],
+        time_budget=-1,
+        max_iter=2,
+        seed=1,
+        verbose=0,
+    )
+    assert automl.model is not None
+
+
 def test_missing_group_labels_are_rejected_clearly():
     from flaml.automl.data import group_counts, group_split_codes
 
