@@ -330,8 +330,12 @@ jobs:
         run: |
           python -m pip install --upgrade pip "setuptools<82" wheel
           # MLflow 2.x SQL tracking uses APIs removed in SQLAlchemy 2.1.
+          pandas_constraint="pandas<3"
+          if [ "${{ matrix.ray-version }}" = "1.13.0" ]; then
+            pandas_constraint="pandas<2"
+          fi
           python -m pip install -e ".[automl]" "ray[tune]==${{ matrix.ray-version }}" \
-            "numpy<2" "pandas<3" "pyarrow<21" "pydantic<2" "protobuf<4" \
+            "numpy<2" "$pandas_constraint" "pyarrow<21" "pydantic<2" "protobuf<4" \
             "mlflow-skinny==2.22.1" "sqlalchemy<2.1" "optuna==3.6.1" "plotly>=5.16.1" pytest
           python -m pip check
       - name: Verify real Ray reporting and trial ownership
