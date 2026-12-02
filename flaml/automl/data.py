@@ -779,7 +779,11 @@ def group_split_codes(groups):
 
     Labels of different types (e.g. 0 and "0") cannot be ordered, so they are replaced by integer codes,
     one per distinct label. The original labels are still the ones passed on to the estimators and metrics.
+    pandas-on-Spark labels are returned as they are: they cannot be turned into a NumPy array on the driver,
+    and the Spark code paths count and split them without NumPy.
     """
+    if any(base.__module__.startswith("pyspark.pandas.") for base in type(groups).__mro__):
+        return groups
     try:
         np.unique(groups)
     except TypeError:

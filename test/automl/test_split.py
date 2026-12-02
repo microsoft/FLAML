@@ -506,6 +506,23 @@ def test_group_counts_with_mixed_type_labels():
     assert group_counts(np.asarray([3, 3, 1, 2, 2])).tolist() == [2, 1, 2]
 
 
+def test_group_split_codes_leave_pandas_on_spark_labels_alone():
+    """np.unique cannot iterate a pandas-on-Spark Series, so the labels are passed on untouched"""
+    from flaml.automl.data import group_split_codes
+
+    def _not_iterable(self, *args):
+        raise NotImplementedError("The method `pd.Series.__iter__()` is not implemented.")
+
+    members = {
+        "__module__": "pyspark.pandas.series",
+        "__iter__": _not_iterable,
+        "__getitem__": _not_iterable,
+        "__len__": lambda self: 4,
+    }
+    ps_series = type("Series", (), members)()
+    assert group_split_codes(ps_series) is ps_series
+
+
 def _rank_best_loss(groups_val):
     from sklearn.datasets import make_classification
 
