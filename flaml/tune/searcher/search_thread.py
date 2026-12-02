@@ -93,7 +93,7 @@ class SearchThread:
     def __setstate__(self, state):
         self.__dict__.update(state)
         # checkpoints written before proposals were tracked have no such sets: their proposals are not tracked
-        # and complete as before
+        # and complete as before, except where the ownership of outstanding trials is ambiguous (see below)
         legacy = not hasattr(self, "_proposed")
         for name in ("_proposed", "_replaced"):
             if not hasattr(self, name):
@@ -106,6 +106,7 @@ class SearchThread:
             and search_alg is not None
             and not isinstance(search_alg, FLOW2)
             and not hasattr(search_alg, "_ot_trials")
+            and self._init_config
             and self.running > 1
         ):
             # the initial configuration and a proposal of this search algorithm are outstanding, and the checkpoint

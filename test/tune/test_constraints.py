@@ -472,15 +472,16 @@ class _SingleSlotBackend(Searcher):
     """A pickleable non-Optuna global search that proposes one configuration at a time and only proposes again
     after the proposal was completed"""
 
-    def __init__(self, space, proposals):
+    def __init__(self, space, proposals, slots=1):
         super().__init__(metric="metric", mode="min")
         self.space = self._space = space
+        self.slots = slots
         self.proposals = list(proposals)
         self.pending = set()
         self.completed = []
 
     def suggest(self, trial_id):
-        if self.pending or not self.proposals:
+        if len(self.pending) >= self.slots or not self.proposals:
             return None
         self.pending.add(trial_id)
         return dict(self.proposals.pop(0))
@@ -533,3 +534,35 @@ def test_blendsearch_restore_with_overlapping_custom_backend_never_reports_a_for
         assert backend.completed == []
     else:
         assert backend.completed == [("t2", False)] and backend.pending == set()
+
+
+def test_blendsearch_legacy_restore_after_the_initial_trial_reports_every_backend_proposal(tmp_path, caplog):
+    """the initial trial is done and two backend proposals are outstanding: nothing is ambiguous, so an old-format
+    checkpoint reports both completions to the backend as before (a capacity-limited backend needs them)"""
+    import logging
+
+    from flaml import BlendSearch, tune
+
+    space = {"n": tune.randint(0, 11)}
+    searcher = BlendSearch(
+        space=space,
+        metric="metric",
+        mode="min",
+        points_to_evaluate=[{"n": 0}],
+        global_search_alg=_SingleSlotBackend(space, [{"n": 1}, {"n": 2}], slots=2),
+    )
+    assert searcher.suggest("t1") == {"n": 0}
+    searcher.on_trial_complete("t1", {"metric": 1.0, "config": {"n": 0}, "time_total_s": 1.0})
+    assert searcher.suggest("t2") == {"n": 1}
+    assert searcher.suggest("t3") == {"n": 2}
+    path = str(tmp_path / "blendsearch.ckpt")
+    _checkpoint_without_lifecycle_sets(searcher, path)
+    restored = BlendSearch(space=space, metric="metric", mode="min")
+    with caplog.at_level(logging.WARNING, logger="flaml.tune.searcher.search_thread"):
+        restored.restore(path)
+    backend = restored._search_thread_pool[0]._search_alg
+    for trial in ("t2", "t3"):
+        restored.on_trial_complete(trial, {"metric": 1.0, "config": {"n": 1}, "time_total_s": 1.0})
+    assert backend.completed == [("t2", False), ("t3", False)]
+    assert backend.pending == set()
+    assert "cannot be attributed" not in caplog.text
