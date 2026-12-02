@@ -44,7 +44,7 @@ def _fit_forecast(target):
         period=3,
         estimator_list=["naive"],
         metric="mae",
-        max_iter=1,
+        max_iter=2,
         time_budget=10,
         retrain_full=False,
         mlflow_logging=False,
@@ -56,12 +56,18 @@ def _fit_forecast(target):
 
 @pytest.fixture(scope="module")
 def forecast_reference():
-    return _fit_forecast(np.array([20.0, 21.0, 22.0]))
+    predictions, loss = _fit_forecast(np.array([100.0, 110.0, 120.0]))
+    assert np.isfinite(loss)
+    # The naive forecast repeats the final training value, 19. These validation
+    # labels give MAE 91, unlike the internal training-tail holdout.
+    np.testing.assert_allclose(predictions, [19.0, 19.0, 19.0])
+    assert loss == pytest.approx(91.0)
+    return predictions, loss
 
 
 @pytest.mark.parametrize("name", [None, "other_name", "sales"])
 def test_automl_forecast_accepts_validation_series_name(name, forecast_reference):
-    target = pd.Series([20.0, 21.0, 22.0], name=name)
+    target = pd.Series([100.0, 110.0, 120.0], name=name)
     original_target = target.copy(deep=True)
     predictions, loss = _fit_forecast(target)
 
