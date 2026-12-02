@@ -523,7 +523,7 @@ class AutoML(BaseEstimator):
         entrypoint = self._settings.setdefault("entrypoint", "code-first")
         if not isinstance(entrypoint, str) or entrypoint not in {"code-first", "low-code"}:
             raise ValueError("entrypoint must be 'code-first' or 'low-code'.")
-        kusto_logger.info(f"AutoML initialized: entrypoint={entrypoint}")
+        kusto_logger.info(f"AutoML entrypoint: {entrypoint}, AutoML initialized: entrypoint={entrypoint}")
         # no budget by default
         settings["time_budget"] = settings.get("time_budget", -1)
         settings["task"] = settings.get("task", "classification")
@@ -2971,7 +2971,14 @@ class AutoML(BaseEstimator):
         else:
             self._training_log = None
             self._search()
+        logged_metric = self._state.metric if isinstance(self._state.metric, str) else "<function custom_metric>"
+        logged_split = self._split_type if isinstance(self._split_type, str) else "custom_split"
+        logged_learners = [name if name in task.estimators else "custom_learner" for name in estimator_list]
         kusto_logger.info(
+            f"task: {task}, Data size: {self.data_size_full}, Spark dataframe: {is_spark_dataframe}, "
+            f"min_sample_size: {self._min_sample_size}, metric: {logged_metric}, max_iter: {max_iter}, "
+            f"Data split method: {logged_split}, Split ratio: {self.split_ratio}, Evaluation method: {eval_method}, "
+            f"List of ML learners in AutoML Run: {logged_learners}, "
             f"AutoML search completed: row_count={self.data_size_full}, "
             f"learner_count={len(estimator_list)}, spark_data={bool(is_spark_dataframe)}, "
             f"custom_metric={not isinstance(self._state.metric, str)}, "
@@ -3788,7 +3795,10 @@ class AutoML(BaseEstimator):
                     logger.debug(f"Result for log_model task {_task}: {result}")
                 except Exception as e:
                     logger.warning(f"Exception for log_model task {_task}: {e}")
-                    kusto_logger.warning(f"Model artifact logging failed: {type(e).__name__}")
+                    kusto_logger.warning(
+                        f"Exception for log_model task {_task}: {type(e).__name__}; "
+                        f"Model artifact logging failed: {type(e).__name__}"
+                    )
             for future in as_completed(tuple(self.mlflow_integration.futures)):
                 _task = self.mlflow_integration.futures.pop(future)
                 try:
@@ -3796,7 +3806,10 @@ class AutoML(BaseEstimator):
                     logger.debug(f"Result for record_state task {_task}: {result}")
                 except Exception as e:
                     logger.warning(f"Exception for record_state task {_task}: {e}")
-                    kusto_logger.warning(f"Trial-state logging failed: {type(e).__name__}")
+                    kusto_logger.warning(
+                        f"Exception for record_state task {_task}: {type(e).__name__}; "
+                        f"Trial-state logging failed: {type(e).__name__}"
+                    )
             t2 = time.perf_counter()
             logger.debug(f"Collecting results from tasks submitted to executors costs {t2-t1} seconds.")
         else:
