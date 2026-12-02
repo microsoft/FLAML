@@ -39,9 +39,15 @@ logger = logging.getLogger(__name__)
 def _as_python_number(value):
     """A NumPy scalar or one-element array as the equivalent Python number, anything else unchanged."""
     # an object array hands back the NumPy scalar it holds, which is unwrapped in turn
-    for _ in range(8):  # bounded, an object array may contain itself
+    for _ in range(64):  # bounded, an object array may contain itself
+        if np.ma.is_masked(value):
+            # a masked (missing) value is not a zero: keep it masked
+            break
         if not (isinstance(value, (np.generic, np.ndarray)) and np.size(value) == 1):
             break
+        value = value.item()
+    if isinstance(value, np.generic):
+        # the bound was reached on a NumPy scalar: it still has to become a Python number
         value = value.item()
     return value
 
