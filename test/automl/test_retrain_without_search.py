@@ -354,6 +354,32 @@ def test_no_search_report_does_not_call_the_converter_again():
     assert len(calls) == 1
 
 
+def test_no_search_converted_size_is_not_taken_for_a_cap():
+    """a learner whose config2params doubles n_estimators fits 8 trees for a requested 4 without any cap:
+    best_config keeps the requested 4, so refitting from it gives the same forest"""
+    from flaml.automl.model import RandomForestEstimator
+
+    class DoublingRF(RandomForestEstimator):
+        def config2params(self, config: dict) -> dict:
+            params = super().config2params(config)
+            params["n_estimators"] = 2 * params["n_estimators"]
+            return params
+
+    X, y = make_classification(n_samples=200, n_features=6, random_state=0)
+    automl = AutoML()
+    automl.add_learner("doubling_rf", DoublingRF)
+    settings = {"task": "classification", "time_budget": 60, "max_iter": 0, "estimator_list": ["doubling_rf"]}
+    automl.fit(X, y, starting_points={"doubling_rf": [{"n_estimators": 4}]}, verbose=0, **settings)
+    assert len(automl.model.estimator.estimators_) == 8
+    assert automl.best_config == {"n_estimators": 4}
+    assert automl.best_config_per_estimator["doubling_rf"] == {"n_estimators": 4}
+    assert automl.config_history[automl.best_iteration][1] == {"n_estimators": 4}
+    refit = AutoML()
+    refit.add_learner("doubling_rf", DoublingRF)
+    refit.fit(X, y, starting_points={"doubling_rf": [automl.best_config]}, verbose=0, **settings)
+    assert len(refit.model.estimator.estimators_) == 8
+
+
 @pytest.mark.parametrize("starting_point", [{}, {"n_estimators": 8}], ids=["omitted", "supplied"])
 def test_no_search_callback_learner_default_size_stays_omitted(starting_point):
     """a learner that records a smaller completed size than requested keeps its configuration as given: an

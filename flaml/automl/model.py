@@ -1600,6 +1600,7 @@ class LGBMEstimator(BaseEstimator):
         start_time = time.time()
         deadline = start_time + budget if budget else np.inf
         n_iter = self.params.get(self.ITER_HP, self.DEFAULT_ITER)
+        self._requested_iter = n_iter  # before the time and memory caps below
         trained = False
         probe_only = False
         if not self.HAS_CALLBACK:

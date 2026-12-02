@@ -3749,6 +3749,11 @@ class AutoML(BaseEstimator):
                         fitted = est.params.get(iter_hp)
                         if isinstance(est, LGBMEstimator) and not est.HAS_CALLBACK:
                             requested = state.best_config.get(iter_hp, est.DEFAULT_ITER)
+                            # the size the fit was asked for, in the learner's own units: a learner whose
+                            # config2params rescales the size has a different public value, so a fitted size
+                            # that differs from the configuration is a conversion, not a cap
+                            if getattr(est, "_requested_iter", None) != requested:
+                                requested = None
                         else:
                             requested = None
                         if fitted is not None and requested is not None and fitted != requested:
