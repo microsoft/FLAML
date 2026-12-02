@@ -605,6 +605,7 @@ def test_histgb_single_class_sample_preserves_probability_labels():
     )
     np.testing.assert_array_equal(automl.model.classes_, [20])
     np.testing.assert_array_equal(automl.classes_, [10, 20])
+    np.testing.assert_array_equal(automl.predict(X_val), np.full(len(X_val), 20))
     expected = np.broadcast_to([0.0, 1.0], (len(X_val), 2))
     np.testing.assert_array_equal(automl.predict_proba(X_val), expected)
     assert automl.best_loss == pytest.approx(log_loss(y_val, expected, labels=automl.classes_))

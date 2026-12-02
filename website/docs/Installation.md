@@ -2,7 +2,7 @@
 
 ## Python
 
-FLAML requires **Python version >= 3.10**. It can be installed from pip:
+FLAML supports **Python 3.10 through 3.14**. It can be installed from pip:
 
 ```bash
 pip install flaml
@@ -21,6 +21,27 @@ conda install flaml -c conda-forge
 ```bash
 pip install "flaml[automl]"
 ```
+
+#### Tunable feature engineering
+
+```bash
+pip install "flaml[autofe]"
+```
+
+Feature engineering is off by default. Enable it explicitly with
+`AutoML(featurization="auto")` or `"force"`.
+
+#### Fabric Python integration
+
+```bash
+pip install "flaml[fabric_python]"
+```
+
+This optional profile includes AutoFE, MLflow, and plotting dependencies without
+requiring Spark. Use `flaml[synapse]` for the Spark profile. Ordinary
+`flaml[automl]` installations do not require MLflow or Fabric services.
+See the [runtime contracts](https://github.com/microsoft/FLAML/blob/main/flaml/fabric/README.md)
+for detection, explicit overrides, and logging opt-outs.
 
 #### Extra learners/models
 
@@ -78,6 +99,23 @@ pip install "flaml[ray]"
 ```bash
 pip install "flaml[spark]>=1.1.0"
 ```
+
+The distributed test matrix covers Spark 4.2 and 4.3 on Python 3.14.
+On Python 3.14 and newer, the Spark extra installs `joblibspark-fabric` instead
+of `joblibspark`. Do not install both distributions in the same environment:
+they provide the same `joblibspark` Python module.
+
+When upgrading an existing Python 3.14+ environment that has `joblibspark`,
+uninstall both distributions before upgrading FLAML. Uninstalling only the
+legacy package after the upgrade can remove files shared with the fork.
+
+```bash
+python -m pip uninstall joblibspark joblibspark-fabric
+python -m pip install --upgrade "flaml[spark]"
+```
+
+Use `flaml[synapse]` or `flaml[test]` in the install command if that is the
+extra you need.
 
 For cloud platforms such as [Azure Synapse](https://azure.microsoft.com/en-us/products/synapse-analytics/), Spark clusters are provided.
 But you may also need to install `Spark` manually when setting up your own environment.
