@@ -379,6 +379,12 @@ and the canonical `extra_tag.sid` format; AutoML retains `AutoML entrypoint:`
 and its task, data size, metric and learner summary. Signature outcomes, trial
 logging durations and `plot_*` markers likewise retain their parseable formats.
 Add diagnostic fields without removing or renaming those markers.
+Failure events also retain the `Exception for record_state/log_model task`,
+`Error: Should log_model/_log_pipeline` and `Failed to pickle and log` formats
+at their original warning/error levels. Framework-generated task names and
+standard hexadecimal MLflow run IDs remain available for correlation; unknown
+names/IDs and exception payloads stay redacted. Model-future failures retain the
+same marker whether collected during a trial or at the end of a fit.
 
 Only built-in names, numeric settings and canonical FLAML session tags are
 included. Custom names and caller objects are redacted; custom AutoML metrics

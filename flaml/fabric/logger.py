@@ -72,6 +72,25 @@ def _safe_log_extra_tag(extra_tag):
     return None if extra_tag is None else {}
 
 
+def _safe_log_run_id(value):
+    return value if type(value) is str and re.fullmatch(r"[0-9a-f]{32}", value) else "[redacted]"
+
+
+def _safe_log_task(value):
+    if type(value) is not str:
+        return "[redacted]"
+    if value.startswith("record_state-model_"):
+        return f"record_state-model_{_safe_log_learner(value[len('record_state-model_'):])}"
+    if re.fullmatch(
+        r"iter_[0-9]+_(?:log_info_to_run|log_automl_configurations)"
+        r"|run_[0-9a-f]{32}_requirements_updated"
+        r"|log_automl_(?:copy_mlflow_run|log_automl_configurations)",
+        value,
+    ):
+        return value
+    return "[redacted]"
+
+
 class KustoLogger:
     def debug(self, *args, **kwargs):
         pass

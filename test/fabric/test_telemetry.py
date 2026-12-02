@@ -1,5 +1,7 @@
 import importlib
 import re
+from concurrent.futures import Future
+from types import SimpleNamespace
 from unittest.mock import Mock
 
 import numpy as np
@@ -210,3 +212,119 @@ def test_trial_state_logs_preserve_duration_extractor(monkeypatch):
     assert any("start logging no" in message for message in messages)
     ending = next(message for message in messages if "end logging no" in message)
     assert float(re.search("cost ([0-9.]+) seconds", ending).group(1)) >= 0
+
+
+@pytest.mark.parametrize(
+    "collection,task",
+    [
+        ("futures", "iter_7_log_info_to_run"),
+        ("futures", "iter_7_log_automl_configurations"),
+        ("futures", f"run_{'1' * 32}_requirements_updated"),
+        ("futures", "log_automl_copy_mlflow_run"),
+        ("futures", "log_automl_log_automl_configurations"),
+        ("futures_log_model", "record_state-model_rf"),
+        ("futures", "private-task-value"),
+        ("futures_log_model", "record_state-model_private-learner"),
+    ],
+)
+def test_future_failure_logs_preserve_task_kind_and_severity(monkeypatch, collection, task):
+    module = importlib.import_module("flaml.automl.automl")
+    central_logger = Mock()
+    monkeypatch.setattr(module, "kusto_logger", central_logger)
+    automl = AutoML(mlflow_logging=False)
+    failed = Future()
+    failed.set_exception(ValueError("private-error-payload"))
+    integration = SimpleNamespace(futures={}, futures_log_model={})
+    getattr(integration, collection)[failed] = task
+    automl.mlflow_integration = integration
+    automl.wait_futures()
+    automl.wait_futures()
+    central_logger.warning.assert_called_once()
+    message = central_logger.warning.call_args.args[0]
+    legacy_kind = "record_state" if collection == "futures" else "log_model"
+    current_marker = "Trial-state logging failed" if collection == "futures" else "Model artifact logging failed"
+    assert re.search(rf"Exception for {legacy_kind} task ([^:]+): ValueError", message)
+    assert current_marker in message
+    if "private" not in task:
+        assert f"task {task}:" in message
+    assert "private" not in message
+    assert integration.futures == integration.futures_log_model == {}
+
+
+@pytest.mark.parametrize("task", ["record_state-model_rf", "record_state-model_private-learner"])
+def test_early_model_future_collection_keeps_legacy_failure_marker(monkeypatch, task):
+    pytest.importorskip("mlflow")
+    module = importlib.import_module("flaml.fabric.mlflow")
+    central_logger = Mock()
+    monkeypatch.setattr(module, "kusto_logger", central_logger)
+    integration = module.MLflowIntegration.__new__(module.MLflowIntegration)
+    failed = Future()
+    failed.set_exception(ValueError("private-error-payload"))
+    integration.futures_log_model = {failed: task}
+    integration.wait_model_futures()
+    integration.wait_model_futures()
+    central_logger.warning.assert_called_once()
+    message = central_logger.warning.call_args.args[0]
+    assert re.search(r"Exception for log_model task ([^:]+): ValueError", message)
+    assert "Model artifact logging failed: ValueError" in message
+    assert "private" not in message
+    assert integration.futures_log_model == {}
+
+
+@pytest.mark.parametrize("pipeline", [False, True])
+@pytest.mark.parametrize("private_names", [False, True])
+def test_run_mismatch_logs_preserve_legacy_fields_without_caller_payloads(monkeypatch, pipeline, private_names):
+    pytest.importorskip("mlflow")
+    module = importlib.import_module("flaml.fabric.mlflow")
+    central_logger = Mock()
+    monkeypatch.setattr(module, "kusto_logger", central_logger)
+    integration = module.MLflowIntegration.__new__(module.MLflowIntegration)
+    integration._do_log_model = True
+    integration.parent_run_id = "0" * 32
+    run_id = "private-target-run" if private_names else "1" * 32
+    active_id = "private-active-run" if private_names else "2" * 32
+    estimator = "private-learner" if private_names else "rf"
+    flavor = "private-flavor" if private_names else "sklearn"
+    pipeline_name = "private-pipeline" if private_names else "model"
+    monkeypatch.setattr(module.mlflow, "active_run", lambda: SimpleNamespace(info=SimpleNamespace(run_id=active_id)))
+    start = Mock(side_effect=AssertionError("Mismatched artifacts must not be logged"))
+    monkeypatch.setattr(module.mlflow, "start_run", start)
+    if pipeline:
+        result = integration._log_pipeline(object(), flavor, pipeline_name, None, run_id, estimator)
+        expected = "Error: Should _log_pipeline "
+        current_marker = "Pipeline logging run-context mismatch"
+    else:
+        result = integration.log_model(object(), estimator, run_id=run_id)
+        expected = "Error: Should log_model "
+        current_marker = "Model logging run-context mismatch"
+    assert result.startswith(expected)
+    start.assert_not_called()
+    central_logger.error.assert_called_once()
+    message = central_logger.error.call_args.args[0]
+    match = re.search(r"^Error: Should (.+) to run_id ([^,]+), but logged to run_id ([^;]+)", message)
+    assert match
+    assert current_marker in message
+    assert "private" not in message
+    if not private_names:
+        assert match.group(2) == run_id
+        assert match.group(3) == active_id
+        assert ("_log_pipeline sklearn:model:rf model" if pipeline else "log_model rf") == match.group(1)
+
+
+@pytest.mark.parametrize("artifact_name", ["model", "private-artifact-name"])
+def test_artifact_failure_logs_preserve_legacy_marker_and_warning(monkeypatch, artifact_name):
+    pytest.importorskip("mlflow")
+    module = importlib.import_module("flaml.fabric.mlflow")
+    central_logger = Mock()
+    monkeypatch.setattr(module, "kusto_logger", central_logger)
+    integration = module.MLflowIntegration.__new__(module.MLflowIntegration)
+    integration._do_log_model = True
+    integration.mlflow_client = SimpleNamespace(log_artifact=Mock(side_effect=ValueError("private-error-payload")))
+    assert integration._pickle_and_log_artifact({"value": 1}, artifact_name, run_id="1" * 32) is False
+    central_logger.warning.assert_called_once()
+    message = central_logger.warning.call_args.args[0]
+    assert re.search(r"^Failed to pickle and log ([^,]+), error: ValueError", message)
+    assert "Artifact serialization/logging failed: ValueError" in message
+    if artifact_name == "model":
+        assert message.startswith("Failed to pickle and log model,")
+    assert "private" not in message

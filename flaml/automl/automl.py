@@ -47,7 +47,7 @@ from flaml.config import (
 )
 from flaml.default import suggest_learner
 from flaml.fabric import is_fabric_runtime
-from flaml.fabric.logger import _safe_log_learner, _safe_log_value, init_kusto_logger
+from flaml.fabric.logger import _safe_log_learner, _safe_log_task, _safe_log_value, init_kusto_logger
 from flaml.fabric.telemetry import log_telemetry
 from flaml.tune.spark.utils import check_spark, get_broadcast_data
 from flaml.version import __version__ as flaml_version
@@ -3785,7 +3785,10 @@ class AutoML(BaseEstimator):
                     logger.debug(f"Result for log_model task {_task}: {result}")
                 except Exception as e:
                     logger.warning(f"Exception for log_model task {_task}: {e}")
-                    kusto_logger.warning(f"Model artifact logging failed: {type(e).__name__}")
+                    kusto_logger.warning(
+                        f"Exception for log_model task {_safe_log_task(_task)}: {type(e).__name__}; "
+                        f"Model artifact logging failed: {type(e).__name__}"
+                    )
             for future in as_completed(tuple(self.mlflow_integration.futures)):
                 _task = self.mlflow_integration.futures.pop(future)
                 try:
@@ -3793,7 +3796,10 @@ class AutoML(BaseEstimator):
                     logger.debug(f"Result for record_state task {_task}: {result}")
                 except Exception as e:
                     logger.warning(f"Exception for record_state task {_task}: {e}")
-                    kusto_logger.warning(f"Trial-state logging failed: {type(e).__name__}")
+                    kusto_logger.warning(
+                        f"Exception for record_state task {_safe_log_task(_task)}: {type(e).__name__}; "
+                        f"Trial-state logging failed: {type(e).__name__}"
+                    )
             t2 = time.perf_counter()
             logger.debug(f"Collecting results from tasks submitted to executors costs {t2-t1} seconds.")
         else:
