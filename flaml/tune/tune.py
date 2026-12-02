@@ -793,10 +793,18 @@ def run(
     old_verbose = _verbose
     old_running_trial = _running_trial
     old_training_iteration = _training_iteration
+    logged_search_alg = search_alg if search_alg is None or isinstance(search_alg, str) else "[redacted]"
+    logged_extra_tag = (
+        None if extra_tag is None else {key: value for key, value in extra_tag.items() if key == "extra_tag.sid"}
+    )
     kusto_logger.info(
+        f"tune.run: search_alg={logged_search_alg}, metric=[redacted], mode={mode}, time_budget_s={time_budget_s}, "
+        f"num_samples={num_samples}, automl_info={automl_info}, "
+        f"force_cancel={force_cancel}, mlflow_exp_name=[redacted], extra_tag={logged_extra_tag}, "
+        f"use_spark={use_spark}, verbose={verbose}\nconfig=[redacted], "
         f"tune.run: config_entries={len(config) if isinstance(config, dict) else 0}, "
         f"has_search_alg={search_alg is not None}, custom_metric={callable(metric)}, "
-        f"use_ray={use_ray is True}, use_spark={use_spark is True}"
+        f"use_ray={use_ray is True}"
     )
     if is_log_telemetry_tune and not automl_info and is_fabric_runtime():
         log_telemetry(activity_name="flaml-tune")

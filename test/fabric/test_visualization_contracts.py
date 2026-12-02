@@ -21,6 +21,27 @@ def history_result():
     return automl
 
 
+@pytest.mark.parametrize("kind", ["parallel_coordinate", "contour", "slice", "param_importance"])
+def test_plot_logs_preserve_usage_markers_without_caller_options(monkeypatch, kind):
+    from flaml.fabric import visualization
+
+    class ReachedPlotData(Exception):
+        pass
+
+    central_logger = Mock()
+    monkeypatch.setattr(visualization, "kusto_logger", central_logger)
+    reader = "get_param_importance" if kind == "param_importance" else "get_hp_df"
+    monkeypatch.setattr(visualization, reader, Mock(side_effect=ReachedPlotData))
+    with pytest.raises(ReachedPlotData):
+        getattr(visualization, f"plot_{kind}")(
+            history_result(), learner="private-learner-value", params=["private-parameter-value"]
+        )
+    central_logger.info.assert_called_once()
+    message = central_logger.info.call_args.args[0]
+    assert f"plot_{kind}:" in message
+    assert "private-" not in message
+
+
 def test_optimization_history_tracks_best_score():
     figure = plot_optimization_history(history_result())
     np.testing.assert_allclose(figure.data[0].y, [0.5, 0.9, 0.7])
