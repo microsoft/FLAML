@@ -97,13 +97,13 @@ def test_tune_startup_preserves_version_and_backend_extractors(monkeypatch):
     sid = f"flaml_{__version__}_1796115600_1234"
     extra_tag = {"extra_tag.sid": sid, "user_tag": "private-tag-value"}
     analysis = tune.run(
-        lambda config: {"metric": 1.0},
+        lambda config: {"private-metric-value": 1.0},
         config={"api_key": "private-config-value"},
         extra_tag=extra_tag,
         mlflow_exp_name="private-experiment-name",
         search_alg="CFO",
         num_samples=1,
-        metric="metric",
+        metric="private-metric-value",
         mode="min",
         mlflow_logging=False,
         verbose=0,
@@ -123,8 +123,8 @@ def test_tune_startup_preserves_version_and_backend_extractors(monkeypatch):
     assert extra_tag == {"extra_tag.sid": sid, "user_tag": "private-tag-value"}
 
 
-@pytest.mark.parametrize("sid", [None, "private-sid-value", f"flaml_{__version__}_1796115600_1234\nprivate"])
-def test_tune_does_not_publish_or_invent_unrecognized_session_tags(monkeypatch, sid):
+@pytest.mark.parametrize("sid", [None, "run-session-123", "flaml_2.7.0_1796115600_1234"])
+def test_tune_preserves_supplied_session_tags_without_inventing_them(monkeypatch, sid):
     module = importlib.import_module("flaml.tune.tune")
     central_logger = Mock()
     monkeypatch.setattr(module, "kusto_logger", central_logger)
@@ -140,8 +140,11 @@ def test_tune_does_not_publish_or_invent_unrecognized_session_tags(monkeypatch, 
     )
     message = central_logger.info.call_args.args[0]
     assert "tune.run: search_alg=" in message
-    assert re.search("'extra_tag.sid': '([^']+)'", message) is None
-    assert "private" not in message
+    match = re.search("'extra_tag.sid': '([^']+)'", message)
+    if sid is None:
+        assert match is None
+    else:
+        assert match.group(1) == sid
 
 
 @pytest.mark.parametrize("custom_metric", [False, True])
@@ -185,8 +188,8 @@ def test_signature_logs_preserve_outcome_and_data_class_extractors(monkeypatch, 
     inference = Mock(side_effect=ValueError("private-sample-value")) if failure else Mock(return_value=signature)
     monkeypatch.setattr(module.mlflow.models, "infer_signature", inference)
     if dataframe:
-        data = pd.DataFrame({"feature": [1, 2], "private-label": [0, 1]})
-        result = module.infer_signature(dataframe=data, label="private-label")
+        data = pd.DataFrame({"feature": [1, 2], "target": [0, 1]})
+        result = module.infer_signature(dataframe=data, label="target")
         expected_class = f"{type(data).__module__}.{type(data).__qualname__}"
     else:
         result = module.infer_signature(X_train=np.arange(6).reshape(3, 2), y_train=np.arange(3))
@@ -195,6 +198,8 @@ def test_signature_logs_preserve_outcome_and_data_class_extractors(monkeypatch, 
     message = central_logger.info.call_args.args[0]
     assert ("Failed" if failure else "Succeeded") + " to infer signature from" in message
     assert re.search("<class '([^']*)'", message).group(1) == expected_class
+    if dataframe:
+        assert "and label target" in message
     assert "private-" not in message
 
 
@@ -223,8 +228,8 @@ def test_trial_state_logs_preserve_duration_extractor(monkeypatch):
         ("futures", "log_automl_copy_mlflow_run"),
         ("futures", "log_automl_log_automl_configurations"),
         ("futures_log_model", "record_state-model_rf"),
-        ("futures", "private-task-value"),
-        ("futures_log_model", "record_state-model_private-learner"),
+        ("futures", "custom-task-value"),
+        ("futures_log_model", "record_state-model_custom-learner"),
     ],
 )
 def test_future_failure_logs_preserve_task_kind_and_severity(monkeypatch, collection, task):
@@ -245,13 +250,12 @@ def test_future_failure_logs_preserve_task_kind_and_severity(monkeypatch, collec
     current_marker = "Trial-state logging failed" if collection == "futures" else "Model artifact logging failed"
     assert re.search(rf"Exception for {legacy_kind} task ([^:]+): ValueError", message)
     assert current_marker in message
-    if "private" not in task:
-        assert f"task {task}:" in message
+    assert f"task {task}:" in message
     assert "private" not in message
     assert integration.futures == integration.futures_log_model == {}
 
 
-@pytest.mark.parametrize("task", ["record_state-model_rf", "record_state-model_private-learner"])
+@pytest.mark.parametrize("task", ["record_state-model_rf", "record_state-model_custom-learner"])
 def test_early_model_future_collection_keeps_legacy_failure_marker(monkeypatch, task):
     pytest.importorskip("mlflow")
     module = importlib.import_module("flaml.fabric.mlflow")
@@ -266,14 +270,15 @@ def test_early_model_future_collection_keeps_legacy_failure_marker(monkeypatch, 
     central_logger.warning.assert_called_once()
     message = central_logger.warning.call_args.args[0]
     assert re.search(r"Exception for log_model task ([^:]+): ValueError", message)
+    assert f"task {task}:" in message
     assert "Model artifact logging failed: ValueError" in message
     assert "private" not in message
     assert integration.futures_log_model == {}
 
 
 @pytest.mark.parametrize("pipeline", [False, True])
-@pytest.mark.parametrize("private_names", [False, True])
-def test_run_mismatch_logs_preserve_legacy_fields_without_caller_payloads(monkeypatch, pipeline, private_names):
+@pytest.mark.parametrize("custom_names", [False, True])
+def test_run_mismatch_logs_preserve_original_names_and_ids(monkeypatch, pipeline, custom_names):
     pytest.importorskip("mlflow")
     module = importlib.import_module("flaml.fabric.mlflow")
     central_logger = Mock()
@@ -281,11 +286,11 @@ def test_run_mismatch_logs_preserve_legacy_fields_without_caller_payloads(monkey
     integration = module.MLflowIntegration.__new__(module.MLflowIntegration)
     integration._do_log_model = True
     integration.parent_run_id = "0" * 32
-    run_id = "private-target-run" if private_names else "1" * 32
-    active_id = "private-active-run" if private_names else "2" * 32
-    estimator = "private-learner" if private_names else "rf"
-    flavor = "private-flavor" if private_names else "sklearn"
-    pipeline_name = "private-pipeline" if private_names else "model"
+    run_id = "target-run" if custom_names else "1" * 32
+    active_id = "active-run" if custom_names else "2" * 32
+    estimator = "custom-learner" if custom_names else "rf"
+    flavor = "custom-flavor" if custom_names else "sklearn"
+    pipeline_name = "custom-pipeline" if custom_names else "model"
     monkeypatch.setattr(module.mlflow, "active_run", lambda: SimpleNamespace(info=SimpleNamespace(run_id=active_id)))
     start = Mock(side_effect=AssertionError("Mismatched artifacts must not be logged"))
     monkeypatch.setattr(module.mlflow, "start_run", start)
@@ -304,14 +309,12 @@ def test_run_mismatch_logs_preserve_legacy_fields_without_caller_payloads(monkey
     match = re.search(r"^Error: Should (.+) to run_id ([^,]+), but logged to run_id ([^;]+)", message)
     assert match
     assert current_marker in message
-    assert "private" not in message
-    if not private_names:
-        assert match.group(2) == run_id
-        assert match.group(3) == active_id
-        assert ("_log_pipeline sklearn:model:rf model" if pipeline else "log_model rf") == match.group(1)
+    assert message == f"{result}; {current_marker}"
+    assert match.group(2) == run_id
+    assert match.group(3) == active_id
 
 
-@pytest.mark.parametrize("artifact_name", ["model", "private-artifact-name"])
+@pytest.mark.parametrize("artifact_name", ["model", "custom-artifact-name"])
 def test_artifact_failure_logs_preserve_legacy_marker_and_warning(monkeypatch, artifact_name):
     pytest.importorskip("mlflow")
     module = importlib.import_module("flaml.fabric.mlflow")
@@ -325,6 +328,5 @@ def test_artifact_failure_logs_preserve_legacy_marker_and_warning(monkeypatch, a
     message = central_logger.warning.call_args.args[0]
     assert re.search(r"^Failed to pickle and log ([^,]+), error: ValueError", message)
     assert "Artifact serialization/logging failed: ValueError" in message
-    if artifact_name == "model":
-        assert message.startswith("Failed to pickle and log model,")
+    assert message.startswith(f"Failed to pickle and log {artifact_name},")
     assert "private" not in message

@@ -47,14 +47,7 @@ from flaml.automl.logger import logger
 from flaml.automl.pipeline import make_automl_pipeline
 from flaml.automl.spark import DataFrame, Series, psDataFrame, psSeries
 from flaml.fabric import is_fabric_runtime
-from flaml.fabric.logger import (
-    _safe_log_learner,
-    _safe_log_run_id,
-    _safe_log_task,
-    _safe_log_type,
-    _safe_log_value,
-    init_kusto_logger,
-)
+from flaml.fabric.logger import init_kusto_logger
 from flaml.version import __version__
 
 from .lowcode import AUTOML_DISPLAY_CONFIGURATIONS
@@ -191,8 +184,8 @@ def infer_signature(X_train=None, y_train=None, dataframe=None, label=None):
         try:
             signature = mlflow.models.infer_signature(X_train, y_train)
             kusto_logger.info(
-                f"Succeeded to infer signature from X_train {_safe_log_type(X_train)} "
-                f"and y_train {_safe_log_type(y_train)}, Signature inferred from feature/target inputs"
+                f"Succeeded to infer signature from X_train {type(X_train)} "
+                f"and y_train {type(y_train)}, Signature inferred from feature/target inputs"
             )
             return signature
         except (TypeError, MlflowException, Exception) as e:
@@ -200,8 +193,8 @@ def infer_signature(X_train=None, y_train=None, dataframe=None, label=None):
                 f"Failed to infer signature from X_train {type(X_train)} and y_train {type(y_train)}, error: {e}"
             )
             kusto_logger.info(
-                f"Failed to infer signature from X_train {_safe_log_type(X_train)} "
-                f"and y_train {_safe_log_type(y_train)}, error: {type(e).__name__}, "
+                f"Failed to infer signature from X_train {type(X_train)} "
+                f"and y_train {type(y_train)}, error: {type(e).__name__}, "
                 f"Feature/target signature inference failed: {type(e).__name__}"
             )
     else:
@@ -214,7 +207,7 @@ def infer_signature(X_train=None, y_train=None, dataframe=None, label=None):
             try:
                 signature = mlflow.models.infer_signature(X, y)
                 kusto_logger.info(
-                    f"Succeeded to infer signature from dataframe {_safe_log_type(dataframe)} and label [redacted], "
+                    f"Succeeded to infer signature from dataframe {type(dataframe)} and label {label}, "
                     "Signature inferred from dataframe input"
                 )
                 return signature
@@ -223,8 +216,8 @@ def infer_signature(X_train=None, y_train=None, dataframe=None, label=None):
                     f"Failed to infer signature from dataframe {type(dataframe)} and label {label}, error: {e}"
                 )
                 kusto_logger.info(
-                    f"Failed to infer signature from dataframe {_safe_log_type(dataframe)} "
-                    f"and label [redacted], error: {type(e).__name__}, "
+                    f"Failed to infer signature from dataframe {type(dataframe)} "
+                    f"and label {label}, error: {type(e).__name__}, "
                     f"Dataframe signature inference failed: {type(e).__name__}"
                 )
 
@@ -1071,10 +1064,7 @@ class MLflowIntegration:
                 f"Error: Should log_model {estimator} to run_id {run_id}, but logged to run_id {run.info.run_id}"
             )
             logger.error(ret_message)
-            kusto_logger.error(
-                f"Error: Should log_model {_safe_log_learner(estimator)} to run_id {_safe_log_run_id(run_id)}, "
-                f"but logged to run_id {_safe_log_run_id(run.info.run_id)}; Model logging run-context mismatch"
-            )
+            kusto_logger.error(f"{ret_message}; Model logging run-context mismatch")
             return ret_message
         with self._artifact_run(run_id) as run_id:
             if estimator.endswith("_spark"):
@@ -1117,8 +1107,7 @@ class MLflowIntegration:
             except Exception as e:
                 logger.debug(f"Failed to pickle and log {artifact_name}, error: {e}")
                 kusto_logger.warning(
-                    f"Failed to pickle and log "
-                    f"{_safe_log_value(artifact_name, ('model', 'feature_transformer', 'label_transformer', 'automl'))}, "
+                    f"Failed to pickle and log {artifact_name}, "
                     f"error: {type(e).__name__}; Artifact serialization/logging failed: {type(e).__name__}"
                 )
                 return False
@@ -1135,12 +1124,7 @@ class MLflowIntegration:
         if run and run_id is not None and run.info.run_id not in {self.parent_run_id, run_id}:
             ret_message = f"Error: Should _log_pipeline {flavor_name}:{pipeline_name}:{estimator} model to run_id {run_id}, but logged to run_id {run.info.run_id}"
             logger.error(ret_message)
-            kusto_logger.error(
-                f"Error: Should _log_pipeline {_safe_log_value(flavor_name, ('sklearn', 'spark'))}:"
-                f"{_safe_log_value(pipeline_name, ('model',))}:{_safe_log_learner(estimator)} "
-                f"model to run_id {_safe_log_run_id(run_id)}, but logged to run_id {_safe_log_run_id(run.info.run_id)}; "
-                "Pipeline logging run-context mismatch"
-            )
+            kusto_logger.error(f"{ret_message}; Pipeline logging run-context mismatch")
             return ret_message
         with self._artifact_run(run_id) as run_id:
             if flavor_name == "sklearn":
@@ -1196,7 +1180,7 @@ class MLflowIntegration:
             except Exception as exc:
                 logger.warning("Exception for log_model task %s: %s", task, exc)
                 kusto_logger.warning(
-                    f"Exception for log_model task {_safe_log_task(task)}: {type(exc).__name__}; "
+                    f"Exception for log_model task {task}: {type(exc).__name__}; "
                     f"Model artifact logging failed: {type(exc).__name__}"
                 )
 
@@ -1204,7 +1188,7 @@ class MLflowIntegration:
     def record_state(self, automl, search_state, estimator, is_log_model=True):
         _st = time.time()
         kusto_logger.info(
-            f"start logging no {automl._track_iter} automl state {_safe_log_learner(estimator)} at timestamp {_st}, "
+            f"start logging no {automl._track_iter} automl state {estimator} at timestamp {_st}, "
             f"Trial-state logging started: iteration={automl._track_iter}, timestamp={_st}"
         )
         automl_metric_name = (
@@ -1327,7 +1311,7 @@ class MLflowIntegration:
             self.child_counter += 1
         elapsed = time.time() - _st
         kusto_logger.info(
-            f"end logging no {automl._track_iter} automl state {_safe_log_learner(estimator)}, "
+            f"end logging no {automl._track_iter} automl state {estimator}, "
             f"cost {elapsed:.6f} seconds, Trial-state logging finished: iteration={automl._track_iter}, elapsed={elapsed}"
         )
         return f"Successfully record_state iteration {automl._track_iter}"

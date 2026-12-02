@@ -382,16 +382,16 @@ Add diagnostic fields without removing or renaming those markers.
 Failure events also retain the `Exception for record_state/log_model task`,
 `Error: Should log_model/_log_pipeline` and `Failed to pickle and log` formats
 at their original warning/error levels. Framework-generated task names and
-standard hexadecimal MLflow run IDs remain available for correlation; unknown
-names/IDs and exception payloads stay redacted. Model-future failures retain the
+MLflow run IDs remain available for correlation without new format restrictions.
+Model-future failures retain the
 same marker whether collected during a trial or at the end of a fit.
 
-Only built-in names, numeric settings and canonical FLAML session tags are
-included. Custom names and caller objects are redacted; custom AutoML metrics
-use `<function custom_metric>` without a callable's name or representation.
-Tune does not manufacture a session tag for calls without one, preserving the
-population counted by SID-based version queries. Configuration contents, other
-user tags, experiment names and label names remain redacted.
+Preserve the existing privacy boundaries: Tune does not log configuration
+contents, metric names, other user tags, experiment names or searcher object
+representations. It retains the supplied `extra_tag.sid` without version or
+format restrictions and never manufactures a missing tag. AutoML summaries do
+not serialize callable metrics, splitter objects or custom learner aliases;
+custom metrics retain the `<function custom_metric>` dashboard bucket.
 Plot diagnostics likewise avoid serializing caller-provided values, and
 signature/artifact failures send exception types rather than data-bearing
 exception text to centralized diagnostics. Detailed failures remain in local

@@ -32,7 +32,7 @@ from flaml.automl.state import AutoMLState, SearchState
 from flaml.automl.task.factory import task_factory
 
 # TODO check to see when we can remove these
-from flaml.automl.task.task import CLASSIFICATION, NLP_TASKS, RANK, REGRESSION, TS_FORECAST, Task
+from flaml.automl.task.task import CLASSIFICATION, Task
 from flaml.automl.time_series import TimeSeriesDataset
 from flaml.automl.training_log import training_log_reader, training_log_writer
 from flaml.config import (
@@ -47,7 +47,7 @@ from flaml.config import (
 )
 from flaml.default import suggest_learner
 from flaml.fabric import is_fabric_runtime
-from flaml.fabric.logger import _safe_log_learner, _safe_log_task, _safe_log_value, init_kusto_logger
+from flaml.fabric.logger import init_kusto_logger
 from flaml.fabric.telemetry import log_telemetry
 from flaml.tune.spark.utils import check_spark, get_broadcast_data
 from flaml.version import __version__ as flaml_version
@@ -2971,22 +2971,14 @@ class AutoML(BaseEstimator):
         else:
             self._training_log = None
             self._search()
-        metric_names = sklearn_metric_name_set | huggingface_metric_to_mode.keys()
-        metric_names |= {name for names in spark_metric_name_dict.values() for name in names}
-        logged_metric = _safe_log_value(
-            self._state.metric,
-            metric_names,
-            "<function custom_metric>" if callable(self._state.metric) else "custom_metric",
-        )
+        logged_metric = self._state.metric if isinstance(self._state.metric, str) else "<function custom_metric>"
+        logged_split = self._split_type if isinstance(self._split_type, str) else "custom_split"
+        logged_learners = [name if name in task.estimators else "custom_learner" for name in estimator_list]
         kusto_logger.info(
-            f"task: {_safe_log_value(task.name, (*CLASSIFICATION, *REGRESSION, *RANK, *TS_FORECAST, *NLP_TASKS), 'custom_task')}, "
-            f"Data size: {self.data_size_full}, Spark dataframe: {bool(is_spark_dataframe)}, "
-            f"min_sample_size: {_safe_log_value(self._min_sample_size)}, metric: {logged_metric}, "
-            f"max_iter: {_safe_log_value(max_iter)}, "
-            f"Data split method: {_safe_log_value(self._split_type, ('auto', 'uniform', 'stratified', 'time', 'group'), 'custom_split')}, "
-            f"Split ratio: {_safe_log_value(self.split_ratio)}, "
-            f"Evaluation method: {_safe_log_value(eval_method, ('auto', 'cv', 'holdout'))}, "
-            f"List of ML learners in AutoML Run: {[_safe_log_learner(name) for name in estimator_list]}, "
+            f"task: {task}, Data size: {self.data_size_full}, Spark dataframe: {is_spark_dataframe}, "
+            f"min_sample_size: {self._min_sample_size}, metric: {logged_metric}, max_iter: {max_iter}, "
+            f"Data split method: {logged_split}, Split ratio: {self.split_ratio}, Evaluation method: {eval_method}, "
+            f"List of ML learners in AutoML Run: {logged_learners}, "
             f"AutoML search completed: row_count={self.data_size_full}, "
             f"learner_count={len(estimator_list)}, spark_data={bool(is_spark_dataframe)}, "
             f"custom_metric={not isinstance(self._state.metric, str)}, "
@@ -3786,7 +3778,7 @@ class AutoML(BaseEstimator):
                 except Exception as e:
                     logger.warning(f"Exception for log_model task {_task}: {e}")
                     kusto_logger.warning(
-                        f"Exception for log_model task {_safe_log_task(_task)}: {type(e).__name__}; "
+                        f"Exception for log_model task {_task}: {type(e).__name__}; "
                         f"Model artifact logging failed: {type(e).__name__}"
                     )
             for future in as_completed(tuple(self.mlflow_integration.futures)):
@@ -3797,7 +3789,7 @@ class AutoML(BaseEstimator):
                 except Exception as e:
                     logger.warning(f"Exception for record_state task {_task}: {e}")
                     kusto_logger.warning(
-                        f"Exception for record_state task {_safe_log_task(_task)}: {type(e).__name__}; "
+                        f"Exception for record_state task {_task}: {type(e).__name__}; "
                         f"Trial-state logging failed: {type(e).__name__}"
                     )
             t2 = time.perf_counter()
