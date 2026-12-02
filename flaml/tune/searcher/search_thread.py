@@ -81,6 +81,8 @@ class SearchThread:
         self._proposed = set()
         # trials whose proposal was retired while the trial runs another configuration
         self._replaced = set()
+        # completions of trials restored from an older checkpoint whose proposals cannot be told apart
+        self._unattributed = 0
         self.cost_attr = cost_attr
         if search_alg:
             self.space = self._space = search_alg.space  # unflattened space
@@ -92,9 +94,29 @@ class SearchThread:
         self.__dict__.update(state)
         # checkpoints written before proposals were tracked have no such sets: their proposals are not tracked
         # and complete as before
+        legacy = not hasattr(self, "_proposed")
         for name in ("_proposed", "_replaced"):
             if not hasattr(self, name):
                 setattr(self, name, set())
+        if not hasattr(self, "_unattributed"):
+            self._unattributed = 0
+        search_alg = getattr(self, "_search_alg", None)
+        if (
+            legacy
+            and search_alg is not None
+            and not isinstance(search_alg, FLOW2)
+            and not hasattr(search_alg, "_ot_trials")
+            and self.running > 1
+        ):
+            # the initial configuration and a proposal of this search algorithm are outstanding, and the checkpoint
+            # does not say which trial is which: reporting either to the algorithm could hand it a trial it never
+            # proposed, so the completions of these trials are not reported to it
+            self._unattributed = self.running
+            logger.warning(
+                "Checkpoint written before proposals were tracked: %d outstanding trials cannot be attributed to the "
+                "search algorithm, their completions are not reported to it.",
+                self.running,
+            )
         for name in ("obj_best1", "obj_best2"):
             if not FLOW2._valid_objective(getattr(self, name, None)):
                 setattr(self, name, np.inf)
@@ -175,6 +197,10 @@ class SearchThread:
         self._proposed.discard(trial_id)
         replaced = trial_id in self._replaced
         self._replaced.discard(trial_id)
+        if not proposed and not replaced and self._unattributed > 0:
+            # an outstanding trial of an older checkpoint
+            self._unattributed -= 1
+            replaced = True
         optuna_trials = getattr(self._search_alg, "_ot_trials", None)
         if replaced:
             # the proposal of the search algorithm for this trial was retired

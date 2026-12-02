@@ -1,3 +1,8 @@
+import pytest
+
+from flaml.tune.searcher.suggestion import Searcher
+
+
 def test_config_constraint():
     from flaml import tune
 
@@ -428,3 +433,103 @@ def test_blendsearch_restore_of_an_older_checkpoint_completes_an_outstanding_glo
     assert glob.running == baseline - 1
     assert len(_optuna_trials(restored, TrialState.COMPLETE)) == 1
     assert not [t for t in _optuna_trials(restored, TrialState.RUNNING) if t.params == proposal]
+
+
+def _suggest_and_complete(searcher, rounds, first=1):
+    suggested = []
+    for i in range(first, first + rounds):
+        config = searcher.suggest(f"t{i}")
+        suggested.append(None if config is None else config["n"])
+        if config is not None:
+            searcher.on_trial_complete(f"t{i}", {"m": config["n"], "time_total_s": 1, "config": config})
+    return suggested
+
+
+@pytest.mark.parametrize("low_cost", [None, {"n": 3}], ids=["no_low_cost", "low_cost_3"])
+@pytest.mark.parametrize("points", [[{"n": 5}, {"n": 3}], [{"n": 3}, {"n": 5}]], ids=["boundary_first", "boundary_last"])
+def test_cfo_rejected_start_point_does_not_block_local_search(points, low_cost):
+    """a start point rejected by the strict constraint leaves no pending start-point entry behind, so local search
+    is created from the feasible start point instead of restarting from it for ever"""
+    from flaml import CFO, tune
+
+    searcher = CFO(
+        space={"n": tune.randint(0, 11)},
+        metric="m",
+        mode="min",
+        config_constraints=[(lambda config: config["n"], "<", 5)],
+        points_to_evaluate=[dict(point) for point in points],  # the searcher consumes the list it is given
+        low_cost_partial_config=dict(low_cost) if low_cost else None,
+    )
+    suggested = _suggest_and_complete(searcher, 8)
+    assert suggested.count(3) == 1
+    assert 5 not in suggested
+    assert None not in searcher._candidate_start_points.values()
+    assert len(searcher._search_thread_pool) == 2  # the local search thread started from the feasible point
+    assert any(n is not None and n != 3 for n in suggested)
+
+
+class _SingleSlotBackend(Searcher):
+    """A pickleable non-Optuna global search that proposes one configuration at a time and only proposes again
+    after the proposal was completed"""
+
+    def __init__(self, space, proposals):
+        super().__init__(metric="metric", mode="min")
+        self.space = self._space = space
+        self.proposals = list(proposals)
+        self.pending = set()
+        self.completed = []
+
+    def suggest(self, trial_id):
+        if self.pending or not self.proposals:
+            return None
+        self.pending.add(trial_id)
+        return dict(self.proposals.pop(0))
+
+    def on_trial_complete(self, trial_id, result=None, error=False):
+        self.pending.discard(trial_id)
+        self.completed.append((trial_id, error))
+
+
+@pytest.mark.parametrize("legacy", [False, True], ids=["current_format", "legacy_format"])
+@pytest.mark.parametrize("order", [("t1", "t2"), ("t2", "t1")], ids=["init_first", "proposal_first"])
+def test_blendsearch_restore_with_overlapping_custom_backend_never_reports_a_foreign_trial(
+    tmp_path, caplog, legacy, order
+):
+    """the initial trial t1 and a proposal t2 of a custom backend are outstanding when the checkpoint is written;
+    whatever the format, the backend is never handed t1, a trial it did not propose"""
+    import logging
+    import pickle
+
+    from flaml import BlendSearch, tune
+
+    space = {"n": tune.randint(0, 11)}
+    searcher = BlendSearch(
+        space=space,
+        metric="metric",
+        mode="min",
+        points_to_evaluate=[{"n": 0}],
+        global_search_alg=_SingleSlotBackend(space, [{"n": 1}, {"n": 2}]),
+    )
+    assert searcher.suggest("t1") == {"n": 0}
+    assert searcher.suggest("t2") == {"n": 1}
+    path = str(tmp_path / "blendsearch.ckpt")
+    if legacy:
+        _checkpoint_without_lifecycle_sets(searcher, path)
+    else:
+        searcher.save(path)
+    restored = BlendSearch(space=space, metric="metric", mode="min")
+    with caplog.at_level(logging.WARNING, logger="flaml.tune.searcher.search_thread"):
+        restored.restore(path)
+        pickle.loads(pickle.dumps(restored))  # no state is lost by a second round trip
+    thread = restored._search_thread_pool[0]
+    backend = thread._search_alg
+    for trial in order:
+        restored.on_trial_complete(trial, {"metric": 1.0, "config": {"n": 0}, "time_total_s": 1.0})
+    assert "t1" not in [trial for trial, _ in backend.completed]
+    assert thread.running == 0
+    if legacy:
+        # the checkpoint cannot say which outstanding trial the backend proposed: said so, nothing is guessed
+        assert "cannot be attributed" in caplog.text
+        assert backend.completed == []
+    else:
+        assert backend.completed == [("t2", False)] and backend.pending == set()

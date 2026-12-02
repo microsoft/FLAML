@@ -867,14 +867,17 @@ class BlendSearch(Searcher):
             if reward is None:
                 result = self._result.get(config_signature)
                 if result:  # tried before
+                    self._drop_rejected_start_point(trial_id)
                     return
                 elif result is None:  # not tried before
                     if self._violate_config_constriants(config, config_signature):
                         # violate config constraints
+                        self._drop_rejected_start_point(trial_id)
                         return
                     self._result[config_signature] = {}
                     self._trial_signatures[trial_id] = config_signature
                 else:  # running but no result yet
+                    self._drop_rejected_start_point(trial_id)
                     return
             self._init_used = True
             self._trial_proposed_by[trial_id] = 0
@@ -890,6 +893,16 @@ class BlendSearch(Searcher):
                 choice_thread = self._search_thread_pool[self._trial_proposed_by[trial_id]]
                 config[INCUMBENT_RESULT] = choice_thread.best_result
         return config
+
+    def _drop_rejected_start_point(self, trial_id):
+        """A start point that is not evaluated will never complete: it must not keep the other candidate start
+        points from creating the first local search thread."""
+        if not self._candidate_start_points or trial_id not in self._candidate_start_points:
+            return
+        del self._candidate_start_points[trial_id]
+        if len(self._search_thread_pool) < 2 and not self._points_to_evaluate:
+            # this was the last start point still to come: nothing else will trigger the thread creation
+            self._create_thread_from_best_candidate()
 
     def _violate_config_constriants(self, config, config_signature):
         """check if config violates config constraints.
