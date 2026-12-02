@@ -170,10 +170,10 @@ def _wrapped_uint8_zero(depth):
     return value
 
 
-@pytest.mark.parametrize("depth", [1, 7, 8, 9])
+@pytest.mark.parametrize("depth", [1, 7, 8, 9, 65])
 @pytest.mark.parametrize("sign", ["<=", ">="])
 def test_unsigned_zero_wrapped_in_many_object_arrays(depth, sign):
-    # the unwrapping is bounded; a NumPy scalar left at the bound must still become a Python number,
+    # however deep the wrapping, the NumPy scalar inside must become a Python number,
     # or 0 - np.uint8(1) wraps around to 255 under NumPy 2
     score, modified = _modified_score(_wrapped_uint8_zero(depth), sign, 1, score=5.0)
     ref_score, ref_modified = _modified_score(0.0, sign, 1, score=5.0)
@@ -184,7 +184,7 @@ def test_unsigned_zero_wrapped_in_many_object_arrays(depth, sign):
 @pytest.mark.parametrize("sign", ["<=", ">="])
 @pytest.mark.parametrize("wrapped", [False, True], ids=["bare", "in_object_array"])
 def test_masked_metric_value_is_not_read_as_zero(sign, wrapped):
-    # a masked (missing) measurement is not a 0.0: it is neither penalized nor treated as satisfying a threshold
+    # a masked (missing) measurement is not a 0.0: it is not penalized
     masked = _nested_object_array(np.ma.masked) if wrapped else np.ma.masked
     score, modified = _modified_score(masked, sign, 1, score=5.0)
     assert score == 5.0
