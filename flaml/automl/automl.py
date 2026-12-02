@@ -32,7 +32,7 @@ from flaml.automl.state import AutoMLState, SearchState
 from flaml.automl.task.factory import task_factory
 
 # TODO check to see when we can remove these
-from flaml.automl.task.task import CLASSIFICATION, Task
+from flaml.automl.task.task import CLASSIFICATION, NLP_TASKS, RANK, REGRESSION, TS_FORECAST, Task
 from flaml.automl.time_series import TimeSeriesDataset
 from flaml.automl.training_log import training_log_reader, training_log_writer
 from flaml.config import (
@@ -47,7 +47,7 @@ from flaml.config import (
 )
 from flaml.default import suggest_learner
 from flaml.fabric import is_fabric_runtime
-from flaml.fabric.logger import init_kusto_logger
+from flaml.fabric.logger import _safe_log_learner, _safe_log_value, init_kusto_logger
 from flaml.fabric.telemetry import log_telemetry
 from flaml.tune.spark.utils import check_spark, get_broadcast_data
 from flaml.version import __version__ as flaml_version
@@ -523,7 +523,7 @@ class AutoML(BaseEstimator):
         entrypoint = self._settings.setdefault("entrypoint", "code-first")
         if not isinstance(entrypoint, str) or entrypoint not in {"code-first", "low-code"}:
             raise ValueError("entrypoint must be 'code-first' or 'low-code'.")
-        kusto_logger.info(f"AutoML initialized: entrypoint={entrypoint}")
+        kusto_logger.info(f"AutoML entrypoint: {entrypoint}, AutoML initialized: entrypoint={entrypoint}")
         # no budget by default
         settings["time_budget"] = settings.get("time_budget", -1)
         settings["task"] = settings.get("task", "classification")
@@ -2971,7 +2971,22 @@ class AutoML(BaseEstimator):
         else:
             self._training_log = None
             self._search()
+        metric_names = sklearn_metric_name_set | huggingface_metric_to_mode.keys()
+        metric_names |= {name for names in spark_metric_name_dict.values() for name in names}
+        logged_metric = _safe_log_value(
+            self._state.metric,
+            metric_names,
+            "<function custom_metric>" if callable(self._state.metric) else "custom_metric",
+        )
         kusto_logger.info(
+            f"task: {_safe_log_value(task.name, (*CLASSIFICATION, *REGRESSION, *RANK, *TS_FORECAST, *NLP_TASKS), 'custom_task')}, "
+            f"Data size: {self.data_size_full}, Spark dataframe: {bool(is_spark_dataframe)}, "
+            f"min_sample_size: {_safe_log_value(self._min_sample_size)}, metric: {logged_metric}, "
+            f"max_iter: {_safe_log_value(max_iter)}, "
+            f"Data split method: {_safe_log_value(self._split_type, ('auto', 'uniform', 'stratified', 'time', 'group'), 'custom_split')}, "
+            f"Split ratio: {_safe_log_value(self.split_ratio)}, "
+            f"Evaluation method: {_safe_log_value(eval_method, ('auto', 'cv', 'holdout'))}, "
+            f"List of ML learners in AutoML Run: {[_safe_log_learner(name) for name in estimator_list]}, "
             f"AutoML search completed: row_count={self.data_size_full}, "
             f"learner_count={len(estimator_list)}, spark_data={bool(is_spark_dataframe)}, "
             f"custom_metric={not isinstance(self._state.metric, str)}, "

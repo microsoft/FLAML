@@ -3,8 +3,73 @@ import re
 from threading import RLock
 
 from flaml.fabric import is_fabric_runtime
+from flaml.version import __version__
 
 _KUSTO_TABLE_NAME = "SynapseMLLogs"
+_BUILTIN_LEARNERS = {
+    "aft_spark",
+    "arima",
+    "avg",
+    "catboost",
+    "enet",
+    "ets",
+    "extra_tree",
+    "gbt_spark",
+    "glr_spark",
+    "histgb",
+    "holt-winters",
+    "kneighbor",
+    "lassolars",
+    "lgbm",
+    "lgbm_spark",
+    "lr_spark",
+    "lrl1",
+    "lrl2",
+    "naive",
+    "nb_spark",
+    "orbit",
+    "prophet",
+    "rf",
+    "rf_spark",
+    "sarimax",
+    "savg",
+    "sgd",
+    "snaive",
+    "svc",
+    "svc_spark",
+    "tcn",
+    "tft",
+    "transformer",
+    "transformer_ms",
+    "xgb_limitdepth",
+    "xgboost",
+}
+
+
+def _safe_log_value(value, allowed=(), redacted="[redacted]"):
+    if value is None or type(value) in (bool, int, float):
+        return value
+    return value if type(value) is str and value in allowed else redacted
+
+
+def _safe_log_learner(value):
+    return _safe_log_value(value, _BUILTIN_LEARNERS, "custom_learner")
+
+
+def _safe_log_type(value):
+    cls = type(value)
+    if cls.__module__ == "builtins":
+        return f"<class '{cls.__qualname__}'>"
+    if cls.__module__.split(".")[0] in {"numpy", "pandas", "scipy", "pyspark"}:
+        return f"<class '{cls.__module__}.{cls.__qualname__}'>"
+    return "<class 'custom'>"
+
+
+def _safe_log_extra_tag(extra_tag):
+    sid = extra_tag.get("extra_tag.sid") if type(extra_tag) is dict else None
+    if type(sid) is str and re.fullmatch(rf"flaml_{re.escape(__version__)}_[0-9]+_[0-9]{{4}}", sid):
+        return {"extra_tag.sid": sid}
+    return None if extra_tag is None else {}
 
 
 class KustoLogger:

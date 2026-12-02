@@ -30,7 +30,7 @@ else:
 import logging
 
 from flaml.fabric import is_fabric_runtime
-from flaml.fabric.logger import init_kusto_logger
+from flaml.fabric.logger import _safe_log_extra_tag, _safe_log_value, init_kusto_logger
 from flaml.fabric.telemetry import log_telemetry
 from flaml.tune.spark.utils import PySparkOvertimeMonitor, check_spark
 
@@ -794,9 +794,16 @@ def run(
     old_running_trial = _running_trial
     old_training_iteration = _training_iteration
     kusto_logger.info(
+        f"tune.run: search_alg={_safe_log_value(search_alg, ('BlendSearch', 'CFO', 'CFOCat', 'RandomSearch'))}, "
+        f"metric={_safe_log_value(metric, ('loss', 'metric', 'accuracy', 'r2', 'rmse', 'mse', 'mae', 'log_loss', 'f1'))}, "
+        f"mode={_safe_log_value(mode, ('min', 'max'))}, time_budget_s={_safe_log_value(time_budget_s)}, "
+        f"num_samples={_safe_log_value(num_samples)}, automl_info=[redacted], "
+        f"force_cancel={_safe_log_value(force_cancel)}, mlflow_exp_name=[redacted], "
+        f"extra_tag={_safe_log_extra_tag(extra_tag)}, use_spark={_safe_log_value(use_spark)}, "
+        f"verbose={_safe_log_value(verbose)}\nconfig=[redacted], "
         f"tune.run: config_entries={len(config) if isinstance(config, dict) else 0}, "
         f"has_search_alg={search_alg is not None}, custom_metric={callable(metric)}, "
-        f"use_ray={use_ray is True}, use_spark={use_spark is True}"
+        f"use_ray={use_ray is True}"
     )
     if is_log_telemetry_tune and not automl_info and is_fabric_runtime():
         log_telemetry(activity_name="flaml-tune")

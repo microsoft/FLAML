@@ -47,7 +47,7 @@ from flaml.automl.logger import logger
 from flaml.automl.pipeline import make_automl_pipeline
 from flaml.automl.spark import DataFrame, Series, psDataFrame, psSeries
 from flaml.fabric import is_fabric_runtime
-from flaml.fabric.logger import init_kusto_logger
+from flaml.fabric.logger import _safe_log_learner, _safe_log_type, init_kusto_logger
 from flaml.version import __version__
 
 from .lowcode import AUTOML_DISPLAY_CONFIGURATIONS
@@ -183,13 +183,20 @@ def infer_signature(X_train=None, y_train=None, dataframe=None, label=None):
             y_train = None
         try:
             signature = mlflow.models.infer_signature(X_train, y_train)
-            kusto_logger.info("Signature inferred from feature/target inputs")
+            kusto_logger.info(
+                f"Succeeded to infer signature from X_train {_safe_log_type(X_train)} "
+                f"and y_train {_safe_log_type(y_train)}, Signature inferred from feature/target inputs"
+            )
             return signature
         except (TypeError, MlflowException, Exception) as e:
             logger.debug(
                 f"Failed to infer signature from X_train {type(X_train)} and y_train {type(y_train)}, error: {e}"
             )
-            kusto_logger.info(f"Feature/target signature inference failed: {type(e).__name__}")
+            kusto_logger.info(
+                f"Failed to infer signature from X_train {_safe_log_type(X_train)} "
+                f"and y_train {_safe_log_type(y_train)}, error: {type(e).__name__}, "
+                f"Feature/target signature inference failed: {type(e).__name__}"
+            )
     else:
         if dataframe is not None and label is not None:
             X = dataframe.drop(columns=label)
@@ -199,13 +206,20 @@ def infer_signature(X_train=None, y_train=None, dataframe=None, label=None):
                 y = None
             try:
                 signature = mlflow.models.infer_signature(X, y)
-                kusto_logger.info("Signature inferred from dataframe input")
+                kusto_logger.info(
+                    f"Succeeded to infer signature from dataframe {_safe_log_type(dataframe)} and label [redacted], "
+                    "Signature inferred from dataframe input"
+                )
                 return signature
             except (TypeError, MlflowException, Exception) as e:
                 logger.debug(
                     f"Failed to infer signature from dataframe {type(dataframe)} and label {label}, error: {e}"
                 )
-                kusto_logger.info(f"Dataframe signature inference failed: {type(e).__name__}")
+                kusto_logger.info(
+                    f"Failed to infer signature from dataframe {_safe_log_type(dataframe)} "
+                    f"and label [redacted], error: {type(e).__name__}, "
+                    f"Dataframe signature inference failed: {type(e).__name__}"
+                )
 
 
 def update_and_install_requirements(
@@ -1167,7 +1181,10 @@ class MLflowIntegration:
     @time_it
     def record_state(self, automl, search_state, estimator, is_log_model=True):
         _st = time.time()
-        kusto_logger.info(f"Trial-state logging started: iteration={automl._track_iter}, timestamp={_st}")
+        kusto_logger.info(
+            f"start logging no {automl._track_iter} automl state {_safe_log_learner(estimator)} at timestamp {_st}, "
+            f"Trial-state logging started: iteration={automl._track_iter}, timestamp={_st}"
+        )
         automl_metric_name = (
             automl._state.metric if isinstance(automl._state.metric, str) else automl._state.error_metric
         )
@@ -1286,7 +1303,11 @@ class MLflowIntegration:
                 self.manual_run_ids.append(child_run.info.run_id)
                 self.__dict__.setdefault("manual_run_ids_by_iteration", {})[automl._track_iter] = child_run.info.run_id
             self.child_counter += 1
-        kusto_logger.info(f"Trial-state logging finished: iteration={automl._track_iter}, elapsed={time.time() - _st}")
+        elapsed = time.time() - _st
+        kusto_logger.info(
+            f"end logging no {automl._track_iter} automl state {_safe_log_learner(estimator)}, "
+            f"cost {elapsed:.6f} seconds, Trial-state logging finished: iteration={automl._track_iter}, elapsed={elapsed}"
+        )
         return f"Successfully record_state iteration {automl._track_iter}"
 
     @time_it

@@ -373,8 +373,19 @@ value; credentials and training payloads are not configuration metadata.
 The metric-name tag retains its historical spelling: `flaml.meric` publicly and
 `synapseml.flaml.meric` in Fabric. Consumers should use that key, not `*.metric`.
 
-Tune's centralized startup log contains only configuration counts and boolean
-flags, not configuration contents, user tags, metric names, or experiment names.
+Centralized log prefixes and field delimiters are compatibility contracts for
+existing Kusto consumers. Tune retains `tune.run: search_alg=`, `use_spark=`
+and the canonical `extra_tag.sid` format; AutoML retains `AutoML entrypoint:`
+and its task, data size, metric and learner summary. Signature outcomes, trial
+logging durations and `plot_*` markers likewise retain their parseable formats.
+Add diagnostic fields without removing or renaming those markers.
+
+Only built-in names, numeric settings and canonical FLAML session tags are
+included. Custom names and caller objects are redacted; custom AutoML metrics
+use `<function custom_metric>` without a callable's name or representation.
+Tune does not manufacture a session tag for calls without one, preserving the
+population counted by SID-based version queries. Configuration contents, other
+user tags, experiment names and label names remain redacted.
 Plot diagnostics likewise avoid serializing caller-provided values, and
 signature/artifact failures send exception types rather than data-bearing
 exception text to centralized diagnostics. Detailed failures remain in local

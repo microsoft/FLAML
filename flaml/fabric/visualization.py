@@ -23,7 +23,7 @@ except ImportError:
     AutoML = ()
 from flaml.automl.logger import logger
 from flaml.automl.training_log import training_log_reader
-from flaml.fabric.logger import init_kusto_logger
+from flaml.fabric.logger import _safe_log_type, init_kusto_logger
 from flaml.tune.trial import flatten_dict
 from flaml.tune.tune import EA as ExperimentAnalysis
 
@@ -219,7 +219,10 @@ def plot(
         "param_importance": plot_param_importance,
     }
     plot_kind = fig_type if fig_type in plot_func_map else "unsupported"
-    kusto_logger.info(f"Plot requested: type={plot_kind}, option_count={len(kwargs)}")
+    kusto_logger.info(
+        f"plot: result={_safe_log_type(result)}, fig_type={plot_kind}, kwargs=[redacted], "
+        f"Plot requested: type={plot_kind}, option_count={len(kwargs)}"
+    )
     try:
         plot_func = plot_func_map[fig_type]
     except KeyError:
@@ -339,7 +342,10 @@ def plot_parallel_coordinate(
     Returns:
         A `plotly.graph_objs.Figure()` object.
     """
-    kusto_logger.info("Parallel-coordinate plot requested")
+    kusto_logger.info(
+        f"plot_parallel_coordinate: result={_safe_log_type(result)}, learner=[redacted], params=[redacted], "
+        "Parallel-coordinate plot requested"
+    )
     if isinstance(result, AutoML):
         better = _AUTOML_SCORE_MODE
     elif isinstance(result, ExperimentAnalysis):
@@ -389,7 +395,9 @@ def plot_contour(
     Returns:
         A `plotly.graph_objs.Figure()` object.
     """
-    kusto_logger.info("Contour plot requested")
+    kusto_logger.info(
+        f"plot_contour: result={_safe_log_type(result)}, learner=[redacted], params=[redacted], Contour plot requested"
+    )
     if isinstance(result, AutoML):
         better = _AUTOML_SCORE_MODE
     elif isinstance(result, ExperimentAnalysis):
@@ -587,7 +595,9 @@ def plot_slice(result, learner=None, params=None) -> go.Figure:
     Returns:
         A `plotly.graph_objs.Figure()` object.
     """
-    kusto_logger.info("Slice plot requested")
+    kusto_logger.info(
+        f"plot_slice: result={_safe_log_type(result)}, learner=[redacted], params=[redacted], Slice plot requested"
+    )
     hp_df, scores = get_hp_df(result, learner, params)
 
     params = hp_df.columns.tolist()
@@ -645,7 +655,10 @@ def plot_param_importance(result, learner=None, params=None) -> go.Figure:
     Returns:
         A `plotly.graph_objs.Figure()` object.
     """
-    kusto_logger.info("Parameter-importance plot requested")
+    kusto_logger.info(
+        f"plot_param_importance: result={_safe_log_type(result)}, learner=[redacted], params=[redacted], "
+        "Parameter-importance plot requested"
+    )
     importance = get_param_importance(result, learner, params)
 
     if not importance:
