@@ -189,3 +189,49 @@ def test_masked_metric_value_is_not_read_as_zero(sign, wrapped):
     score, modified = _modified_score(masked, sign, 1, score=5.0)
     assert score == 5.0
     assert modified == 5.0
+
+
+@pytest.mark.parametrize("scalar", [np.longdouble(5), np.clongdouble(5), np.float64(5)])
+def test_scalar_without_a_python_equivalent_is_converted_in_one_step(scalar):
+    import threading
+
+    from flaml.tune.searcher.blendsearch import _as_python_number
+
+    # np.longdouble.item() hands back a NumPy scalar again: the conversion must stop there, not loop
+    out = []
+    worker = threading.Thread(target=lambda: out.append(_as_python_number(scalar)), daemon=True)
+    worker.start()
+    worker.join(10)
+    assert not worker.is_alive()
+    assert out[0] == scalar
+
+
+def _masked(data, dtype, shape):
+    return np.ma.masked_array(np.full(shape, data, dtype=dtype), mask=np.ones(shape, dtype=bool))
+
+
+@pytest.mark.parametrize("sign", ["<=", ">="])
+@pytest.mark.parametrize(
+    "missing",
+    [
+        _masked(2.0, float, (1,)),
+        _masked(2.0, float, (1, 1)),
+        _masked(None, object, ()),
+        _masked(None, object, (1,)),
+        np.array([None], dtype=object),
+        np.array(None, dtype=object),
+    ],
+    ids=[
+        "float_1d",
+        "float_2d",
+        "object_0d_none",
+        "object_1d_none",
+        "unmasked_object_1d_none",
+        "unmasked_object_0d_none",
+    ],
+)
+def test_masked_array_metric_value_is_skipped_not_compared(sign, missing):
+    # a still-masked value is a missing measurement: the objective stays the scalar the trial returned
+    score, modified = _modified_score(missing, sign, 1, score=5.0)
+    assert score == 5.0
+    assert modified == 5.0 and type(modified) is float
