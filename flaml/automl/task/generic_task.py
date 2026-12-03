@@ -150,6 +150,16 @@ class GenericTask(Task):
         groups_val=None,
         groups=None,
     ):
+        for features, target, feature_name, target_name in (
+            (X_train_all, y_train_all, "X_train", "y_train"),
+            (X_val, y_val, "X_val", "y_val"),
+        ):
+            if isinstance(features, psDataFrame) and isinstance(target, (np.ndarray, pd.Series, pd.DataFrame)):
+                raise ValueError(
+                    f"{target_name} must be a pyspark.pandas Series when {feature_name} is a "
+                    "pyspark.pandas DataFrame. Mixing local pandas or NumPy targets with Spark features "
+                    "is not supported."
+                )
         if X_train_all is not None and y_train_all is not None:
             assert isinstance(X_train_all, (np.ndarray, pd.DataFrame, psDataFrame)) or issparse(X_train_all), (
                 "X_train_all must be a numpy array, a pandas dataframe, "

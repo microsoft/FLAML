@@ -1194,6 +1194,9 @@ class AutoML(BaseEstimator):
             y_train: A numpy array or series of labels in shape n*1.
                 For tabular tasks, a pandas DataFrame with exactly one column is
                 also accepted and treated as its Series.
+                Local pandas or NumPy targets cannot be paired with pandas-on-Spark features.
+                When X_train is a pandas-on-Spark DataFrame, y_train must be a
+                pandas-on-Spark Series.
             dataframe: A dataframe of training data including label column.
                 For time series forecast tasks, dataframe must be specified and should
                 have at least two columns: timestamp and label, where the first
@@ -2096,6 +2099,9 @@ class AutoML(BaseEstimator):
             y_train: A numpy array or a pandas series of labels in shape (n, ).
                 For tabular tasks, a pandas DataFrame with exactly one column is
                 also accepted and treated as its Series.
+                Local pandas or NumPy targets cannot be paired with pandas-on-Spark features.
+                When X_train is a pandas-on-Spark DataFrame, y_train must be a
+                pandas-on-Spark Series.
             dataframe: A dataframe of training data including label column.
                 For time series forecast tasks, dataframe must be specified and must have
                 at least two columns, timestamp and label, where the first
@@ -2202,6 +2208,8 @@ class AutoML(BaseEstimator):
             y_val: None or a numpy array or a pandas series of validation labels.
                 For tabular tasks, a pandas DataFrame with exactly one column is
                 also accepted and treated as its Series.
+                When X_val is a pandas-on-Spark DataFrame, y_val must be a
+                pandas-on-Spark Series, not a local pandas or NumPy target.
             sample_weight_val: None or a numpy array of the sample weight of
                 validation data of the same shape as y_val.
             groups_val: None or array-like | group labels (with matching length

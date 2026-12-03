@@ -70,6 +70,17 @@ class TestEstimatorsProperty:
 
 
 class TestValidateData:
+    @pytest.mark.parametrize("target_arg", ["y_train", "y_val"])
+    def test_nlp_rejects_single_column_dataframe_targets(self, target_arg):
+        task = GenericTask("seq-classification")
+        X = pd.DataFrame({"text": ["first", "second"]})
+        y = pd.Series([0, 1], name="target")
+        y_train = y.to_frame() if target_arg == "y_train" else y
+        y_val = y.to_frame() if target_arg == "y_val" else y
+
+        with pytest.raises(AssertionError, match=rf"{target_arg}.*must be"):
+            task.validate_data(_make_automl(), _make_state(), X, y_train, None, None, X_val=X, y_val=y_val)
+
     @pytest.mark.parametrize("task_name", ["regression", "seq-classification"])
     @pytest.mark.parametrize("target_arg", ["y_train", "y_val"])
     def test_target_type_guidance_matches_task(self, task_name, target_arg):
