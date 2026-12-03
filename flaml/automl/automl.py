@@ -1474,6 +1474,8 @@ class AutoML(BaseEstimator):
             self._state.data_size = frame.shape
             self._state.data_size_full = len(dataset.train_data)
             self._state.kf = None
+            self._state.holdout_labels = None
+            self._state.native_classes = None
         else:
             if task.is_ts_forecast() and eval_method == "auto" and not explicit_validation:
                 eval_method = "holdout" if best.sample_size < len(self._y_train_all) else "cv"

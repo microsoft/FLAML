@@ -10,7 +10,6 @@ from typing import Callable, Optional, Tuple, TypeVar, Union
 import numpy as np
 from sklearn.ensemble import HistGradientBoostingClassifier
 from sklearn.pipeline import Pipeline
-from xgboost import XGBClassifier
 
 from flaml.automl.data import DataTransformer, group_counts
 from flaml.automl.model import BaseEstimator, LGBMClassifier, TransformersEstimator
@@ -21,6 +20,15 @@ from flaml.automl.spark.utils import len_labels
 from flaml.automl.task.factory import task_factory
 from flaml.automl.task.task import Task
 from flaml.automl.time_series import TimeSeriesDataset
+
+try:
+    from xgboost import XGBClassifier
+except ImportError:
+    XGBClassifier = None
+
+_IMPLICIT_BINARY_CLASSIFIERS = tuple(
+    cls for cls in (HistGradientBoostingClassifier, LGBMClassifier, XGBClassifier) if cls is not None
+)
 
 try:
     from sklearn.metrics import (
@@ -772,10 +780,7 @@ def _align_class_probabilities(predictions, estimator, labels):
         len(classes) == 1
         and probabilities.shape[1] == 2
         and len(np.unique(labels)) > 1
-        and (
-            isinstance(getattr(estimator, "model", estimator), (XGBClassifier, HistGradientBoostingClassifier))
-            or (LGBMClassifier is not None and isinstance(getattr(estimator, "model", estimator), LGBMClassifier))
-        )
+        and isinstance(getattr(estimator, "model", estimator), _IMPLICIT_BINARY_CLASSIFIERS)
     ):
         # Invalid backend rows must not become confident finite predictions.
         probabilities = np.where(
