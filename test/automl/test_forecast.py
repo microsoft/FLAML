@@ -1208,18 +1208,64 @@ def test_sarimax_overlapping_lags_validation():
     assert estimator.params["p"] == (1, 13)
     assert estimator.params["q"] == 2
 
-    # An unrelated ValueError from statsmodels must propagate instead of being
-    # retried or turned into a fallback fit, and the constructor must be
-    # attempted exactly once.
+    # An overlapping sparse order cannot be repaired by clamping, so fit() must
+    # surface statsmodels' error after a single construction attempt, without a
+    # fallback warning or a pointless retry of an order that cannot change.
     from unittest.mock import patch
 
     import statsmodels.tsa.statespace.sarimax as sarimax_module
 
-    side_effect = ValueError("some unrelated statsmodels error")
-    with patch.object(sarimax_module, "SARIMAX", side_effect=side_effect) as constructor:
-        with pytest.raises(ValueError, match="unrelated"):
+    estimator = SARIMAX(task="ts_forecast", **{"p": 1, "d": 0, "q": 1, "P": 1, "D": 0, "Q": 1, "s": 4})
+    estimator.params.update({"p": (1, 4), "q": 0, "P": 1, "Q": 0, "s": 4})
+    with patch.object(sarimax_module, "SARIMAX", wraps=sarimax_module.SARIMAX) as constructor:
+        with pytest.raises(ValueError, match="are in both the seasonal and non-seasonal"):
             estimator.fit(TimeSeriesDataset(data, time_col="ds", target_names="y"))
     constructor.assert_called_once()
+    assert estimator.params["p"] == (1, 4)
+
+    # A mixed residual config: the scalar AR side can be clamped, but the sparse
+    # MA side still overlaps, so the retry fails and the reported orders must
+    # stay unchanged.
+    estimator = SARIMAX(task="ts_forecast", **{"p": 1, "d": 0, "q": 1, "P": 1, "D": 0, "Q": 1, "s": 4})
+    estimator.params.update({"p": 4, "q": (4,), "P": 1, "Q": 1, "s": 4})
+    with pytest.raises(ValueError, match="are in both the seasonal and non-seasonal"):
+        estimator.fit(TimeSeriesDataset(data, time_col="ds", target_names="y"))
+    assert estimator.params["p"] == 4
+    assert estimator.params["q"] == (4,)
+
+
+@pytest.mark.parametrize("stage", ["construction", "fitting"])
+def test_sarimax_unrelated_valueerror_propagates(stage):
+    from unittest.mock import MagicMock, patch
+
+    import statsmodels.tsa.statespace.sarimax as sarimax_module
+
+    from flaml.automl.time_series import SARIMAX, TimeSeriesDataset
+
+    n = 120
+    data = pd.DataFrame(
+        {
+            "ds": pd.date_range(start="2010-01-01", periods=n, freq="MS"),
+            "y": np.sin(np.arange(n) / 4) + np.random.RandomState(2023).randn(n) * 0.1,
+        }
+    )
+    estimator = SARIMAX(task="ts_forecast", **{"p": 1, "d": 0, "q": 1, "P": 1, "D": 0, "Q": 1, "s": 4})
+    if stage == "construction":
+        side_effect = ValueError("some unrelated construction error")
+        with patch.object(sarimax_module, "SARIMAX", side_effect=side_effect) as constructor:
+            with pytest.raises(ValueError, match="unrelated construction"):
+                estimator.fit(TimeSeriesDataset(data, time_col="ds", target_names="y"))
+        constructor.assert_called_once()
+    else:
+        mock_model = MagicMock()
+        mock_model.fit.side_effect = ValueError("some unrelated fitting error")
+        with patch.object(sarimax_module, "SARIMAX", return_value=mock_model) as constructor:
+            with pytest.raises(ValueError, match="unrelated fitting"):
+                estimator.fit(TimeSeriesDataset(data, time_col="ds", target_names="y"))
+        constructor.assert_called_once()
+        mock_model.fit.assert_called_once()
+    # The unrelated error must propagate without retrying or changing the orders.
+    assert (estimator.params["p"], estimator.params["q"]) == (1, 1)
 
 
 if __name__ == "__main__":

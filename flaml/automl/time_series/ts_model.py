@@ -714,7 +714,11 @@ class SARIMAX(StatsModelsEstimator):
             }
             self._clamp_overlapping_orders(fallback)
             p, q = fallback["p"], fallback["q"]
-            self.params["p"], self.params["q"] = p, q
+            if (p, q) == (orig_p, orig_q):
+                # Clamping cannot repair this configuration (e.g. flexible
+                # sparse lag specifications): surface statsmodels' error instead
+                # of retrying an order that cannot change.
+                raise
             logger.warning(
                 "SARIMAX order (%s, %s, %s) with seasonal order %s has lags in both the"
                 " seasonal and non-seasonal AR/MA components (%s); falling back to"
@@ -738,6 +742,8 @@ class SARIMAX(StatsModelsEstimator):
             )
             with suppress_stdout_stderr():
                 model = model.fit()
+            # Commit the reported parameter changes only after the retry succeeded.
+            self.params["p"], self.params["q"] = p, q
         train_time = time.time() - current_time
         self._model = model
         return train_time
