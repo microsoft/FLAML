@@ -70,6 +70,20 @@ class TestEstimatorsProperty:
 
 
 class TestValidateData:
+    @pytest.mark.parametrize("task_name", ["regression", "seq-classification"])
+    @pytest.mark.parametrize("target_arg", ["y_train", "y_val"])
+    def test_target_type_guidance_matches_task(self, task_name, target_arg):
+        task = GenericTask(task_name)
+        X = pd.DataFrame({"feature": ["first", "second"]})
+        y = pd.Series([0, 1])
+        y_train = [0, 1] if target_arg == "y_train" else y
+        y_val = [0, 1] if target_arg == "y_val" else y
+
+        with pytest.raises(AssertionError, match=target_arg) as error:
+            task.validate_data(_make_automl(), _make_state(), X, y_train, None, None, X_val=X, y_val=y_val)
+
+        assert ("single-column pandas DataFrame" in str(error.value)) == (task_name == "regression")
+
     @pytest.mark.parametrize("target_arg", ["y_train", "y_val"])
     def test_single_column_dataframe_target_is_converted_to_series(self, target_arg):
         task = GenericTask("regression")
@@ -107,13 +121,14 @@ class TestValidateData:
         y = pd.Series(values, index=X.index, name="target")
         X_train, X_val = X.iloc[:50], X.iloc[50:]
         y_train, y_val = y.iloc[:50], y.iloc[50:]
-        settings = dict(task=task, estimator_list=["rf"], max_iter=1, n_jobs=1, mlflow_logging=False, verbose=0)
+        settings = dict(task=task, estimator_list=["rf"], max_iter=2, n_jobs=1, mlflow_logging=False, verbose=0)
         series_model = AutoML()
         frame_model = AutoML()
         series_model.fit(X_train, y_train, X_val=X_val, y_val=y_val, **settings)
         frame_model.fit(X_train, y_train.to_frame(), X_val=X_val, y_val=y_val.to_frame(), **settings)
 
         np.testing.assert_array_equal(frame_model.predict(X_val), series_model.predict(X_val))
+        assert np.isfinite(series_model.best_loss)
         assert frame_model.best_loss == pytest.approx(series_model.best_loss)
 
     @pytest.mark.parametrize("input_format", ["numpy", "pandas", "dataframe", "sparse"])

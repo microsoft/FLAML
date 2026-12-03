@@ -161,7 +161,9 @@ class GenericTask(Task):
                 y_train_all = y_train_all.iloc[:, 0]
             assert isinstance(
                 y_train_all, (np.ndarray, pd.Series, psSeries)
-            ), "y_train_all must be a numpy array, a pandas series or a pyspark.pandas series."
+            ), "y_train_all must be a numpy array, a pandas series or a pyspark.pandas series." + (
+                " For tabular tasks, a single-column pandas DataFrame is also accepted." if not self.is_nlp() else ""
+            )
             assert X_train_all.size != 0 and y_train_all.size != 0, "Input data must not be empty."
             if isinstance(X_train_all, np.ndarray) and len(X_train_all.shape) == 1:
                 X_train_all = np.reshape(X_train_all, (X_train_all.size, 1))
@@ -288,8 +290,10 @@ class GenericTask(Task):
                 if y_val.shape[1] != 1:
                     raise ValueError("y_val must have exactly one column when passed as a pandas DataFrame.")
                 y_val = y_val.iloc[:, 0]
-            assert isinstance(y_val, (np.ndarray, pd.Series, psSeries)), (
-                "y_val must be None, a numpy array, a pandas series " "or a pyspark.pandas series."
+            assert isinstance(
+                y_val, (np.ndarray, pd.Series, psSeries)
+            ), "y_val must be None, a numpy array, a pandas series or a pyspark.pandas series." + (
+                " For tabular tasks, a single-column pandas DataFrame is also accepted." if not self.is_nlp() else ""
             )
             assert X_val.size != 0 and y_val.size != 0, (
                 "Validation data are expected to be nonempty. " "Use None for X_val and y_val if no validation data."
