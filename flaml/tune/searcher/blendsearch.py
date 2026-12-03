@@ -716,6 +716,9 @@ class BlendSearch(Searcher):
             self._started_from_given = True
             del self._candidate_start_points[best_trial_id]
             self._create_thread(config, result, self._subspace.get(best_trial_id, self._ls.space))
+            # the start points are used up: CFO resets this flag while it has no local thread, and a start point
+            # that was rejected after that reset must not send the next suggestions back to the initial point
+            self._init_used = True
 
     def _expand_admissible_region(self, lower, upper, space):
         """expand the admissible region for the subspace `space`"""

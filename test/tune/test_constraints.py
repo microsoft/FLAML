@@ -446,7 +446,9 @@ def _suggest_and_complete(searcher, rounds, first=1):
 
 
 @pytest.mark.parametrize("low_cost", [None, {"n": 3}], ids=["no_low_cost", "low_cost_3"])
-@pytest.mark.parametrize("points", [[{"n": 5}, {"n": 3}], [{"n": 3}, {"n": 5}]], ids=["boundary_first", "boundary_last"])
+@pytest.mark.parametrize(
+    "points", [[{"n": 5}, {"n": 3}], [{"n": 3}, {"n": 5}]], ids=["boundary_first", "boundary_last"]
+)
 def test_cfo_rejected_start_point_does_not_block_local_search(points, low_cost):
     """a start point rejected by the strict constraint leaves no pending start-point entry behind, so local search
     is created from the feasible start point instead of restarting from it for ever"""
@@ -491,14 +493,10 @@ class _SingleSlotBackend(Searcher):
         self.completed.append((trial_id, error))
 
 
-@pytest.mark.parametrize("legacy", [False, True], ids=["current_format", "legacy_format"])
 @pytest.mark.parametrize("order", [("t1", "t2"), ("t2", "t1")], ids=["init_first", "proposal_first"])
-def test_blendsearch_restore_with_overlapping_custom_backend_never_reports_a_foreign_trial(
-    tmp_path, caplog, legacy, order
-):
+def test_blendsearch_restore_with_overlapping_custom_backend_never_reports_a_foreign_trial(tmp_path, order):
     """the initial trial t1 and a proposal t2 of a custom backend are outstanding when the checkpoint is written;
-    whatever the format, the backend is never handed t1, a trial it did not propose"""
-    import logging
+    the backend is never handed t1, a trial it did not propose, and is left with no proposal outstanding"""
     import pickle
 
     from flaml import BlendSearch, tune
@@ -514,33 +512,43 @@ def test_blendsearch_restore_with_overlapping_custom_backend_never_reports_a_for
     assert searcher.suggest("t1") == {"n": 0}
     assert searcher.suggest("t2") == {"n": 1}
     path = str(tmp_path / "blendsearch.ckpt")
-    if legacy:
-        _checkpoint_without_lifecycle_sets(searcher, path)
-    else:
-        searcher.save(path)
+    searcher.save(path)
     restored = BlendSearch(space=space, metric="metric", mode="min")
-    with caplog.at_level(logging.WARNING, logger="flaml.tune.searcher.search_thread"):
-        restored.restore(path)
-        pickle.loads(pickle.dumps(restored))  # no state is lost by a second round trip
+    restored.restore(path)
+    restored = pickle.loads(pickle.dumps(restored))  # no state is lost by a second round trip
     thread = restored._search_thread_pool[0]
     backend = thread._search_alg
     for trial in order:
         restored.on_trial_complete(trial, {"metric": 1.0, "config": {"n": 0}, "time_total_s": 1.0})
-    assert "t1" not in [trial for trial, _ in backend.completed]
+    assert backend.completed == [("t2", False)] and backend.pending == set()
     assert thread.running == 0
-    if legacy:
-        # the checkpoint cannot say which outstanding trial the backend proposed: said so, nothing is guessed
-        assert "cannot be attributed" in caplog.text
-        assert backend.completed == []
-    else:
-        assert backend.completed == [("t2", False)] and backend.pending == set()
 
 
-def test_blendsearch_legacy_restore_after_the_initial_trial_reports_every_backend_proposal(tmp_path, caplog):
+def test_blendsearch_restore_of_an_older_checkpoint_with_ambiguous_trials_is_rejected(tmp_path):
+    """an old-format checkpoint with the initial trial and a custom backend's proposal outstanding cannot say which
+    is which: the restore fails instead of returning a backend whose proposal can never be completed"""
+    from flaml import BlendSearch, tune
+
+    space = {"n": tune.randint(0, 11)}
+    searcher = BlendSearch(
+        space=space,
+        metric="metric",
+        mode="min",
+        points_to_evaluate=[{"n": 0}],
+        global_search_alg=_SingleSlotBackend(space, [{"n": 1}, {"n": 2}]),
+    )
+    assert searcher.suggest("t1") == {"n": 0}
+    assert searcher.suggest("t2") == {"n": 1}
+    path = str(tmp_path / "blendsearch.ckpt")
+    _checkpoint_without_lifecycle_sets(searcher, path)
+    restored = BlendSearch(space=space, metric="metric", mode="min")
+    with pytest.raises(ValueError, match="written by an older FLAML version"):
+        restored.restore(path)
+
+
+def test_blendsearch_legacy_restore_after_the_initial_trial_reports_every_backend_proposal(tmp_path):
     """the initial trial is done and two backend proposals are outstanding: nothing is ambiguous, so an old-format
     checkpoint reports both completions to the backend as before (a capacity-limited backend needs them)"""
-    import logging
-
     from flaml import BlendSearch, tune
 
     space = {"n": tune.randint(0, 11)}
@@ -558,11 +566,35 @@ def test_blendsearch_legacy_restore_after_the_initial_trial_reports_every_backen
     path = str(tmp_path / "blendsearch.ckpt")
     _checkpoint_without_lifecycle_sets(searcher, path)
     restored = BlendSearch(space=space, metric="metric", mode="min")
-    with caplog.at_level(logging.WARNING, logger="flaml.tune.searcher.search_thread"):
-        restored.restore(path)
+    restored.restore(path)
     backend = restored._search_thread_pool[0]._search_alg
     for trial in ("t2", "t3"):
         restored.on_trial_complete(trial, {"metric": 1.0, "config": {"n": 1}, "time_total_s": 1.0})
     assert backend.completed == [("t2", False), ("t3", False)]
     assert backend.pending == set()
-    assert "cannot be attributed" not in caplog.text
+
+
+@pytest.mark.parametrize("points", [[{"c": 0}, {"c": 2}], [{"c": 2}, {"c": 0}]], ids=["reject_last", "reject_first"])
+def test_cfo_rejected_last_start_point_leaves_initialization_finished_for_categorical_space(points):
+    """the local thread is created when the last start point is rejected: the initial point is not suggested again
+    and the other feasible choice is reached"""
+    from flaml import CFO, tune
+
+    searcher = CFO(
+        space={"c": tune.choice([0, 1, 2])},
+        metric="m",
+        mode="min",
+        config_constraints=[(lambda config: config["c"], "<", 2)],
+        points_to_evaluate=[dict(point) for point in points],
+        low_cost_partial_config={"c": 0},
+    )
+    suggested = []
+    for i in range(1, 9):
+        config = searcher.suggest(f"t{i}")
+        suggested.append(None if config is None else config["c"])
+        if config is not None:
+            searcher.on_trial_complete(f"t{i}", {"m": config["c"], "time_total_s": 1, "config": config})
+    assert len(searcher._search_thread_pool) == 2
+    assert searcher._init_used
+    assert 1 in suggested
+    assert 2 not in suggested
