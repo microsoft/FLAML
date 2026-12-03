@@ -3748,11 +3748,20 @@ class AutoML(BaseEstimator):
                         iter_hp = getattr(est, "ITER_HP", None)
                         fitted = est.params.get(iter_hp)
                         if isinstance(est, LGBMEstimator) and not est.HAS_CALLBACK:
-                            requested = state.best_config.get(iter_hp, est.DEFAULT_ITER)
-                            # the size the fit was asked for, in the learner's own units: a learner whose
-                            # config2params rescales the size has a different public value, so a fitted size
-                            # that differs from the configuration is a conversion, not a cap
-                            if getattr(est, "_requested_iter", None) != requested:
+                            # the size the fit was asked for, in the learner's own units
+                            requested = getattr(est, "_requested_iter", None)
+                            if iter_hp in state.best_config:
+                                # a learner whose config2params rescales the size has a different public value,
+                                # so a fitted size that differs from the configuration is a conversion, not a cap
+                                if requested != state.best_config[iter_hp]:
+                                    requested = None
+                            elif (
+                                fitted is not None
+                                and requested is not None
+                                and fitted != requested
+                                and not self._size_replays(est, state.best_config, iter_hp, fitted)
+                            ):
+                                # the learner picked the size itself: report a cap only as a size it takes back
                                 requested = None
                         else:
                             requested = None
@@ -3773,6 +3782,18 @@ class AutoML(BaseEstimator):
             if self.mlflow_integration is not None:
                 self.mlflow_integration.log_final_model(self)
         self.wait_futures()
+
+    @staticmethod
+    def _size_replays(est, config, iter_hp, size):
+        """whether the learner turns the size `size`, put into `config`, back into the same size"""
+        probe = {**config, iter_hp: size}
+        n_jobs = est.params.get("n_jobs")
+        if n_jobs is not None:
+            probe.setdefault("n_jobs", n_jobs)
+        try:
+            return est.config2params(probe).get(iter_hp) == size
+        except Exception:
+            return False
 
     def _update_search_state(self, search_state, result, time_used):
         integration = self.mlflow_integration
