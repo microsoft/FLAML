@@ -1192,6 +1192,8 @@ class AutoML(BaseEstimator):
             X_train: A numpy array or dataframe of training data in shape n*m.
                 For time series forecast tasks, the first column of X_train must be the timestamp column (datetime type). Other columns in the dataframe are assumed to be exogenous variables (categorical or numeric).
             y_train: A numpy array or series of labels in shape n*1.
+                For tabular tasks, a pandas DataFrame with exactly one column is
+                also accepted and treated as its Series.
             dataframe: A dataframe of training data including label column.
                 For time series forecast tasks, dataframe must be specified and should
                 have at least two columns: timestamp and label, where the first
@@ -2092,6 +2094,8 @@ class AutoML(BaseEstimator):
                 the dataframe are assumed to be exogenous variables (categorical or numeric).
                 When using ray, X_train can be a ray.ObjectRef.
             y_train: A numpy array or a pandas series of labels in shape (n, ).
+                For tabular tasks, a pandas DataFrame with exactly one column is
+                also accepted and treated as its Series.
             dataframe: A dataframe of training data including label column.
                 For time series forecast tasks, dataframe must be specified and must have
                 at least two columns, timestamp and label, where the first
@@ -2196,6 +2200,8 @@ class AutoML(BaseEstimator):
                 Only valid for sequential search.
             X_val: None or a numpy array or a pandas dataframe of validation data.
             y_val: None or a numpy array or a pandas series of validation labels.
+                For tabular tasks, a pandas DataFrame with exactly one column is
+                also accepted and treated as its Series.
             sample_weight_val: None or a numpy array of the sample weight of
                 validation data of the same shape as y_val.
             groups_val: None or array-like | group labels (with matching length

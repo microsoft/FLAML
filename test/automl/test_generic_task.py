@@ -70,6 +70,52 @@ class TestEstimatorsProperty:
 
 
 class TestValidateData:
+    @pytest.mark.parametrize("target_arg", ["y_train", "y_val"])
+    def test_single_column_dataframe_target_is_converted_to_series(self, target_arg):
+        task = GenericTask("regression")
+        automl = _make_automl()
+        state = _make_state()
+        X = pd.DataFrame({"feature": [1, 2]}, index=[10, 20])
+        y = pd.Series([3, 4], index=X.index, dtype="Int64", name="target")
+        y_train = y.to_frame() if target_arg == "y_train" else y
+        y_val = y.to_frame() if target_arg == "y_val" else y
+
+        task.validate_data(automl, state, X, y_train, None, None, X_val=X, y_val=y_val)
+
+        pd.testing.assert_series_equal(automl._y_train_all, y)
+        pd.testing.assert_series_equal(state.y_val, y)
+
+    @pytest.mark.parametrize("target_arg", ["y_train", "y_val"])
+    @pytest.mark.parametrize("n_columns", [0, 2])
+    def test_dataframe_target_requires_exactly_one_column(self, target_arg, n_columns):
+        task = GenericTask("regression")
+        X = pd.DataFrame({"feature": [1, 2]})
+        y = pd.Series([3, 4])
+        invalid = pd.DataFrame({i: y for i in range(n_columns)}, index=X.index)
+        y_train = invalid if target_arg == "y_train" else y
+        y_val = invalid if target_arg == "y_val" else y
+
+        with pytest.raises(ValueError, match=rf"{target_arg}.*exactly one column"):
+            task.validate_data(_make_automl(), _make_state(), X, y_train, None, None, X_val=X, y_val=y_val)
+
+    @pytest.mark.parametrize("task", ["classification", "regression"])
+    def test_fit_with_single_column_dataframe_targets(self, task):
+        from flaml import AutoML
+
+        X = pd.DataFrame({"feature": np.arange(60)})
+        values = np.where(X["feature"] % 2, "yes", "no") if task == "classification" else X["feature"] * 0.5
+        y = pd.Series(values, index=X.index, name="target")
+        X_train, X_val = X.iloc[:50], X.iloc[50:]
+        y_train, y_val = y.iloc[:50], y.iloc[50:]
+        settings = dict(task=task, estimator_list=["rf"], max_iter=1, n_jobs=1, mlflow_logging=False, verbose=0)
+        series_model = AutoML()
+        frame_model = AutoML()
+        series_model.fit(X_train, y_train, X_val=X_val, y_val=y_val, **settings)
+        frame_model.fit(X_train, y_train.to_frame(), X_val=X_val, y_val=y_val.to_frame(), **settings)
+
+        np.testing.assert_array_equal(frame_model.predict(X_val), series_model.predict(X_val))
+        assert frame_model.best_loss == pytest.approx(series_model.best_loss)
+
     @pytest.mark.parametrize("input_format", ["numpy", "pandas", "dataframe", "sparse"])
     @pytest.mark.parametrize("labels", [[0] * 6, [0, 1, 2] * 2], ids=["single-class", "multiclass"])
     def test_binary_task_rejects_nonbinary_target(self, input_format, labels):

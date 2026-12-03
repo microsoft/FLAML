@@ -155,6 +155,10 @@ class GenericTask(Task):
                 "X_train_all must be a numpy array, a pandas dataframe, "
                 "a Scipy sparse matrix or a pyspark.pandas dataframe."
             )
+            if isinstance(y_train_all, pd.DataFrame) and not self.is_nlp():
+                if y_train_all.shape[1] != 1:
+                    raise ValueError("y_train must have exactly one column when passed as a pandas DataFrame.")
+                y_train_all = y_train_all.iloc[:, 0]
             assert isinstance(
                 y_train_all, (np.ndarray, pd.Series, psSeries)
             ), "y_train_all must be a numpy array, a pandas series or a pyspark.pandas series."
@@ -280,6 +284,10 @@ class GenericTask(Task):
                 "X_val must be None, a numpy array, a pandas dataframe, "
                 "a Scipy sparse matrix or a pyspark.pandas dataframe."
             )
+            if isinstance(y_val, pd.DataFrame) and not self.is_nlp():
+                if y_val.shape[1] != 1:
+                    raise ValueError("y_val must have exactly one column when passed as a pandas DataFrame.")
+                y_val = y_val.iloc[:, 0]
             assert isinstance(y_val, (np.ndarray, pd.Series, psSeries)), (
                 "y_val must be None, a numpy array, a pandas series " "or a pyspark.pandas series."
             )
