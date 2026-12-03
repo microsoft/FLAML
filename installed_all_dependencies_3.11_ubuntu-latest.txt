@@ -35,7 +35,7 @@ cuda-bindings==13.5.0
 cuda-pathfinder==1.9.1
 cuda-toolkit==13.2.2
 cycler==0.12.1
-databricks-sdk==0.171.0
+databricks-sdk==0.172.0
 datasets==5.2.0
 debugpy==1.8.22
 defusedxml==0.7.1
@@ -47,7 +47,7 @@ executing==2.3.0
 fastapi==0.165.0
 fastjsonschema==2.22.3
 filelock==4.3.2
--e git+https://github.com/microsoft/FLAML@10f1f5388731a94a5cc8a51206e7768e98796879#egg=FLAML
+-e git+https://github.com/microsoft/FLAML@7cb62bb63f074d9c49751579181182a2d28ad034#egg=FLAML
 fonttools==4.69.1
 formulaic==1.2.2
 fqdn==1.6.0
@@ -55,7 +55,7 @@ frozenlist==1.8.0
 fsspec==2026.9.0
 gitdb==4.0.12
 GitPython==3.2.1
-google-auth==2.63.1
+google-auth==2.63.2
 graphviz==0.21
 greenlet==3.5.6
 h11==0.16.0
@@ -192,7 +192,7 @@ pytorch-lightning==2.6.6
 PyYAML==6.0.4
 pyzmq==27.3.0
 referencing==0.37.0
-regex==2026.11.30
+regex==2026.12.2
 requests==2.34.2
 rfc3339-validator==0.1.4
 rfc3986-validator==0.1.1
@@ -228,10 +228,10 @@ tomlkit==0.15.3
 torch==2.15.0
 torchmetrics==1.9.0
 torchvision==0.29.2
-tornado==6.6.1
+tornado==6.6.2
 tqdm==4.70.1
 traitlets==5.16.1
-transformers==5.25.0
+transformers==5.25.1
 triton==3.9.0
 truststore==0.10.5
 typer==0.29.3
