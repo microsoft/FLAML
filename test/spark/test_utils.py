@@ -617,12 +617,11 @@ def test_to_pandas_on_spark(capsys):
     assert isinstance(psdf, ps.DataFrame)
 
     spark = SparkSession.builder.getOrCreate()
-    sdf = spark.createDataFrame(pdf)
+    sdf = spark.createDataFrame(pdf).repartition(3)
     psdf = to_pandas_on_spark(sdf)
-    print(psdf)
-    captured = capsys.readouterr()
-    assert captured.out == "   a  b\n0  1  4\n1  2  5\n2  3  6\n"
     assert isinstance(psdf, ps.DataFrame)
+    result = psdf.to_pandas().sort_values(["a", "b"]).reset_index(drop=True)
+    pd.testing.assert_frame_equal(result, pdf)
 
     pds = pd.Series([1, 2, 3])
     pss = to_pandas_on_spark(pds)

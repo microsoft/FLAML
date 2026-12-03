@@ -243,6 +243,10 @@ def test_declared_ray_compatibility_uses_real_worker_ci_profiles():
     setup = next(step for step in job["steps"] if step.get("uses", "").startswith("actions/setup-python@"))
     assert setup["with"]["python-version"] == "3.10"
     install = next(step for step in job["steps"] if step.get("name") == "Install declared Ray compatibility profile")
+    assert 'pandas_constraint="pandas<3"' in install["run"]
+    assert 'pandas_constraint="pandas<2"' in install["run"]
+    assert 'if [ "${{ matrix.ray-version }}" = "1.13.0" ]; then' in install["run"]
+    assert '"$pandas_constraint"' in install["run"]
     assert '"sqlalchemy<2.1"' in install["run"]
     tests = next(step for step in job["steps"] if step.get("name") == "Verify real Ray reporting and trial ownership")
     assert "test/fabric/test_ray_reporting.py" in tests["run"]
