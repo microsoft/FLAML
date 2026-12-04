@@ -22,6 +22,7 @@ from flaml import tune
 from flaml.automl.logger import logger, logger_formatter
 from flaml.automl.ml import (
     _align_class_probabilities,
+    _is_probability_output,
     _validate_resampler,
     huggingface_metric_to_mode,
     sklearn_metric_name_set,
@@ -1111,7 +1112,7 @@ class AutoML(BaseEstimator):
         if (
             self._state.task.name in ("classification", "binary", "multiclass")
             or getattr(self, "_classes", None) is not None
-        ) and not any(pred_kwargs.get(option) for option in ("raw_score", "pred_leaf", "pred_contrib")):
+        ) and _is_probability_output(pred_kwargs):
             # Match the estimator's encoded or native labels to the full class set.
             # Raw scores, leaf indices and feature contributions are not probabilities.
             labels = np.arange(len(self.classes_)) if self._label_transformer else self.classes_

@@ -1,5 +1,7 @@
 import gc
 import pickle
+import subprocess
+import sys
 import weakref
 from types import SimpleNamespace
 
@@ -19,6 +21,7 @@ from flaml.automl.model import (
     SparkGBTEstimator,
     SparkNaiveBayesEstimator,
 )
+from flaml.automl.pipeline import make_automl_pipeline
 from flaml.automl.spark import psDataFrame, psSeries
 from flaml.automl.state import AutoMLState
 from flaml.automl.task.factory import task_factory
@@ -650,7 +653,36 @@ def test_native_sampled_lightgbm_probability_columns(input_mode, missing_class):
     probabilities = automl.predict_proba(X_val)
     np.testing.assert_array_equal(probabilities[:, labels != missing_class], raw)
     np.testing.assert_array_equal(probabilities[:, labels == missing_class], 0)
+    exported = pickle.loads(pickle.dumps(make_automl_pipeline(automl, automl.model)))
+    np.testing.assert_array_equal(exported.classes_, automl.classes_)
+    np.testing.assert_array_equal(exported.predict_proba(X_val), probabilities)
     assert log_loss(y_val, probabilities, labels=automl.classes_) == pytest.approx(automl.best_loss)
+
+    refit_labels = np.where(y_val == missing_class, 1, 2)
+    exported.fit(X_val, refit_labels)
+    np.testing.assert_array_equal(exported.classes_, [1, 2])
+    assert exported.predict_proba(X_val).shape == (len(y_val), 2)
+
+
+@pytest.mark.parametrize("method", ["fit_predict", "fit_transform"])
+def test_exported_pipeline_replaces_native_classes_on_custom_learner_refit(method):
+    from sklearn.discriminant_analysis import LinearDiscriminantAnalysis
+
+    class Classifier(LinearDiscriminantAnalysis):
+        def fit_predict(self, X, y):
+            return self.fit(X, y).predict(X)
+
+    X, y = _three_class_data()
+    automl = AutoML()
+    automl.fit(X, y, skip_transform=True, **SETTINGS)
+    subset = y != 1
+    classifier = Classifier().fit(X[subset], y[subset])
+    pipeline = make_automl_pipeline(automl, classifier)
+    np.testing.assert_array_equal(pipeline.classes_, [0, 1, 2])
+
+    getattr(pipeline, method)(X, np.where(y == 1, 10, 20))
+    np.testing.assert_array_equal(pipeline.classes_, [10, 20])
+    assert pipeline.predict_proba(X).shape == (len(y), 2)
 
 
 @pytest.mark.parametrize("input_mode", ["skip", "sparse"])
@@ -1044,6 +1076,13 @@ def test_sampled_lightgbm_prediction_options(output, input_mode):
         kwargs[output] = True
     raw = automl.model.predict_proba(automl.preprocess(X_val), **kwargs)
     actual = automl.predict_proba(X_val, **kwargs)
+    exported = make_automl_pipeline(automl, automl.model).predict_proba(X_val, **kwargs)
+    if issparse(actual):
+        assert issparse(exported)
+        assert exported.shape == actual.shape
+        assert (exported != actual).nnz == 0
+    else:
+        np.testing.assert_array_equal(exported, actual)
     if output is None:
         assert actual.shape == (X_val.shape[0], len(automl.classes_))
         np.testing.assert_array_equal(actual[:, 0], 1)
@@ -1099,6 +1138,9 @@ def test_public_probabilities_from_sampled_classifier(missing_class, learner):
     np.testing.assert_array_equal(probabilities[:, present_classes], raw)
     np.testing.assert_array_equal(probabilities[:, missing_class], 0)
     np.testing.assert_allclose(probabilities.sum(axis=1), 1)
+    exported = pickle.loads(pickle.dumps(make_automl_pipeline(automl, automl.model)))
+    np.testing.assert_array_equal(exported.classes_, automl.classes_)
+    np.testing.assert_array_equal(exported.predict_proba(X_val), probabilities)
     assert log_loss(labels[y_val], probabilities, labels=automl.classes_) == pytest.approx(automl.best_loss)
     np.testing.assert_array_equal(automl.model.predict_proba(features), raw)
 
@@ -1160,11 +1202,20 @@ def test_unknown_single_class_estimator_keeps_unexpected_probability_width():
     assert ml._align_log_loss_probabilities(raw, estimator, [0, 1, 2]) is raw
 
 
-def test_probability_width_guard_without_lightgbm(monkeypatch):
-    monkeypatch.setattr(ml, "LGBMClassifier", None, raising=False)
-    raw = np.array([[0.2, 0.8]])
-    estimator = SimpleNamespace(classes_=np.array([0]))
-    assert ml._align_log_loss_probabilities(raw, estimator, [0, 1, 2]) is raw
+def test_probability_width_guard_without_lightgbm():
+    code = """
+import sys
+sys.modules["lightgbm"] = None
+from types import SimpleNamespace
+import numpy as np
+from flaml.automl import ml
+
+assert ml.LGBMClassifier is None
+raw = np.array([[0.2, 0.8]])
+estimator = SimpleNamespace(classes_=np.array([0]))
+assert ml._align_log_loss_probabilities(raw, estimator, [0, 1, 2]) is raw
+"""
+    subprocess.run([sys.executable, "-c", code], check=True)
 
 
 @pytest.mark.parametrize(

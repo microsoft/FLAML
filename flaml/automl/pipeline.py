@@ -305,6 +305,8 @@ class AutoMLPipeline(Pipeline):
                 if step.preserve_features and step.task_.is_classification() and transformer is not None:
                     step._target_classes = set(transformer.classes_)
         self.label_transformer_ = transformer
+        # A successful refit replaces the exported learner and its native class axis.
+        self._native_classes = None
 
     @available_if(lambda self: hasattr(self._final_estimator, "fit_predict"))
     def fit_predict(self, X, y=None, **params):
@@ -312,7 +314,15 @@ class AutoMLPipeline(Pipeline):
             raise NotImplementedError(
                 "fit_predict cannot apply target transforms or fit-only resampling; use fit() followed by predict()."
             )
-        return super().fit_predict(X, y, **params)
+        predictions = super().fit_predict(X, y, **params)
+        self._native_classes = None
+        return predictions
+
+    @available_if(lambda self: hasattr(super(AutoMLPipeline, self), "fit_transform"))
+    def fit_transform(self, X, y=None, **params):
+        transformed = super().fit_transform(X, y, **params)
+        self._native_classes = None
+        return transformed
 
     def predict(self, X, **params):
         prediction = super().predict(X, **params)
@@ -345,6 +355,20 @@ class AutoMLPipeline(Pipeline):
             prediction = transformer.inverse_transform(indices)
         return prediction
 
+    @available_if(lambda self: hasattr(self._final_estimator, "predict_proba"))
+    def predict_proba(self, X, **params):
+        from flaml.automl.ml import _align_class_probabilities, _is_probability_output
+
+        probabilities = super().predict_proba(X, **params)
+        if not _is_probability_output(params):
+            return probabilities
+        labels = getattr(self, "_native_classes", None)
+        transformer = getattr(self, "label_transformer_", self.label_transformer)
+        task = getattr(self.steps[0][1], "task_", None)
+        if transformer is not None and getattr(task, "name", None) in ("classification", "binary", "multiclass"):
+            labels = np.arange(len(transformer.classes_))
+        return _align_class_probabilities(probabilities, self._final_estimator, labels)
+
     def score(self, X, y=None, sample_weight=None, **params):
         from flaml.automl.time_series.ts_data import TimeSeriesDataset
 
@@ -356,7 +380,10 @@ class AutoMLPipeline(Pipeline):
     @property
     def classes_(self):
         transformer = getattr(self, "label_transformer_", self.label_transformer)
-        return transformer.classes_ if transformer is not None else super().classes_
+        if transformer is not None:
+            return transformer.classes_
+        native_classes = getattr(self, "_native_classes", None)
+        return native_classes if native_classes is not None else super().classes_
 
 
 class _ForecastFeaturePipeline(Pipeline):
@@ -419,8 +446,9 @@ def make_automl_pipeline(automl, estimator):
         label_transformer = getattr(preprocessor.transformer_, "label_transformer", None)
     if label_transformer is False:
         label_transformer = None
-    return deepcopy(
-        AutoMLPipeline(
-            steps, label_transformer=label_transformer, resampler=getattr(automl._state.task, "_resampler", None)
-        )
+    pipeline = AutoMLPipeline(
+        steps, label_transformer=label_transformer, resampler=getattr(automl._state.task, "_resampler", None)
     )
+    if label_transformer is None:
+        pipeline._native_classes = getattr(automl, "_classes", None)
+    return deepcopy(pipeline)

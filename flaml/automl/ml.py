@@ -766,6 +766,10 @@ def default_cv_score_agg_func(val_loss_folds, log_metrics_folds):
     return metric_to_minimize, metrics_to_log
 
 
+def _is_probability_output(options):
+    return not any(options.get(key) for key in ("raw_score", "pred_leaf", "pred_contrib"))
+
+
 def _align_class_probabilities(predictions, estimator, labels):
     """Match sampled classifiers' probability columns to the supplied label order."""
     if labels is None or isinstance(predictions, (psDataFrame, psSeries)):
