@@ -156,7 +156,15 @@ print(automl.model)
 You can use `automl.model.estimator.feature_importances_` to get the `feature_importances_` for the best model found by automl. See an [example](Examples/AutoML-for-XGBoost#plot-feature-importance).
 
 Packages such as `azureml-interpret` and `sklearn.inspection.permutation_importance` can be used on `automl.model.estimator` to explain the selected model.
-Model explanation is frequently asked and adding a native support may be a good feature. Suggestions/contributions are welcome.
+FLAML 3.0 also provides native interactive plots through `flaml.visualization`,
+including feature importance, optimization history, parallel coordinates,
+contours, slices, timelines, and hyperparameter importance. Install
+`flaml[fabric_python]` for plotting and MLflow dependencies without Spark.
+For history-based AutoML plots outside Fabric, start an MLflow run or enable
+autologging before fitting; `model_history=True` alone does not collect that history.
+See the [visualization example](Use-Cases/Fabric-Integration#mlflow-and-visualization)
+and [runtime contracts](https://github.com/microsoft/FLAML/blob/main/flaml/fabric/README.md)
+for requirements and limitations. SHAP remains available through external packages.
 
 Optimization history can be checked from the [log](Use-Cases/Task-Oriented-AutoML#log-the-trials). You can also [retrieve the log and plot the learning curve](Use-Cases/Task-Oriented-AutoML#plot-learning-curve).
 
