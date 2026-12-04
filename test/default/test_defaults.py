@@ -1,5 +1,6 @@
 import pickle
 import sys
+import warnings
 from copy import deepcopy
 from test._artifact_paths import TEST_DATA_HOME, artifact_path
 
@@ -173,6 +174,37 @@ def test_extratrees():
     regressor.fit(X_train[:100], y_train[:100])
     regressor.predict(X_train)
     print(regressor)
+
+
+@pytest.mark.parametrize("estimator_name", ["RandomForestClassifier", "ExtraTreesClassifier"])
+@pytest.mark.parametrize("feature", ["string", "category", "datetime"])
+def test_forest_classifier_predict_transforms_features_once(estimator_name, feature):
+    import flaml.default
+
+    rng = np.random.RandomState(0)
+    n = 200
+    code = rng.randint(3, size=n)
+    if feature == "datetime":
+        values = pd.to_datetime(np.array(["2024-01-15", "2024-02-15", "2024-03-15"])[code])
+    else:
+        values = np.array(["red", "green", "blue"])[code]
+        if feature == "category":
+            values = pd.Categorical(values)
+    X = pd.DataFrame({"feature": values, "noise": rng.rand(n)})
+    y = pd.Series(np.where(code == 0, "yes", "no"))
+
+    classifier = getattr(flaml.default, estimator_name)(n_estimators=10, n_jobs=1, random_state=0)
+    classifier.fit(X, y)
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        y_pred = classifier.predict(X)
+
+    # sklearn's forest classifiers predict through predict_proba, so both must see the
+    # same once-transformed features.
+    y_proba = classifier.predict_proba(X)
+    np.testing.assert_array_equal(y_pred, classifier.classes_[y_proba.argmax(axis=1)])
+    assert (y_pred == y).mean() > 0.9
+    assert not [w for w in caught if "unseen at fit time" in str(w.message)]
 
 
 def test_lgbm():
