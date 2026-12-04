@@ -30,9 +30,9 @@ jobs:
         # This is required for the pre-commit tests
         shell: pwsh
         run: pip install .
-      - name: Conda list
+      - name: List installed packages
         shell: pwsh
-        run: conda list
+        run: python -m pip list
       - name: Build
         shell: pwsh
         run: |
