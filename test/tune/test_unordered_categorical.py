@@ -62,3 +62,18 @@ def test_cfo_moves_tuple_choice(categories):
     )
     assert all(_same_choice(h, categories) for h in evaluated)
     assert len(set(evaluated)) > 1
+
+
+@pytest.mark.parametrize("make_rng", [np.random.RandomState, random.Random])
+@pytest.mark.parametrize("categories", [["a", "b", "c", "d"], ["gini", "entropy", "log_loss"]])
+def test_denormalize_unordered_categorical_keeps_seeded_draws(categories, make_rng):
+    # with the same seed, plain choices get the same picks as choice(others) did before
+    space = {"h": tune.choice(categories)}
+    add_cost_to_space(space, {}, {})
+    assert not space["h"].ordered
+    reference = categories[0]
+    others = categories[1:]
+    rng, old_rng = make_rng(0), make_rng(0)
+    for _ in range(50):
+        config = denormalize({"h": 0.9}, space, {"h": reference}, {"h": 0.5 / len(categories)}, rng)
+        assert config["h"] == old_rng.choice(others)
