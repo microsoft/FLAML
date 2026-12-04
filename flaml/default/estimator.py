@@ -151,7 +151,9 @@ def flamlize_estimator(super_class, name: str, task: str, alternatives=None):
 
         @wraps(super_class.predict)
         def predict(self, X, *args, **params):
-            if name != "lgbm" or task not in CLASSIFICATION:
+            # lightgbm's classifier and sklearn's forest classifiers implement predict() by
+            # calling self.predict_proba(), which already transforms X.
+            if name not in ("lgbm", "rf", "extra_tree") or task not in CLASSIFICATION:
                 X = self._feature_transformer.transform(X)
             y_pred = super().predict(X, *args, **params)
             if self._label_transformer and y_pred.ndim == 1:
