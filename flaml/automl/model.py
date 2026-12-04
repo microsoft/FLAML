@@ -2466,8 +2466,8 @@ class SGDEstimator(SKLearnEstimator):
             if "l1_ratio" in params:
                 params.pop("l1_ratio")
 
-        # loss = "modified_huber" -> requires epsilon
-        if params.get("loss") != "modified_huber":
+        # loss in ["huber", "epsilon_insensitive", "squared_epsilon_insensitive"] -> requires epsilon
+        if params.get("loss") not in ["huber", "epsilon_insensitive", "squared_epsilon_insensitive"]:
             if "epsilon" in params:
                 params.pop("epsilon")
 
