@@ -405,9 +405,9 @@ def denormalize(
                         ):
                             config_denorm[key] = reference_config[key]
                         else:  # ****random value each time!****
-                            config_denorm[key] = random_state.choice(
-                                [x for x in domain.categories if x != reference_config[key]]
-                            )
+                            others = [x for x in domain.categories if x != reference_config[key]]
+                            # pick an index: choice() on the values would coerce them to one dtype
+                            config_denorm[key] = others[random_state.choice(range(len(others)))]
                     continue
                 # Uniform/LogUniform/Normal/Base
                 sampler = domain.get_sampler()
