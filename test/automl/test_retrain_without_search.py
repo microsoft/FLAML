@@ -515,6 +515,36 @@ def _literal_default_rf():
     return LiteralDefaultRF
 
 
+def test_no_search_capped_explicit_size_is_reported_only_when_the_converter_replays_it():
+    """a learner whose config2params floors the size at 4: a request for 100 trees capped to 1 fits 1 tree, but
+    a configuration saying 1 would be refitted with 4, so best_config keeps the requested 100"""
+    from flaml.automl.model import RandomForestEstimator
+
+    class FlooredRF(RandomForestEstimator):
+        def config2params(self, config: dict) -> dict:
+            params = super().config2params(config)
+            params["n_estimators"] = max(4, params["n_estimators"])
+            return params
+
+    X, y = make_classification(n_samples=200, n_features=6, random_state=0)
+    automl = AutoML()
+    automl.add_learner("floored_rf", FlooredRF)
+    automl.fit(
+        X,
+        y,
+        task="classification",
+        time_budget=1e-6,
+        max_iter=0,
+        starting_points={"floored_rf": [{"n_estimators": 100}]},
+        estimator_list=["floored_rf"],
+        verbose=0,
+    )
+    assert len(automl.model.estimator.estimators_) < 4
+    assert automl.best_config == {"n_estimators": 100}
+    assert automl.best_config_per_estimator["floored_rf"] == {"n_estimators": 100}
+    assert automl.config_history[automl.best_iteration][1] == {"n_estimators": 100}
+
+
 def test_no_search_capped_literal_default_size_is_reported_and_replays():
     """a learner that fills in its own literal size when none is configured: a cap below that size is recorded
     and refitting from the recorded configuration gives the same forest"""
