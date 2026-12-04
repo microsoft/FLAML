@@ -6,7 +6,7 @@ from datetime import datetime
 import numpy as np
 import pytest
 from pandas import DataFrame
-from sklearn.datasets import make_classification
+from sklearn.datasets import make_classification, make_regression
 from sklearn.dummy import DummyClassifier
 
 from flaml.automl.contrib.histgb import HistGradientBoostingEstimator
@@ -17,6 +17,7 @@ from flaml.automl.model import (
     LGBMEstimator,
     LRL2Classifier,
     RandomForestEstimator,
+    SGDEstimator,
     XGBoostEstimator,
 )
 from flaml.automl.time_series import ARIMA, LGBM_TS, Prophet, TimeSeriesDataset
@@ -175,6 +176,14 @@ def test_prep():
     lgbm.predict(X[:2])
     print(lgbm.feature_names_in_)
     print(lgbm.feature_importances_)
+
+
+@pytest.mark.parametrize("loss", ["huber", "epsilon_insensitive", "squared_epsilon_insensitive"])
+def test_sgd_regression_uses_tuned_epsilon(loss):
+    X, y = make_regression(n_samples=100, n_features=4, noise=1.0, random_state=0)
+    sgd = SGDEstimator(task="regression", loss=loss, epsilon=0.01)
+    sgd.fit(X, y)
+    assert sgd.model.epsilon == 0.01
 
 
 if __name__ == "__main__":
