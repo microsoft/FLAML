@@ -18,7 +18,7 @@
   <b>English</b> · <a href="https://github.com/microsoft/FLAML/blob/main/README.zh.md">简体中文</a> · <a href="https://github.com/microsoft/FLAML/blob/main/README.zh-TW.md">繁體中文</a>
 </p>
 
-:fire: FLAML supports AutoML and Hyperparameter Tuning in [Microsoft Fabric Data Science](https://learn.microsoft.com/en-us/fabric/data-science/automated-machine-learning-fabric). In addition, we've introduced Python 3.11+ support, along with a range of new estimators, and comprehensive integration with MLflow—thanks to contributions from the Microsoft Fabric product team.
+:fire: **FLAML 3.0** brings previously Fabric-only features into the public library: tunable feature engineering (AutoFE), exportable scikit-learn pipelines, expanded MLflow integration, and interactive visualization. Public Python and [Microsoft Fabric Data Science](https://learn.microsoft.com/en-us/fabric/data-science/automated-machine-learning-fabric) now share one implementation. Python 3.10–3.14 is supported, with Spark 4.2/4.3 covered on Python 3.14. See [what's new and how to get started](https://microsoft.github.io/FLAML/docs/Use-Cases/Fabric-Integration).
 
 :fire: Heads-up: [AutoGen](https://microsoft.github.io/autogen/) has moved to a dedicated [GitHub repository](https://github.com/microsoft/autogen). FLAML no longer includes the `autogen` module—please use AutoGen directly.
 
@@ -52,6 +52,12 @@ pip install "flaml[automl]"
 
 Find more options in [Installation](https://microsoft.github.io/FLAML/docs/Installation).
 Each of the [`notebook examples`](https://github.com/microsoft/FLAML/tree/main/notebook) may require a specific option to be installed.
+
+For the newly open-sourced features, use `pip install "flaml[autofe]"` for AutoFE,
+or `pip install "flaml[fabric_python]"` for AutoFE, MLflow, and visualization
+without Spark. AutoFE is opt-in; ordinary `flaml[automl]` installations still
+do not require MLflow, Spark, or Fabric services. Existing users should review
+the [3.0 upgrade notes](https://microsoft.github.io/FLAML/docs/Installation#upgrading-from-280-to-30).
 
 ## Quickstart
 
