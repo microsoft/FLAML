@@ -2205,6 +2205,8 @@ class AutoML(BaseEstimator):
             train_time_limit: None or a float of the training time constraint in seconds for each trial.
                 Only valid for sequential search.
             X_val: None or a numpy array or a pandas dataframe of validation data.
+                Except for time series forecasting, if only X_val or y_val is provided,
+                AutoML proceeds without an explicit validation set.
             y_val: None or a numpy array or a pandas series of validation labels.
                 For tabular tasks, a pandas DataFrame with exactly one column is
                 also accepted and treated as its Series.

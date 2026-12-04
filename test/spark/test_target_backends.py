@@ -6,7 +6,7 @@ import pandas as pd
 import pytest
 
 try:
-    import_module("pyspark.pandas")
+    ps = import_module("pyspark.pandas")
 except ImportError:
     pytest.skip("pyspark.pandas is not available", allow_module_level=True)
 
@@ -24,8 +24,9 @@ def spark_targets(dtype_spark):
     original = dtype_spark.conf.get("spark.sql.ansi.enabled")
     dtype_spark.conf.set("spark.sql.ansi.enabled", "false")
     try:
-        frame = to_pandas_on_spark(dtype_spark.sql("SELECT id AS feature, id AS target FROM range(2)"))
-        yield frame[["feature"]], frame["target"]
+        with ps.option_context("compute.default_index_type", "distributed-sequence"):
+            frame = to_pandas_on_spark(dtype_spark.sql("SELECT id AS feature, id AS target FROM range(2)"))
+            yield frame[["feature"]], frame["target"]
     finally:
         dtype_spark.conf.set("spark.sql.ansi.enabled", original)
 
