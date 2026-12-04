@@ -26,6 +26,22 @@ def requirements_for(extra, python_version="3.13", machine="AMD64", platform="wi
     }
 
 
+def test_release_deploy_lists_packages_without_conda():
+    import subprocess
+    import sys
+
+    yaml = pytest.importorskip("yaml")
+    workflow = Path(__file__).resolve().parents[1] / ".github" / "workflows" / "CD.yml"
+    steps = yaml.safe_load(workflow.read_text(encoding="utf-8"))["jobs"]["deploy"]["steps"]
+    names = [step.get("name") for step in steps]
+    index = names.index("List installed packages")
+    assert names.index("Install from source") < index < names.index("Build") < names.index("Publish to PyPI")
+    assert steps[index]["run"] == "python -m pip list"
+    result = subprocess.run([sys.executable, "-m", "pip", "list"], capture_output=True, text=True, timeout=60)
+    assert result.returncode == 0, result.stderr
+    assert "Package" in result.stdout
+
+
 def test_public_install_dependencies_stay_optional():
     assert set(requirements_for("")) == {"numpy"}
     assert not {"mlflow", "mlflow-skinny", "pyspark", "synapseml"} & requirements_for("automl").keys()
