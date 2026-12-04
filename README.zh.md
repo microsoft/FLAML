@@ -15,7 +15,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/microsoft/FLAML/blob/main/README.md">English</a> · <b>简体中文</b>
+  <a href="https://github.com/microsoft/FLAML/blob/main/README.md">English</a> · <b>简体中文</b> · <a href="https://github.com/microsoft/FLAML/blob/main/README.zh-TW.md">繁體中文</a>
 </p>
 
 :fire: **FLAML 3.0** 将此前仅在 Fabric 中提供的功能引入公共库：可调优的自动特征工程（AutoFE）、可导出的 scikit-learn 流水线、更完整的 MLflow 集成和交互式可视化。公共 Python 环境与 [Microsoft Fabric Data Science](https://learn.microsoft.com/zh-cn/fabric/data-science/automated-machine-learning-fabric) 现已使用同一份实现。支持 Python 3.10–3.14，并在 Python 3.14 上测试 Spark 4.2/4.3。请参阅[新功能与入门指南（英文）](https://microsoft.github.io/FLAML/docs/Use-Cases/Fabric-Integration)。
