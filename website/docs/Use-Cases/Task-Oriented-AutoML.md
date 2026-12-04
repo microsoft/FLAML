@@ -44,6 +44,14 @@ especially when Spark estimators are involved.
 
 If users provide the minimal inputs only, `AutoML` uses the default settings for optimization metric, estimator list etc.
 
+FLAML 3.0 adds opt-in [tunable feature engineering and pipeline export](Fabric-Integration#tunable-feature-engineering-and-pipeline-export),
+plus [MLflow integration and visualization](Fabric-Integration#mlflow-and-visualization)
+shared with Microsoft Fabric. These features can also be used in ordinary Python environments.
+
+An explicit `task="binary"` requires exactly two observed target classes and now
+raises a `ValueError` before search otherwise. Use `task="classification"` for
+automatic binary/multiclass inference, or `task="multiclass"` for multiclass targets.
+
 ## Customize AutoML.fit()
 
 ### Optimization metric
