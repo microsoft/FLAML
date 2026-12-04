@@ -14,6 +14,29 @@ or conda:
 conda install flaml -c conda-forge
 ```
 
+### Upgrading from 2.8.0 to 3.0
+
+FLAML 3.0 consolidates the previously separate Fabric implementation into the
+public library. See the [feature guide](Use-Cases/Fabric-Integration) for examples
+and a summary of changes since 2.8.0.
+
+Upgrade with the optional dependencies your workload needs, for example:
+
+```bash
+python -m pip install --upgrade "flaml[automl]"
+```
+
+The base package still requires only NumPy. AutoFE remains off unless explicitly
+enabled, and the AutoML extra does not require MLflow, Spark, or Fabric services.
+Inside Fabric, runtime detection enables model retention and, when MLflow is
+installed, trial-history collection. Explicit `model_history=False` and
+`mlflow_logging=False` opt out of those features. Set `FLAML_FABRIC_RUNTIME=false`
+before importing FLAML to select public runtime defaults instead.
+
+Python 3.10 through 3.14 is supported. For Python 3.14+ Spark environments,
+follow the [Spark backend migration instructions](#distributed-tuning) below
+before upgrading an existing `joblibspark` installation.
+
 ### Optional Dependencies
 
 #### [Task-oriented AutoML](Use-Cases/Task-Oriented-AutoML)
@@ -42,6 +65,8 @@ requiring Spark. Use `flaml[synapse]` for the Spark profile. Ordinary
 `flaml[automl]` installations do not require MLflow or Fabric services.
 See the [runtime contracts](https://github.com/microsoft/FLAML/blob/main/flaml/fabric/README.md)
 for detection, explicit overrides, and logging opt-outs.
+The [Fabric integration guide](Use-Cases/Fabric-Integration) includes examples
+that also run outside Fabric.
 
 #### Extra learners/models
 
