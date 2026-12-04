@@ -793,6 +793,9 @@ def group_split_codes(groups):
     if any(base.__module__.startswith("pyspark.pandas.") for base in type(groups).__mro__):
         return groups
     labels = _group_label_array(groups)
+    if labels.dtype != object:
+        # numeric and string arrays can always be ordered: skip the sort probe (this runs for every evaluated config)
+        return groups
     try:
         np.unique(labels)
     except TypeError:

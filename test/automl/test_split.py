@@ -870,5 +870,26 @@ def test_object():
     automl.fit(X, y, **automl_settings)
 
 
+@pytest.mark.parametrize(
+    "labels", [np.array([2, 2, 1, 1, 3]), np.array(["b", "b", "a", "a", "c"]), np.array([1.5, 1.5, 2.5])]
+)
+def test_group_split_codes_do_not_sort_labels_of_a_sortable_dtype(monkeypatch, labels):
+    """only object labels can fail to be ordered, so the other dtypes are returned without a uniqueness pass"""
+    import flaml.automl.data as data
+
+    def fail(*args, **kwargs):
+        raise AssertionError("np.unique must not run for a non-object label array")
+
+    monkeypatch.setattr(data.np, "unique", fail)
+    assert data.group_split_codes(labels) is labels
+
+
+def test_group_split_codes_still_recode_unorderable_object_labels():
+    from flaml.automl.data import group_split_codes
+
+    assert group_split_codes(np.asarray([0, 0, "0"], dtype=object)).tolist() == [0, 0, 1]
+    assert group_split_codes(np.asarray(["b", "a", "b"], dtype=object)).tolist() == ["b", "a", "b"]
+
+
 if __name__ == "__main__":
     test_groups_for_classification_task()
