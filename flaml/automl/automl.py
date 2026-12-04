@@ -138,6 +138,27 @@ _AUTOML_SETTING_KEYS = frozenset(
 )
 
 
+def _release_validation_caches(method):
+    @wraps(method)
+    def wrapped(self, *args, **kwargs):
+        previous = getattr(self, "_validation_cache_scope", None)
+        caches = []
+        self._validation_cache_scope = caches
+        try:
+            return method(self, *args, **kwargs)
+        finally:
+            self.__dict__.pop("_validation_cache_scope", None)
+            if previous is not None:
+                self._validation_cache_scope = previous
+            for frame in reversed(caches):
+                try:
+                    frame.unpersist()
+                except Exception:
+                    logger.exception("Failed to release Spark cache after AutoML training.")
+
+    return wrapped
+
+
 def _restore_mlflow_after_fit(fit):
     @wraps(fit)
     def wrapped(self, *args, **kwargs):
@@ -1153,6 +1174,7 @@ class AutoML(BaseEstimator):
         )
         return estimator
 
+    @_release_validation_caches
     def retrain_from_log(
         self,
         log_file_name,
@@ -2025,6 +2047,7 @@ class AutoML(BaseEstimator):
         )
         self.data_size_full = self._state.data_size_full
 
+    @_release_validation_caches
     @_restore_mlflow_after_fit
     def fit(
         self,
@@ -2205,8 +2228,8 @@ class AutoML(BaseEstimator):
             train_time_limit: None or a float of the training time constraint in seconds for each trial.
                 Only valid for sequential search.
             X_val: None or a numpy array or a pandas dataframe of validation data.
-                Except for time series forecasting, if only X_val or y_val is provided,
-                AutoML proceeds without an explicit validation set.
+                Except for time series forecasting, provide X_val and y_val together.
+                Validation weights and groups require this explicit validation set.
             y_val: None or a numpy array or a pandas series of validation labels.
                 For tabular tasks, a pandas DataFrame with exactly one column is
                 also accepted and treated as its Series.
@@ -2471,13 +2494,18 @@ class AutoML(BaseEstimator):
                         used by TemporalFusionTransformerEstimator and TCNEstimator.
         """
 
+        task = task or self._settings.get("task")
+        if isinstance(task, str):
+            task = task_factory(task, X_train, y_train)
+        if not task.is_ts_forecast():
+            if (X_val is None) != (y_val is None):
+                raise ValueError("X_val and y_val must be provided together.")
+            if X_val is None and (sample_weight_val is not None or groups_val is not None):
+                raise ValueError("Validation weights and groups require both X_val and y_val.")
         kusto_logger.info("AutoML.fit() called.")
         for name in ("estimator_signature", "pipeline_signature"):
             self.__dict__.pop(name, None)
         self._state._start_time_flag = self._start_time_flag = time.time()
-        task = task or self._settings.get("task")
-        if isinstance(task, str):
-            task = task_factory(task, X_train, y_train)
         self._state.task = task
         self._state.task.time_col = time_col
         self._estimator_type = "classifier" if task.is_classification() else "regressor"

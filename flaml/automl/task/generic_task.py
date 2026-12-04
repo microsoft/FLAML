@@ -150,191 +150,218 @@ class GenericTask(Task):
         groups_val=None,
         groups=None,
     ):
-        for features, target, feature_name, target_name in (
-            (X_train_all, y_train_all, "X_train", "y_train"),
-            (X_val, y_val, "X_val", "y_val"),
-        ):
-            if isinstance(features, psDataFrame) and target is not None and not isinstance(target, psSeries):
-                raise ValueError(
-                    f"{target_name} must be a pyspark.pandas Series when {feature_name} is a "
-                    "pyspark.pandas DataFrame. Select the target column as a pyspark.pandas Series."
+        cached_frames = []
+
+        def cache(frame):
+            spark_frame = frame._internal.resolved_copy.spark_frame
+            level = spark_frame.storageLevel
+            already_cached = level.useMemory or level.useDisk or level.useOffHeap
+            if not already_cached:
+                cached_frames.append(spark_frame)
+            return frame.spark.cache()
+
+        try:
+            for features, target, feature_name, target_name in (
+                (X_train_all, y_train_all, "X_train", "y_train"),
+                (X_val, y_val, "X_val", "y_val"),
+            ):
+                if isinstance(features, psDataFrame) and target is not None and not isinstance(target, psSeries):
+                    raise ValueError(
+                        f"{target_name} must be a pyspark.pandas Series when {feature_name} is a "
+                        "pyspark.pandas DataFrame. Select the target column as a pyspark.pandas Series."
+                    )
+            if X_train_all is not None and y_train_all is not None:
+                assert isinstance(X_train_all, (np.ndarray, pd.DataFrame, psDataFrame)) or issparse(X_train_all), (
+                    "X_train_all must be a numpy array, a pandas dataframe, "
+                    "a Scipy sparse matrix or a pyspark.pandas dataframe."
                 )
-        if X_train_all is not None and y_train_all is not None:
-            assert isinstance(X_train_all, (np.ndarray, pd.DataFrame, psDataFrame)) or issparse(X_train_all), (
-                "X_train_all must be a numpy array, a pandas dataframe, "
-                "a Scipy sparse matrix or a pyspark.pandas dataframe."
-            )
-            if isinstance(y_train_all, pd.DataFrame) and not self.is_nlp():
-                if y_train_all.shape[1] != 1:
-                    raise ValueError("y_train must have exactly one column when passed as a pandas DataFrame.")
-                y_train_all = y_train_all.iloc[:, 0]
-            assert isinstance(
-                y_train_all, (np.ndarray, pd.Series, psSeries)
-            ), "y_train_all must be a numpy array, a pandas series or a pyspark.pandas series." + (
-                " For tabular tasks, a single-column pandas DataFrame is also accepted." if not self.is_nlp() else ""
-            )
-            assert X_train_all.size != 0 and y_train_all.size != 0, "Input data must not be empty."
-            if isinstance(X_train_all, np.ndarray) and len(X_train_all.shape) == 1:
-                X_train_all = np.reshape(X_train_all, (X_train_all.size, 1))
-            if isinstance(y_train_all, np.ndarray):
-                y_train_all = y_train_all.flatten()
-            assert X_train_all.shape[0] == y_train_all.shape[0], "# rows in X_train must match length of y_train."
-            if isinstance(X_train_all, psDataFrame):
-                X_train_all = X_train_all.spark.cache()  # cache data to improve compute speed
-                y_train_all = y_train_all.to_frame().spark.cache()[y_train_all.name]
-                logger.debug(f"X_train_all and y_train_all cached, shape of X_train_all: {X_train_all.shape}")
-            automl._df = isinstance(X_train_all, (pd.DataFrame, psDataFrame))
-            automl._nrow, automl._ndim = X_train_all.shape
-            if self.is_ts_forecast():
-                X_train_all = pd.DataFrame(X_train_all) if isinstance(X_train_all, np.ndarray) else X_train_all
-                X_train_all, y_train_all = self._validate_ts_data(X_train_all, y_train_all)
-            X, y = X_train_all, y_train_all
-        elif dataframe is not None and label is not None:
-            assert isinstance(
-                dataframe, (pd.DataFrame, psDataFrame)
-            ), "dataframe must be a pandas DataFrame or a pyspark.pandas DataFrame."
-            assert (
-                label in dataframe.columns
-            ), f"The provided label column name `{label}` doesn't exist in the provided dataframe."
-            if isinstance(dataframe, psDataFrame):
-                dataframe = dataframe.spark.cache()  # cache data to improve compute speed
-                logger.debug(f"dataframe cached, shape of dataframe: {dataframe.shape}")
-            automl._df = True
-            if self.is_ts_forecast():
-                dataframe = self._validate_ts_data(dataframe)
-            # TODO: to support pyspark.sql.DataFrame and pure dataframe mode
-            X = dataframe.drop(columns=label)
-            automl._nrow, automl._ndim = X.shape
-            y = dataframe[label]
-        else:
-            raise ValueError("either X_train+y_train or dataframe+label are required")
+                if isinstance(y_train_all, pd.DataFrame) and not self.is_nlp():
+                    if y_train_all.shape[1] != 1:
+                        raise ValueError("y_train must have exactly one column when passed as a pandas DataFrame.")
+                    y_train_all = y_train_all.iloc[:, 0]
+                assert isinstance(
+                    y_train_all, (np.ndarray, pd.Series, psSeries)
+                ), "y_train_all must be a numpy array, a pandas series or a pyspark.pandas series." + (
+                    " For tabular tasks, a single-column pandas DataFrame is also accepted."
+                    if not self.is_nlp()
+                    else ""
+                )
+                assert X_train_all.size != 0 and y_train_all.size != 0, "Input data must not be empty."
+                if isinstance(X_train_all, np.ndarray) and len(X_train_all.shape) == 1:
+                    X_train_all = np.reshape(X_train_all, (X_train_all.size, 1))
+                if isinstance(y_train_all, np.ndarray):
+                    y_train_all = y_train_all.flatten()
+                assert X_train_all.shape[0] == y_train_all.shape[0], "# rows in X_train must match length of y_train."
+                if isinstance(X_train_all, psDataFrame):
+                    X_train_all = cache(X_train_all)  # cache data to improve compute speed
+                    y_train_all = cache(y_train_all.to_frame())[y_train_all.name]
+                    logger.debug(f"X_train_all and y_train_all cached, shape of X_train_all: {X_train_all.shape}")
+                automl._df = isinstance(X_train_all, (pd.DataFrame, psDataFrame))
+                automl._nrow, automl._ndim = X_train_all.shape
+                if self.is_ts_forecast():
+                    X_train_all = pd.DataFrame(X_train_all) if isinstance(X_train_all, np.ndarray) else X_train_all
+                    X_train_all, y_train_all = self._validate_ts_data(X_train_all, y_train_all)
+                X, y = X_train_all, y_train_all
+            elif dataframe is not None and label is not None:
+                assert isinstance(
+                    dataframe, (pd.DataFrame, psDataFrame)
+                ), "dataframe must be a pandas DataFrame or a pyspark.pandas DataFrame."
+                assert (
+                    label in dataframe.columns
+                ), f"The provided label column name `{label}` doesn't exist in the provided dataframe."
+                if isinstance(dataframe, psDataFrame):
+                    dataframe = cache(dataframe)  # cache data to improve compute speed
+                    logger.debug(f"dataframe cached, shape of dataframe: {dataframe.shape}")
+                automl._df = True
+                if self.is_ts_forecast():
+                    dataframe = self._validate_ts_data(dataframe)
+                # TODO: to support pyspark.sql.DataFrame and pure dataframe mode
+                X = dataframe.drop(columns=label)
+                automl._nrow, automl._ndim = X.shape
+                y = dataframe[label]
+            else:
+                raise ValueError("either X_train+y_train or dataframe+label are required")
 
-        if self.is_binary():
-            num_classes = len_labels(y)
-            if num_classes != 2:
-                raise ValueError(
-                    f"task='binary' requires exactly 2 distinct target classes, but found {num_classes}. "
-                    "For multiclass targets, use task='multiclass' or task='classification'."
+            if self.is_binary():
+                num_classes = len_labels(y)
+                if num_classes != 2:
+                    raise ValueError(
+                        f"task='binary' requires exactly 2 distinct target classes, but found {num_classes}. "
+                        "For multiclass targets, use task='multiclass' or task='classification'."
+                    )
+
+            # check the validity of input dimensions for NLP tasks, so need to check _is_nlp_task not estimator
+            if self.is_nlp():
+                from flaml.automl.nlp.utils import is_a_list_of_str
+
+                is_all_str = True
+                is_all_list = True
+                for column in X.columns:
+                    assert X[column].dtype.name in (
+                        "object",
+                        "string",
+                        "str",
+                    ), "If the task is an NLP task, X can only contain text columns"
+                    for _, each_cell in X[column].items():
+                        if each_cell is not None:
+                            is_str = isinstance(each_cell, str)
+                            is_list_of_int = isinstance(each_cell, list) and all(isinstance(x, int) for x in each_cell)
+                            is_list_of_str = is_a_list_of_str(each_cell)
+                            if self.is_token_classification():
+                                assert is_list_of_str, (
+                                    "For the token-classification task, the input column needs to be a list of string,"
+                                    "instead of string, e.g., ['EU', 'rejects','German', 'call','to','boycott','British','lamb','.',].",
+                                    "For more examples, please refer to test/nlp/test_autohf_tokenclassification.py",
+                                )
+                            else:
+                                assert is_str or is_list_of_int, (
+                                    "Each column of the input must either be str (untokenized) "
+                                    "or a list of integers (tokenized)"
+                                )
+                            is_all_str &= is_str
+                            is_all_list &= is_list_of_int or is_list_of_str
+                assert is_all_str or is_all_list, (
+                    "Currently FLAML only supports two modes for NLP: either all columns of X are string (non-tokenized), "
+                    "or all columns of X are integer ids (tokenized)"
+                )
+            if isinstance(X, psDataFrame):
+                # TODO: support pyspark.pandas dataframe in DataTransformer
+                automl._skip_transform = True
+            self._autofe_enabled = (
+                getattr(automl, "_featurization", "off") != "off"
+                and not self.is_nlp()
+                and not issparse(X)
+                and not isinstance(X, psDataFrame)
+            )
+            self._preprocess_for_autofe = self._autofe_enabled and not automl._skip_transform
+            if automl._skip_transform or issparse(X_train_all):
+                automl._transformer = automl._label_transformer = False
+                automl._X_train_all, automl._y_train_all = X, y
+            else:
+                from flaml.automl.data import DataTransformer
+
+                automl._transformer = DataTransformer()
+
+                (
+                    automl._X_train_all,
+                    automl._y_train_all,
+                ) = automl._transformer.fit_transform(X, y, self, transform_features=not self._preprocess_for_autofe)
+                automl._label_transformer = automl._transformer.label_transformer
+                if self.is_token_classification():
+                    if hasattr(automl._label_transformer, "label_list"):
+                        state.fit_kwargs.update({"label_list": automl._label_transformer.label_list})
+                    elif "label_list" not in state.fit_kwargs:
+                        for each_fit_kwargs in state.fit_kwargs_by_estimator.values():
+                            assert (
+                                "label_list" in each_fit_kwargs
+                            ), "For the token-classification task, you must either (1) pass token labels; or (2) pass id labels and the label list. "
+                            "Please refer to the documentation for more details: https://microsoft.github.io/FLAML/docs/Examples/AutoML-NLP#a-simple-token-classification-example"
+                automl._feature_names_in_ = (
+                    automl._X_train_all.columns.to_list() if hasattr(automl._X_train_all, "columns") else None
                 )
 
-        # check the validity of input dimensions for NLP tasks, so need to check _is_nlp_task not estimator
-        if self.is_nlp():
-            from flaml.automl.nlp.utils import is_a_list_of_str
-
-            is_all_str = True
-            is_all_list = True
-            for column in X.columns:
-                assert X[column].dtype.name in (
-                    "object",
-                    "string",
-                    "str",
-                ), "If the task is an NLP task, X can only contain text columns"
-                for _, each_cell in X[column].items():
-                    if each_cell is not None:
-                        is_str = isinstance(each_cell, str)
-                        is_list_of_int = isinstance(each_cell, list) and all(isinstance(x, int) for x in each_cell)
-                        is_list_of_str = is_a_list_of_str(each_cell)
-                        if self.is_token_classification():
-                            assert is_list_of_str, (
-                                "For the token-classification task, the input column needs to be a list of string,"
-                                "instead of string, e.g., ['EU', 'rejects','German', 'call','to','boycott','British','lamb','.',].",
-                                "For more examples, please refer to test/nlp/test_autohf_tokenclassification.py",
-                            )
-                        else:
-                            assert is_str or is_list_of_int, (
-                                "Each column of the input must either be str (untokenized) "
-                                "or a list of integers (tokenized)"
-                            )
-                        is_all_str &= is_str
-                        is_all_list &= is_list_of_int or is_list_of_str
-            assert is_all_str or is_all_list, (
-                "Currently FLAML only supports two modes for NLP: either all columns of X are string (non-tokenized), "
-                "or all columns of X are integer ids (tokenized)"
-            )
-        if isinstance(X, psDataFrame):
-            # TODO: support pyspark.pandas dataframe in DataTransformer
-            automl._skip_transform = True
-        self._autofe_enabled = (
-            getattr(automl, "_featurization", "off") != "off"
-            and not self.is_nlp()
-            and not issparse(X)
-            and not isinstance(X, psDataFrame)
-        )
-        self._preprocess_for_autofe = self._autofe_enabled and not automl._skip_transform
-        if automl._skip_transform or issparse(X_train_all):
-            automl._transformer = automl._label_transformer = False
-            automl._X_train_all, automl._y_train_all = X, y
-        else:
-            from flaml.automl.data import DataTransformer
-
-            automl._transformer = DataTransformer()
-
-            (
-                automl._X_train_all,
-                automl._y_train_all,
-            ) = automl._transformer.fit_transform(X, y, self, transform_features=not self._preprocess_for_autofe)
-            automl._label_transformer = automl._transformer.label_transformer
-            if self.is_token_classification():
-                if hasattr(automl._label_transformer, "label_list"):
-                    state.fit_kwargs.update({"label_list": automl._label_transformer.label_list})
-                elif "label_list" not in state.fit_kwargs:
-                    for each_fit_kwargs in state.fit_kwargs_by_estimator.values():
-                        assert (
-                            "label_list" in each_fit_kwargs
-                        ), "For the token-classification task, you must either (1) pass token labels; or (2) pass id labels and the label list. "
-                        "Please refer to the documentation for more details: https://microsoft.github.io/FLAML/docs/Examples/AutoML-NLP#a-simple-token-classification-example"
-            automl._feature_names_in_ = (
-                automl._X_train_all.columns.to_list() if hasattr(automl._X_train_all, "columns") else None
-            )
-
-        automl._sample_weight_full = state.fit_kwargs.get(
-            "sample_weight"
-        )  # NOTE: _validate_data is before kwargs is updated to fit_kwargs_by_estimator
-        if X_val is not None and y_val is not None:
-            assert isinstance(X_val, (np.ndarray, pd.DataFrame, psDataFrame)) or issparse(X_train_all), (
-                "X_val must be None, a numpy array, a pandas dataframe, "
-                "a Scipy sparse matrix or a pyspark.pandas dataframe."
-            )
-            if isinstance(y_val, pd.DataFrame) and not self.is_nlp():
-                if y_val.shape[1] != 1:
-                    raise ValueError("y_val must have exactly one column when passed as a pandas DataFrame.")
-                y_val = y_val.iloc[:, 0]
-            assert isinstance(
-                y_val, (np.ndarray, pd.Series, psSeries)
-            ), "y_val must be None, a numpy array, a pandas series or a pyspark.pandas series." + (
-                " For tabular tasks, a single-column pandas DataFrame is also accepted." if not self.is_nlp() else ""
-            )
-            assert X_val.size != 0 and y_val.size != 0, (
-                "Validation data are expected to be nonempty. " "Use None for X_val and y_val if no validation data."
-            )
-            if isinstance(y_val, np.ndarray):
-                y_val = y_val.flatten()
-            assert X_val.shape[0] == y_val.shape[0], "# rows in X_val must match length of y_val."
-            if automl._transformer:
-                state.X_val = automl._transformer.transform(X_val)
+            automl._sample_weight_full = state.fit_kwargs.get(
+                "sample_weight"
+            )  # NOTE: _validate_data is before kwargs is updated to fit_kwargs_by_estimator
+            if X_val is not None and y_val is not None:
+                assert isinstance(X_val, (np.ndarray, pd.DataFrame, psDataFrame)) or issparse(X_train_all), (
+                    "X_val must be None, a numpy array, a pandas dataframe, "
+                    "a Scipy sparse matrix or a pyspark.pandas dataframe."
+                )
+                if isinstance(y_val, pd.DataFrame) and not self.is_nlp():
+                    if y_val.shape[1] != 1:
+                        raise ValueError("y_val must have exactly one column when passed as a pandas DataFrame.")
+                    y_val = y_val.iloc[:, 0]
+                assert isinstance(
+                    y_val, (np.ndarray, pd.Series, psSeries)
+                ), "y_val must be None, a numpy array, a pandas series or a pyspark.pandas series." + (
+                    " For tabular tasks, a single-column pandas DataFrame is also accepted."
+                    if not self.is_nlp()
+                    else ""
+                )
+                assert X_val.size != 0 and y_val.size != 0, (
+                    "Validation data are expected to be nonempty. "
+                    "Use None for X_val and y_val if no validation data."
+                )
+                if isinstance(y_val, np.ndarray):
+                    y_val = y_val.flatten()
+                assert X_val.shape[0] == y_val.shape[0], "# rows in X_val must match length of y_val."
+                if automl._transformer:
+                    state.X_val = automl._transformer.transform(X_val)
+                else:
+                    state.X_val = X_val
+                # If it's NLG_TASKS, y_val is a pandas series containing the output sequence tokens,
+                # so we cannot use label_transformer.transform to process it
+                if automl._label_transformer:
+                    state.y_val = automl._label_transformer.transform(y_val)
+                else:
+                    state.y_val = y_val
             else:
-                state.X_val = X_val
-            # If it's NLG_TASKS, y_val is a pandas series containing the output sequence tokens,
-            # so we cannot use label_transformer.transform to process it
-            if automl._label_transformer:
-                state.y_val = automl._label_transformer.transform(y_val)
+                state.X_val = state.y_val = None
+
+            if groups is not None and len(groups) != automl._nrow:
+                # groups is given as group counts
+                state.groups = np.concatenate([[i] * c for i, c in enumerate(groups)])
+                assert len(state.groups) == automl._nrow, "the sum of group counts must match the number of examples"
+                state.groups_val = (
+                    np.concatenate([[i] * c for i, c in enumerate(groups_val)]) if groups_val is not None else None
+                )
             else:
-                state.y_val = y_val
-        else:
-            state.X_val = state.y_val = None
+                state.groups_val = groups_val
+                state.groups = groups
 
-        if groups is not None and len(groups) != automl._nrow:
-            # groups is given as group counts
-            state.groups = np.concatenate([[i] * c for i, c in enumerate(groups)])
-            assert len(state.groups) == automl._nrow, "the sum of group counts must match the number of examples"
-            state.groups_val = (
-                np.concatenate([[i] * c for i, c in enumerate(groups_val)]) if groups_val is not None else None
-            )
-        else:
-            state.groups_val = groups_val
-            state.groups = groups
+            automl.data_size_full = len(automl._y_train_all)
+            scope = getattr(automl, "_validation_cache_scope", None)
+            if scope is not None:
+                scope.extend(cached_frames)
 
-        automl.data_size_full = len(automl._y_train_all)
+        except BaseException:
+            for frame in reversed(cached_frames):
+                try:
+                    frame.unpersist()
+                except Exception:
+                    logger.exception("Failed to release Spark cache after input validation failed.")
+            raise
 
     @staticmethod
     @_spark_ansi_guard

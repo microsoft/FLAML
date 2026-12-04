@@ -1522,3 +1522,46 @@ class TestEvaluateModelCV:
                 best_val_loss=1.0,
             )
         assert val_loss is not None
+
+
+@pytest.mark.parametrize(
+    "kwargs",
+    [
+        {"X_val": pd.DataFrame({"feature": [1]})},
+        {"y_val": pd.Series([1])},
+        {"sample_weight_val": np.ones(2)},
+        {"groups_val": np.ones(2)},
+    ],
+)
+def test_fit_rejects_incomplete_validation_metadata(kwargs):
+    from flaml import AutoML
+
+    with pytest.raises(ValueError, match="provided together|require both"):
+        AutoML().fit(
+            pd.DataFrame({"feature": [1, 2, 3]}),
+            pd.Series([1, 2, 3]),
+            task="regression",
+            estimator_list=["rf"],
+            max_iter=2,
+            mlflow_logging=False,
+            **kwargs,
+        )
+
+
+def test_rejected_refit_preserves_fitted_metadata():
+    from flaml import AutoML
+
+    X = pd.DataFrame({"feature": np.arange(40)})
+    y = pd.Series(np.arange(40) * 0.5)
+    model = AutoML()
+    model.fit(X, y, task="regression", estimator_list=["rf"], max_iter=2, n_jobs=1, mlflow_logging=False, verbose=0)
+    before = model.predict(X)
+    model.estimator_signature = "existing estimator signature"
+    model.pipeline_signature = "existing pipeline signature"
+    started = model._start_time_flag
+    with pytest.raises(ValueError, match="provided together"):
+        model.fit(X, y, X_val=X)
+    assert model.estimator_signature == "existing estimator signature"
+    assert model.pipeline_signature == "existing pipeline signature"
+    assert model._start_time_flag == started
+    np.testing.assert_array_equal(model.predict(X), before)
