@@ -21,6 +21,33 @@ def _can_import(module_name):
         return False
 
 
+@pytest.mark.parametrize("modern_accessors", [True, False])
+def test_date_features_modern_datetime_accessors(modern_accessors, monkeypatch):
+    from pandas.core.indexes.accessors import DatetimeProperties
+
+    from flaml.automl.time_series.ts_data import date_feature_dict, date_feature_dict_fourier
+
+    if not modern_accessors:
+        monkeypatch.delattr(DatetimeProperties, "day_of_week")
+        monkeypatch.delattr(DatetimeProperties, "day_of_year")
+
+    # Sunday -> Monday across the year boundary: weekday 6 -> 0, day of year 365 -> 1.
+    timestamps = pd.Series(pd.to_datetime(["2023-12-31", "2024-01-01"]), name="ds")
+    expected_dayofweek = np.array([6.0, 0.0])
+    expected_dayofyear = np.array([365.0, 1.0])
+    for features, dow_scale, doy_scale in (
+        (date_feature_dict(timestamps), 1.0, 1.0),
+        (date_feature_dict_fourier(timestamps), 7.0, 366.0),
+    ):
+        for base, expected, scale in (
+            ("ds_dayofweek", expected_dayofweek, dow_scale),
+            ("ds_dayofyear", expected_dayofyear, doy_scale),
+        ):
+            assert f"{base}_sin" in features and f"{base}_cos" in features
+            np.testing.assert_allclose(features[f"{base}_sin"], np.sin(2 * math.pi * expected / scale))
+            np.testing.assert_allclose(features[f"{base}_cos"], np.cos(2 * math.pi * expected / scale))
+
+
 # ---------------------------------------------------------------------------
 # Helpers to build minimal TimeSeriesDataset instances
 # ---------------------------------------------------------------------------
