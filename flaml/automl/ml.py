@@ -766,8 +766,17 @@ def default_cv_score_agg_func(val_loss_folds, log_metrics_folds):
     return metric_to_minimize, metrics_to_log
 
 
-def _is_probability_output(options):
-    return not any(options.get(key) for key in ("raw_score", "pred_leaf", "pred_contrib"))
+def _is_probability_output(estimator, options):
+    if any(options.get(key) for key in ("raw_score", "pred_leaf", "pred_contrib")):
+        return False
+    # Only unwrap FLAML's pass-through method. A custom learner can turn margins into probabilities.
+    if getattr(estimator.predict_proba, "__func__", None) is BaseEstimator.predict_proba:
+        estimator = estimator.model
+    return not (
+        LGBMClassifier is not None
+        and getattr(estimator.predict_proba, "__func__", None) is LGBMClassifier.predict_proba
+        and callable(estimator.objective_)
+    )
 
 
 def _align_class_probabilities(predictions, estimator, labels):

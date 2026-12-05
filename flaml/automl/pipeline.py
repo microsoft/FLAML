@@ -374,7 +374,7 @@ class AutoMLPipeline(Pipeline):
         from flaml.automl.ml import _align_class_probabilities, _is_probability_output
 
         probabilities = super().predict_proba(X, **params)
-        if not _is_probability_output(params):
+        if not _is_probability_output(self._final_estimator, params):
             return probabilities
         labels = getattr(self, "_native_classes", None)
         transformer = getattr(self, "label_transformer_", self.label_transformer)

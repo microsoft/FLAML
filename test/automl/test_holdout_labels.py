@@ -8,6 +8,7 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 from scipy.sparse import csr_matrix, issparse
+from scipy.special import softmax
 from sklearn.metrics import f1_score, log_loss
 from xgboost import XGBClassifier
 
@@ -1127,6 +1128,47 @@ def test_sampled_lightgbm_prediction_options(output, input_mode):
         assert (actual != raw).nnz == 0
     else:
         np.testing.assert_array_equal(actual, raw)
+
+
+@pytest.mark.parametrize("learner", ["lgbm", "probability_lgbm"])
+def test_sampled_lightgbm_callable_objective(learner):
+    class ProbabilityLGBM(LGBMEstimator):
+        def predict_proba(self, X, **kwargs):
+            return softmax(super().predict_proba(X, **kwargs), axis=1)
+
+    def objective(labels, scores):
+        targets = np.eye(3)[labels.astype(int)].reshape(scores.shape, order="F")
+        return scores - targets, np.ones_like(scores)
+
+    X, y = _three_class_data(n=3000)
+    y[-1] = 3  # The retained sample sees only the first three classes.
+    automl = AutoML()
+    automl.add_learner("probability_lgbm", ProbabilityLGBM)
+    automl.fit(
+        X,
+        y,
+        X_val=X[:20],
+        y_val=y[:20],
+        estimator_list=[learner],
+        custom_hp={learner: {"objective": {"domain": objective}, "min_child_samples": {"domain": 2}}},
+        metric=lambda *args: (0.0, {}),
+        max_iter=2,
+        min_sample_size=60,
+        starting_points={},
+        auto_augment=False,
+        retrain_full=False,
+        task="classification",
+        n_jobs=1,
+        verbose=0,
+    )
+    rows = X[:5]
+    backend = automl.model.predict_proba(automl.preprocess(rows))
+    assert backend.shape == (len(rows), 3)
+    np.testing.assert_array_equal(automl.classes_, [0, 1, 2, 3])
+    expected = np.column_stack([backend, np.zeros(len(rows))]) if learner == "probability_lgbm" else backend
+    np.testing.assert_array_equal(automl.predict_proba(rows), expected)
+    exported = make_automl_pipeline(automl, automl.model)
+    np.testing.assert_array_equal(exported.predict_proba(rows), expected)
 
 
 @pytest.mark.parametrize("missing_class", [0, 1, 2])

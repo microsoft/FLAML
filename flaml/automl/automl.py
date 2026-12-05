@@ -1097,8 +1097,8 @@ class AutoML(BaseEstimator):
             normalized over its observed class; non-finite backend rows remain
             non-finite. These aligned probabilities can therefore differ from the
             raw output of `automl.model.predict_proba(automl.preprocess(X))`.
-            Requested raw scores, leaf indices and feature contributions are returned
-            unchanged from the backend instead of being aligned as probabilities.
+            Raw scores from a callable LightGBM objective, requested raw scores,
+            leaf indices and feature contributions are returned unchanged.
             Spark outputs are returned unchanged in their backend format.
         """
         estimator = getattr(self, "_trained_estimator", None)
@@ -1118,7 +1118,7 @@ class AutoML(BaseEstimator):
         if (
             self._state.task.name in ("classification", "binary", "multiclass")
             or getattr(self, "_classes", None) is not None
-        ) and _is_probability_output(pred_kwargs):
+        ) and _is_probability_output(estimator, pred_kwargs):
             # Match the estimator's encoded or native labels to the full class set.
             # Raw scores, leaf indices and feature contributions are not probabilities.
             labels = np.arange(len(self.classes_)) if self._label_transformer else self.classes_
