@@ -496,11 +496,18 @@ class Quantized(Sampler):
             # instead of via np.asarray(..., dtype=np.int64) * q.
             return [int(i) * q for i in indices]
 
+        def bound_index(ratio, round_bound):
+            # A bound that is a multiple of q can divide to just off an integer
+            # (0.3 / 0.1 == 2.9999999999999996); ceil/floor would then drop that grid point.
+            nearest = np.round(ratio)
+            return nearest if np.isclose(ratio, nearest, rtol=1e-9, atol=0) else round_bound(ratio)
+
         quantized_domain = copy(domain)
-        quantized_domain.lower = np.ceil(domain.lower / self.q) * self.q
-        quantized_domain.upper = np.floor(domain.upper / self.q) * self.q
+        quantized_domain.lower = bound_index(domain.lower / self.q, np.ceil) * self.q
+        quantized_domain.upper = bound_index(domain.upper / self.q, np.floor) * self.q
         values = self.sampler.sample(quantized_domain, spec, size, random_state=random_state)
-        quantized = np.round(np.divide(values, self.q)) * self.q
+        # The top grid point can come back as 0.30000000000000004, which is_valid rejects.
+        quantized = np.clip(np.round(np.divide(values, self.q)) * self.q, domain.lower, domain.upper)
 
         if not isinstance(quantized, np.ndarray):
             return domain.cast(quantized)
