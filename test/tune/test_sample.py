@@ -264,8 +264,9 @@ def test_quantized_custom_integer_sampler_q_gt_1_gets_actual_domain():
 
 def test_quniform_and_qloguniform_sample_both_bounds():
     # 0.3 / 0.1 == 2.9999999999999996, so flooring it dropped the documented inclusive
-    # upper bound 0.3 from quniform(0.1, 0.3, 0.1).
-    for lower, upper, q in [(0.1, 0.3, 0.1), (0.1, 0.7, 0.1), (0.05, 0.35, 0.05)]:
+    # upper bound 0.3 from quniform(0.1, 0.3, 0.1). 0.07 / 0.01 == 7.000000000000001, so
+    # ceiling it would drop the lower bound 0.07.
+    for lower, upper, q in [(0.1, 0.3, 0.1), (0.1, 0.7, 0.1), (0.05, 0.35, 0.05), (0.07, 0.1, 0.01)]:
         grid = {round(i * q, 10) for i in range(round(lower / q), round(upper / q) + 1)}
         for domain in (quniform(lower, upper, q), qloguniform(lower, upper, q)):
             samples = domain.sample(size=5000, random_state=np.random.RandomState(0))
