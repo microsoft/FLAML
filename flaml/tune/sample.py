@@ -17,7 +17,8 @@
 # Copyright (c) Microsoft Corporation.
 import logging
 from copy import copy
-from math import isclose
+from fractions import Fraction
+from math import ceil, floor, isclose
 from typing import Any, Dict, List, Optional, Sequence, Union
 
 import numpy as np
@@ -496,20 +497,24 @@ class Quantized(Sampler):
             # instead of via np.asarray(..., dtype=np.int64) * q.
             return [int(i) * q for i in indices]
 
-        def bound_index(ratio, round_bound):
-            # A bound that is a multiple of q can divide to just off an integer
-            # (0.3 / 0.1 == 2.9999999999999996); ceil/floor would then drop that grid point.
-            # The tolerance is a few float steps, so a bound that is really off the grid
-            # (1000000000.25 with q=0.5) still rounds inward.
-            nearest = np.round(ratio)
-            return nearest if np.isclose(ratio, nearest, rtol=4 * np.finfo(float).eps, atol=0) else round_bound(ratio)
+        def bound_index(bound, round_bound):
+            # Exact arithmetic on the bound and q as written (their shortest repr): in floating
+            # point 0.3 / 0.1 == 2.9999999999999996, so floor would drop the grid point 0.3, and
+            # no tolerance can tell that error from a real fraction of q once the bound is large.
+            if not np.isfinite(bound):
+                return bound / self.q
+            return round_bound(Fraction(repr(float(bound))) / Fraction(repr(float(self.q))))
 
         quantized_domain = copy(domain)
-        quantized_domain.lower = bound_index(domain.lower / self.q, np.ceil) * self.q
-        quantized_domain.upper = bound_index(domain.upper / self.q, np.floor) * self.q
+        quantized_domain.lower = bound_index(domain.lower, ceil) * self.q
+        quantized_domain.upper = bound_index(domain.upper, floor) * self.q
         values = self.sampler.sample(quantized_domain, spec, size, random_state=random_state)
-        # The top grid point can come back as 0.30000000000000004, which is_valid rejects.
-        quantized = np.clip(np.round(np.divide(values, self.q)) * self.q, domain.lower, domain.upper)
+        # Clip to the grid points inside the domain: the top one can come back as
+        # 0.30000000000000004, which is_valid rejects, and a sampler can return a value
+        # just outside its bounds (qloguniform at 1e15), which would round off the grid.
+        low = max(quantized_domain.lower, domain.lower)
+        high = min(quantized_domain.upper, domain.upper)
+        quantized = np.clip(np.round(np.divide(values, self.q)) * self.q, low, high)
 
         if not isinstance(quantized, np.ndarray):
             return domain.cast(quantized)

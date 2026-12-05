@@ -280,3 +280,9 @@ def test_quniform_off_grid_bound_with_large_ratio_stays_on_grid():
     for domain in (quniform(1000000000.25, 1000000002.25, 0.5), qloguniform(1000000000.25, 1000000002.25, 0.5)):
         samples = domain.sample(size=2000, random_state=np.random.RandomState(0))
         assert {float(s) for s in samples} == {1000000000.5, 1000000001.0, 1000000001.5, 1000000002.0}, domain
+    # At 1e15 a relative tolerance covers a fraction of q, and the log sampler returns values
+    # just outside its bounds; every sample must still be an integer inside the domain.
+    lower, upper = 1000000000000000.25, 1000000000000002.75
+    for domain in (quniform(lower, upper, 1.0), qloguniform(lower, upper, 1.0)):
+        samples = domain.sample(size=2000, random_state=np.random.RandomState(0))
+        assert all(float(s).is_integer() and lower <= s <= upper for s in samples), domain
