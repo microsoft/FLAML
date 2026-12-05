@@ -213,7 +213,13 @@ class _TaskPreprocessor(TransformerMixin, BaseEstimator):
 
 
 class AutoMLPipeline(Pipeline):
-    """A feature pipeline that preserves AutoML's original target labels."""
+    """A feature pipeline that preserves AutoML's original target labels.
+
+    For tabular classifiers, probability columns follow classes_, with zeroes
+    for classes absent from the fitted sample. Raw scores, leaf indices and
+    feature contributions keep their estimator format. A refit learns a new
+    class axis from the supplied targets.
+    """
 
     def __init__(self, steps, label_transformer=None, *, resampler=None, memory=None, verbose=False):
         self.label_transformer = label_transformer
@@ -320,6 +326,14 @@ class AutoMLPipeline(Pipeline):
 
     @available_if(lambda self: hasattr(super(AutoMLPipeline, self), "fit_transform"))
     def fit_transform(self, X, y=None, **params):
+        if (
+            self.label_transformer is not None
+            or getattr(self, "label_transformer_", None) is not None
+            or self.resampler is not None
+        ):
+            raise NotImplementedError(
+                "fit_transform cannot apply target transforms or fit-only resampling; use fit() followed by transform()."
+            )
         transformed = super().fit_transform(X, y, **params)
         self._native_classes = None
         return transformed
@@ -364,8 +378,9 @@ class AutoMLPipeline(Pipeline):
             return probabilities
         labels = getattr(self, "_native_classes", None)
         transformer = getattr(self, "label_transformer_", self.label_transformer)
-        task = getattr(self.steps[0][1], "task_", None)
-        if transformer is not None and getattr(task, "name", None) in ("classification", "binary", "multiclass"):
+        first_step = self.steps[0][1]
+        task = getattr(first_step, "task_", None) if isinstance(first_step, _TaskPreprocessor) else None
+        if transformer is not None and (task is None or task.name in ("classification", "binary", "multiclass")):
             labels = np.arange(len(transformer.classes_))
         return _align_class_probabilities(probabilities, self._final_estimator, labels)
 
@@ -449,6 +464,9 @@ def make_automl_pipeline(automl, estimator):
     pipeline = AutoMLPipeline(
         steps, label_transformer=label_transformer, resampler=getattr(automl._state.task, "_resampler", None)
     )
-    if label_transformer is None:
-        pipeline._native_classes = getattr(automl, "_classes", None)
+    native_classes = getattr(automl, "_classes", None)
+    if label_transformer is None and native_classes is not None:
+        model_classes = getattr(estimator, "classes_", None)
+        if model_classes is not None and np.isin(model_classes, native_classes).all():
+            pipeline._native_classes = native_classes
     return deepcopy(pipeline)

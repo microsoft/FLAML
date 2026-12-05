@@ -230,6 +230,9 @@ def _keep_installed_preprocessing(fit):
         preprocessing = [getattr(self, name, None) for name in names]
         state = getattr(self, "_state", None)
         task = getattr(state, "task", None)
+        # Validation assigns preprocessing settings on a caller-supplied Task in place.
+        # The installed estimator can share that Task, so preserve the original attributes.
+        task_attrs = vars(task).copy() if installed is not None and isinstance(task, Task) else None
         try:
             return fit(self, *args, **kwargs)
         except BaseException:
@@ -238,6 +241,9 @@ def _keep_installed_preprocessing(fit):
                 for name, value in zip(names, preprocessing):
                     setattr(self, name, value)
                 if state is not None:
+                    if task_attrs is not None and getattr(state, "task", None) is task:
+                        vars(task).clear()
+                        vars(task).update(task_attrs)
                     state.task = task
             raise
 

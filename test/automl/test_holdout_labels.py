@@ -685,6 +685,40 @@ def test_exported_pipeline_replaces_native_classes_on_custom_learner_refit(metho
     assert pipeline.predict_proba(X).shape == (len(y), 2)
 
 
+def test_export_with_different_target_domain_uses_supplied_classes():
+    from sklearn.discriminant_analysis import LinearDiscriminantAnalysis
+
+    X, y = _three_class_data()
+    automl = AutoML()
+    automl.fit(X, y, skip_transform=True, **SETTINGS)
+    classifier = LinearDiscriminantAnalysis().fit(X, np.where(y == 1, 10, 20))
+    exported = make_automl_pipeline(automl, classifier)
+    np.testing.assert_array_equal(exported.classes_, classifier.classes_)
+    np.testing.assert_allclose(exported.predict_proba(X), classifier.predict_proba(X))
+
+
+def test_standalone_encoded_pipeline_preserves_sampled_class_order():
+    from sklearn.discriminant_analysis import LinearDiscriminantAnalysis
+    from sklearn.preprocessing import LabelEncoder
+
+    from flaml.automl.pipeline import AutoMLPipeline
+
+    X, y = _three_class_data()
+    subset = y != 1
+    classifier = LinearDiscriminantAnalysis().fit(X[subset], y[subset])
+    encoder = LabelEncoder().fit(["alpha", "beta", "gamma"])
+    pipeline = AutoMLPipeline([("classifier", classifier)], label_transformer=encoder)
+    np.testing.assert_allclose(pipeline.predict_proba(X)[:, [0, 2]], classifier.predict_proba(X))
+    np.testing.assert_array_equal(pipeline.predict_proba(X)[:, 1], 0)
+    with pytest.raises(NotImplementedError, match="fit_transform"):
+        pipeline.fit_transform(X, y % 2)
+    np.testing.assert_array_equal(pipeline.predict(X), encoder.inverse_transform(classifier.predict(X)))
+
+    resampled = AutoMLPipeline([("classifier", classifier)], resampler=object())
+    with pytest.raises(NotImplementedError, match="resampling"):
+        resampled.fit_transform(X, y)
+
+
 @pytest.mark.parametrize("input_mode", ["skip", "sparse"])
 @pytest.mark.parametrize("eval_method", ["holdout", "cv"])
 def test_native_class_axis_does_not_change_callable_metric_labels(input_mode, eval_method):
@@ -1215,7 +1249,7 @@ raw = np.array([[0.2, 0.8]])
 estimator = SimpleNamespace(classes_=np.array([0]))
 assert ml._align_log_loss_probabilities(raw, estimator, [0, 1, 2]) is raw
 """
-    subprocess.run([sys.executable, "-c", code], check=True)
+    subprocess.run([sys.executable, "-c", code], check=True, timeout=60)
 
 
 @pytest.mark.parametrize(
@@ -1300,3 +1334,20 @@ def test_holdout_labels_cached_and_refreshed_per_fit(monkeypatch):
         assert all(labels is None for labels in seen)
         np.testing.assert_array_equal(automl._state.holdout_labels, np.unique(current_y))
     assert calls == []
+
+
+def test_rejected_fit_with_reused_task_preserves_installed_preprocessing():
+    X, y = _three_class_data()
+    task = task_factory("classification")
+    settings = dict(task=task, estimator_list=["rf"], max_iter=1, n_jobs=1, verbose=0, mlflow_logging=False)
+    automl = AutoML()
+    automl.fit(X, y, featurization="off", **settings)
+    installed = automl.model
+    probabilities = automl.predict_proba(X)
+
+    with pytest.raises(ValueError, match="metric.*parameter"):
+        automl.fit(X, y, featurization="auto", metric=42, **settings)
+
+    assert automl.model is installed
+    assert automl._state.task is task
+    np.testing.assert_array_equal(automl.predict_proba(X), probabilities)
