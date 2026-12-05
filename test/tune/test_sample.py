@@ -271,3 +271,11 @@ def test_quniform_and_qloguniform_sample_both_bounds():
             samples = domain.sample(size=5000, random_state=np.random.RandomState(0))
             assert {round(float(s), 10) for s in samples} == grid, (domain, lower, upper, q)
             assert all(domain.is_valid(s) for s in samples)
+
+
+def test_quniform_off_grid_bound_with_large_ratio_stays_on_grid():
+    # 1000000000.25 is within the 1e-9 relative tolerance the bound check allows, but it is
+    # not a multiple of 0.5, so the sampler must round it up to 1000000000.5, not down.
+    for domain in (quniform(1000000000.25, 1000000002.25, 0.5), qloguniform(1000000000.25, 1000000002.25, 0.5)):
+        samples = domain.sample(size=2000, random_state=np.random.RandomState(0))
+        assert {float(s) for s in samples} == {1000000000.5, 1000000001.0, 1000000001.5, 1000000002.0}, domain

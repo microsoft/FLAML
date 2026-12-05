@@ -499,8 +499,10 @@ class Quantized(Sampler):
         def bound_index(ratio, round_bound):
             # A bound that is a multiple of q can divide to just off an integer
             # (0.3 / 0.1 == 2.9999999999999996); ceil/floor would then drop that grid point.
+            # The tolerance is a few float steps, so a bound that is really off the grid
+            # (1000000000.25 with q=0.5) still rounds inward.
             nearest = np.round(ratio)
-            return nearest if np.isclose(ratio, nearest, rtol=1e-9, atol=0) else round_bound(ratio)
+            return nearest if np.isclose(ratio, nearest, rtol=4 * np.finfo(float).eps, atol=0) else round_bound(ratio)
 
         quantized_domain = copy(domain)
         quantized_domain.lower = bound_index(domain.lower / self.q, np.ceil) * self.q
