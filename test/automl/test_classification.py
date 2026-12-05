@@ -15,7 +15,7 @@ from sklearn.model_selection import (
 )
 
 from flaml import AutoML, tune
-from flaml.automl.model import LGBMEstimator
+from flaml.automl.model import LGBMEstimator, LRL2Classifier
 
 if sys.version_info >= (3, 11):
     skip_py311 = True
@@ -456,7 +456,7 @@ class TestClassification(unittest.TestCase):
         "xgb_limitdepth",
     ],
 )
-def test_reproducibility_of_classification_models(estimator: str):
+def test_reproducibility_of_classification_models(estimator: str, monkeypatch):
     """FLAML finds the best model for a given dataset, which it then provides to users.
 
     However, there are reported issues where FLAML was providing an incorrect model - see here:
@@ -466,6 +466,11 @@ def test_reproducibility_of_classification_models(estimator: str):
     """
     if estimator == "catboost" and sys.platform == "win32" and platform.machine() == "ARM64":
         pytest.skip("catboost is not available on win-arm64 machine")
+    if estimator == "lrl2":
+        # Compare the configured learner on both passes, without resource-limit
+        # fallback changing it to DummyClassifier on a busy CI runner.
+        # Resource-failure fallback is tested separately in test_model.py.
+        monkeypatch.setattr(LRL2Classifier, "limit_resource", False)
     automl = AutoML()
     automl_settings = {
         "max_iter": 5,
@@ -484,6 +489,8 @@ def test_reproducibility_of_classification_models(estimator: str):
     automl.fit(X_train=X, y_train=y, **automl_settings)
     best_model = automl.model
     assert best_model is not None
+    if estimator == "lrl2":
+        assert isinstance(best_model.estimator, best_model.estimator_class)
     config = best_model.get_params()
     val_loss_flaml = automl.best_result["val_loss"]
 
@@ -503,6 +510,8 @@ def test_reproducibility_of_classification_models(estimator: str):
         free_mem_ratio=0,
     )
     assert pytest.approx(val_loss_flaml) == reproduced_val_loss
+    if estimator == "lrl2":
+        assert isinstance(best_model.estimator, best_model.estimator_class)
 
 
 @pytest.mark.parametrize(

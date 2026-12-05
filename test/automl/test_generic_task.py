@@ -70,6 +70,78 @@ class TestEstimatorsProperty:
 
 
 class TestValidateData:
+    @pytest.mark.parametrize("target_arg", ["y_train", "y_val"])
+    def test_nlp_rejects_single_column_dataframe_targets(self, target_arg):
+        task = GenericTask("seq-classification")
+        X = pd.DataFrame({"text": ["first", "second"]})
+        y = pd.Series([0, 1], name="target")
+        y_train = y.to_frame() if target_arg == "y_train" else y
+        y_val = y.to_frame() if target_arg == "y_val" else y
+
+        with pytest.raises(AssertionError, match=rf"{target_arg}.*must be"):
+            task.validate_data(_make_automl(), _make_state(), X, y_train, None, None, X_val=X, y_val=y_val)
+
+    @pytest.mark.parametrize("task_name", ["regression", "seq-classification"])
+    @pytest.mark.parametrize("target_arg", ["y_train", "y_val"])
+    def test_target_type_guidance_matches_task(self, task_name, target_arg):
+        task = GenericTask(task_name)
+        X = pd.DataFrame({"feature": ["first", "second"]})
+        y = pd.Series([0, 1])
+        y_train = [0, 1] if target_arg == "y_train" else y
+        y_val = [0, 1] if target_arg == "y_val" else y
+
+        with pytest.raises(AssertionError, match=target_arg) as error:
+            task.validate_data(_make_automl(), _make_state(), X, y_train, None, None, X_val=X, y_val=y_val)
+
+        assert ("single-column pandas DataFrame" in str(error.value)) == (task_name == "regression")
+
+    @pytest.mark.parametrize("target_arg", ["y_train", "y_val"])
+    def test_single_column_dataframe_target_is_converted_to_series(self, target_arg):
+        task = GenericTask("regression")
+        automl = _make_automl()
+        state = _make_state()
+        X = pd.DataFrame({"feature": [1, 2]}, index=[10, 20])
+        y = pd.Series([3, 4], index=X.index, dtype="Int64", name="target")
+        y_train = y.to_frame() if target_arg == "y_train" else y
+        y_val = y.to_frame() if target_arg == "y_val" else y
+
+        task.validate_data(automl, state, X, y_train, None, None, X_val=X, y_val=y_val)
+
+        pd.testing.assert_series_equal(automl._y_train_all, y)
+        pd.testing.assert_series_equal(state.y_val, y)
+
+    @pytest.mark.parametrize("target_arg", ["y_train", "y_val"])
+    @pytest.mark.parametrize("n_columns", [0, 2])
+    def test_dataframe_target_requires_exactly_one_column(self, target_arg, n_columns):
+        task = GenericTask("regression")
+        X = pd.DataFrame({"feature": [1, 2]})
+        y = pd.Series([3, 4])
+        invalid = pd.DataFrame({i: y for i in range(n_columns)}, index=X.index)
+        y_train = invalid if target_arg == "y_train" else y
+        y_val = invalid if target_arg == "y_val" else y
+
+        with pytest.raises(ValueError, match=rf"{target_arg}.*exactly one column"):
+            task.validate_data(_make_automl(), _make_state(), X, y_train, None, None, X_val=X, y_val=y_val)
+
+    @pytest.mark.parametrize("task", ["classification", "regression"])
+    def test_fit_with_single_column_dataframe_targets(self, task):
+        from flaml import AutoML
+
+        X = pd.DataFrame({"feature": np.arange(60)})
+        values = np.where(X["feature"] % 2, "yes", "no") if task == "classification" else X["feature"] * 0.5
+        y = pd.Series(values, index=X.index, name="target")
+        X_train, X_val = X.iloc[:50], X.iloc[50:]
+        y_train, y_val = y.iloc[:50], y.iloc[50:]
+        settings = dict(task=task, estimator_list=["rf"], max_iter=2, n_jobs=1, mlflow_logging=False, verbose=0)
+        series_model = AutoML()
+        frame_model = AutoML()
+        series_model.fit(X_train, y_train, X_val=X_val, y_val=y_val, **settings)
+        frame_model.fit(X_train, y_train.to_frame(), X_val=X_val, y_val=y_val.to_frame(), **settings)
+
+        np.testing.assert_array_equal(frame_model.predict(X_val), series_model.predict(X_val))
+        assert np.isfinite(series_model.best_loss)
+        assert frame_model.best_loss == pytest.approx(series_model.best_loss)
+
     @pytest.mark.parametrize("input_format", ["numpy", "pandas", "dataframe", "sparse"])
     @pytest.mark.parametrize("labels", [[0] * 6, [0, 1, 2] * 2], ids=["single-class", "multiclass"])
     def test_binary_task_rejects_nonbinary_target(self, input_format, labels):
@@ -1450,3 +1522,46 @@ class TestEvaluateModelCV:
                 best_val_loss=1.0,
             )
         assert val_loss is not None
+
+
+@pytest.mark.parametrize(
+    "kwargs",
+    [
+        {"X_val": pd.DataFrame({"feature": [1]})},
+        {"y_val": pd.Series([1])},
+        {"sample_weight_val": np.ones(2)},
+        {"groups_val": np.ones(2)},
+    ],
+)
+def test_fit_rejects_incomplete_validation_metadata(kwargs):
+    from flaml import AutoML
+
+    with pytest.raises(ValueError, match="provided together|require both"):
+        AutoML().fit(
+            pd.DataFrame({"feature": [1, 2, 3]}),
+            pd.Series([1, 2, 3]),
+            task="regression",
+            estimator_list=["rf"],
+            max_iter=2,
+            mlflow_logging=False,
+            **kwargs,
+        )
+
+
+def test_rejected_refit_preserves_fitted_metadata():
+    from flaml import AutoML
+
+    X = pd.DataFrame({"feature": np.arange(40)})
+    y = pd.Series(np.arange(40) * 0.5)
+    model = AutoML()
+    model.fit(X, y, task="regression", estimator_list=["rf"], max_iter=2, n_jobs=1, mlflow_logging=False, verbose=0)
+    before = model.predict(X)
+    model.estimator_signature = "existing estimator signature"
+    model.pipeline_signature = "existing pipeline signature"
+    started = model._start_time_flag
+    with pytest.raises(ValueError, match="provided together"):
+        model.fit(X, y, X_val=X)
+    assert model.estimator_signature == "existing estimator signature"
+    assert model.pipeline_signature == "existing pipeline signature"
+    assert model._start_time_flag == started
+    np.testing.assert_array_equal(model.predict(X), before)
