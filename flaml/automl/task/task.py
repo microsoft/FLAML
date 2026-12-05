@@ -177,7 +177,6 @@ class Task(ABC):
         """Prepare the data for fitting or inference.
 
         Args:
-            automl: The AutoML instance from which this task has been constructed.
             state: The AutoMLState instance for this run.
             X_train_all: The complete data set or None if dataframe is supplied. Must
                 contain the target if y_train_all is None
