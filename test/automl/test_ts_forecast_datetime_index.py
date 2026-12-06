@@ -739,3 +739,71 @@ def test_prophet_predict_restores_unsorted_input_timestamp_order(monkeypatch):
     expected = pd.Series([3.0, 1.0, 2.0], index=dates, name="y")
 
     pd.testing.assert_series_equal(actual, expected)
+
+
+
+def test_fit_dataframe_preserves_string_timestamp_ownership():
+    dates = pd.date_range("2023-01-01", periods=40, freq="D")
+    df = pd.DataFrame({"ds": dates.astype(str), "y": np.arange(40, dtype=float)})
+    orig_dtype = df["ds"].dtype
+
+    automl = AutoML()
+    automl.fit(
+        dataframe=df,
+        label="y",
+        task="ts_forecast",
+        period=3,
+        time_budget=2,
+        estimator_list=["lgbm"],
+        verbose=0,
+    )
+
+    assert df["ds"].dtype == orig_dtype
+
+
+def test_preprocess_named_ds_index_avoids_sort_ambiguity():
+    dates = pd.date_range("2023-01-01", periods=40, freq="D")
+    df = pd.DataFrame({"ds": dates, "y": np.arange(40, dtype=float)})
+
+    automl = AutoML()
+    automl.fit(
+        dataframe=df,
+        label="y",
+        task="ts_forecast",
+        period=3,
+        time_budget=2,
+        estimator_list=["lgbm"],
+        verbose=0,
+    )
+
+    idx_df = pd.DataFrame(index=pd.DatetimeIndex(["2023-02-12", "2023-02-10", "2023-02-11"], name="ds"))
+    pre = automl._state.task.preprocess(idx_df)
+
+    assert "ds" in pre.columns
+    assert pre.index.name is None
+    sorted_pre = pre.sort_values("ds")
+    assert sorted_pre["ds"].is_monotonic_increasing
+
+
+def test_predict_permuted_lgbm_datetime_index_restores_order():
+    dates = pd.date_range("2023-01-01", periods=40, freq="D")
+    df = pd.DataFrame({"ds": dates, "y": np.sin(np.arange(40)) + np.arange(40) * 0.1})
+
+    automl = AutoML()
+    automl.fit(
+        dataframe=df,
+        label="y",
+        task="ts_forecast",
+        period=3,
+        time_budget=2,
+        estimator_list=["lgbm"],
+        verbose=0,
+    )
+
+    ordered_idx = pd.DataFrame(index=pd.DatetimeIndex(["2023-02-10", "2023-02-11", "2023-02-12"]))
+    permuted_idx = pd.DataFrame(index=pd.DatetimeIndex(["2023-02-12", "2023-02-10", "2023-02-11"]))
+
+    p_ord = np.asarray(automl.predict(ordered_idx))
+    p_perm = np.asarray(automl.predict(permuted_idx))
+
+    np.testing.assert_allclose(p_perm, p_ord[[2, 0, 1]])

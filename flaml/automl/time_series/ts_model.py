@@ -931,6 +931,15 @@ class TS_SKLearn(TimeSeriesEstimator):
         return train_time
 
     def predict(self, X, **kwargs):
+        requested_dates = None
+        if isinstance(X, DataFrame):
+            if self.time_col in X.columns:
+                requested_dates = pd.DatetimeIndex(pd.to_datetime(X[self.time_col]))
+            elif isinstance(X.index, pd.DatetimeIndex):
+                requested_dates = X.index
+            if requested_dates is not None and not requested_dates.is_monotonic_increasing:
+                X = X.iloc[np.argsort(requested_dates.to_numpy(), kind="mergesort")]
+
         X = self.enrich(X)
         if isinstance(X, TimeSeriesDataset):
             data = X
@@ -943,11 +952,26 @@ class TS_SKLearn(TimeSeriesEstimator):
             else:
                 X = data.train_data
 
+        enriched_dates = None
+        if isinstance(X, DataFrame) and self.time_col in X.columns:
+            enriched_dates = pd.DatetimeIndex(pd.to_datetime(X[self.time_col]))
+
         if self._model is not None:
             X = X[self.regressors]
             # X = self.transform_X(X)
             X = self._preprocess(X)
             forecast = self._model.predict(X)
+            if (
+                requested_dates is not None
+                and enriched_dates is not None
+                and len(forecast) == len(enriched_dates)
+                and not requested_dates.equals(enriched_dates)
+            ):
+                aligned = Series(np.asarray(forecast), index=enriched_dates).reindex(requested_dates)
+                if isinstance(forecast, Series):
+                    forecast = aligned
+                else:
+                    forecast = aligned.to_numpy()
             if isinstance(forecast, Series):
                 forecast.name = self.target_names[0]
 

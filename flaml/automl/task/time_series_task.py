@@ -207,6 +207,7 @@ class TimeSeriesTask(Task):
                 self.time_col = "ds"
 
             try:
+                dataframe = dataframe.copy()
                 dataframe[self.time_col] = pd.to_datetime(dataframe[self.time_col])
             except Exception:
                 raise ValueError(
@@ -630,7 +631,10 @@ class TimeSeriesTask(Task):
                 X[self.time_col] = pd.to_datetime(X[self.time_col])
             X = self._preprocess(X, transformer)
             if orig_index is not None and isinstance(X, pd.DataFrame) and len(X) == len(orig_index):
-                X.index = orig_index
+                if orig_index.name is not None and orig_index.name in X.columns:
+                    X.index = orig_index.rename(None)
+                else:
+                    X.index = orig_index
             return X
         elif isinstance(X, int):
             return X
