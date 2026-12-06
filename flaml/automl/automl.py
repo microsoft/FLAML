@@ -1301,6 +1301,23 @@ class AutoML(BaseEstimator):
                         only used by TemporalFusionTransformerEstimator.
                     batch_size: int, default = 64 | Batch size for training model, only
                         used by TemporalFusionTransformerEstimator and TCNEstimator.
+        Examples:
+            Train once, then retrain the best logged configuration on all available data:
+
+        ```python
+        automl = AutoML()
+        automl.fit(
+            dataframe=train_df,
+            label="target",
+            log_file_name="automl.log",
+        )
+        automl.retrain_from_log(
+            log_file_name="automl.log",
+            dataframe=train_df,
+            label="target",
+            train_full=True,
+        )
+        ```
         """
         best, training_duration = _select_training_log_record(log_file_name, record_id, time_budget, train_best)
         for name in ("estimator_signature", "pipeline_signature"):
