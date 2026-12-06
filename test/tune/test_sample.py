@@ -296,3 +296,11 @@ def test_quniform_and_qloguniform_keep_bounds_computed_as_multiples_of_q():
         for domain in (quniform(lower, upper, q), qloguniform(lower, upper, q)):
             samples = domain.sample(size=2000, random_state=np.random.RandomState(0))
             assert {float(s) for s in samples} == expected, (domain, lower, upper, q)
+
+
+def test_quniform_and_qloguniform_accept_integer_bounds_beyond_numpy_int64():
+    # 10**20 fits no numpy integer type, so np.isfinite rejects it and np.log gets an object;
+    # such bounds sampled fine before exact bound rounding and must keep doing so.
+    for domain, lower, upper in ((quniform(0, 10**20, 10), 0, 10**20), (qloguniform(1, 10**20, 1), 1, 10**20)):
+        samples = domain.sample(size=200, random_state=np.random.RandomState(0))
+        assert all(lower <= s <= upper for s in samples), domain

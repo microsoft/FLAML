@@ -18,7 +18,7 @@
 import logging
 from copy import copy
 from fractions import Fraction
-from math import ceil, floor, isclose
+from math import ceil, floor, isclose, isfinite
 from typing import Any, Dict, List, Optional, Sequence, Union
 
 import numpy as np
@@ -501,7 +501,7 @@ class Quantized(Sampler):
             # Exact arithmetic on the bound and q as written (their shortest repr): in floating
             # point 0.3 / 0.1 == 2.9999999999999996, so floor would drop the grid point 0.3, and
             # no tolerance can tell that error from a real fraction of q once the bound is large.
-            if not np.isfinite(bound):
+            if not isfinite(bound):
                 return bound / self.q
             ratio = Fraction(repr(float(bound))) / Fraction(repr(float(self.q)))
             # A bound computed as k * q (3 * 0.3 == 0.8999999999999999) is the grid point k as
@@ -512,8 +512,9 @@ class Quantized(Sampler):
             return round_bound(ratio)
 
         quantized_domain = copy(domain)
-        quantized_domain.lower = bound_index(domain.lower, ceil) * self.q
-        quantized_domain.upper = bound_index(domain.upper, floor) * self.q
+        # float, as np.ceil/np.floor gave: an int bound past 2**64 would reach np.log as an object.
+        quantized_domain.lower = float(bound_index(domain.lower, ceil) * self.q)
+        quantized_domain.upper = float(bound_index(domain.upper, floor) * self.q)
         values = self.sampler.sample(quantized_domain, spec, size, random_state=random_state)
         # Clip to the grid points inside the domain: the top one can come back as
         # 0.30000000000000004, which is_valid rejects, and a sampler can return a value
