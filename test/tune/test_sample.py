@@ -260,3 +260,47 @@ def test_quantized_custom_integer_sampler_q_gt_1_gets_actual_domain():
     batch = domain.sample(size=3, random_state=np.random.RandomState(0))
     assert list(batch) == [0, 0, 0]
     assert _RecordingUniform.seen_domains[-1] == (0, 20)
+
+
+def test_quniform_and_qloguniform_sample_both_bounds():
+    # 0.3 / 0.1 == 2.9999999999999996, so flooring it dropped the documented inclusive
+    # upper bound 0.3 from quniform(0.1, 0.3, 0.1). 0.07 / 0.01 == 7.000000000000001, so
+    # ceiling it would drop the lower bound 0.07.
+    for lower, upper, q in [(0.1, 0.3, 0.1), (0.1, 0.7, 0.1), (0.05, 0.35, 0.05), (0.07, 0.1, 0.01)]:
+        grid = {round(i * q, 10) for i in range(round(lower / q), round(upper / q) + 1)}
+        for domain in (quniform(lower, upper, q), qloguniform(lower, upper, q)):
+            samples = domain.sample(size=5000, random_state=np.random.RandomState(0))
+            assert {round(float(s), 10) for s in samples} == grid, (domain, lower, upper, q)
+            assert all(domain.is_valid(s) for s in samples)
+
+
+def test_quniform_off_grid_bound_with_large_ratio_stays_on_grid():
+    # 1000000000.25 is within the 1e-9 relative tolerance the bound check allows, but it is
+    # not a multiple of 0.5, so the sampler must round it up to 1000000000.5, not down.
+    for domain in (quniform(1000000000.25, 1000000002.25, 0.5), qloguniform(1000000000.25, 1000000002.25, 0.5)):
+        samples = domain.sample(size=2000, random_state=np.random.RandomState(0))
+        assert {float(s) for s in samples} == {1000000000.5, 1000000001.0, 1000000001.5, 1000000002.0}, domain
+    # At 1e15 a relative tolerance covers a fraction of q, and the log sampler returns values
+    # just outside its bounds; every sample must still be an integer inside the domain.
+    lower, upper = 1000000000000000.25, 1000000000000002.75
+    for domain in (quniform(lower, upper, 1.0), qloguniform(lower, upper, 1.0)):
+        samples = domain.sample(size=2000, random_state=np.random.RandomState(0))
+        assert all(float(s).is_integer() and lower <= s <= upper for s in samples), domain
+
+
+def test_quniform_and_qloguniform_keep_bounds_computed_as_multiples_of_q():
+    # 3 * 0.3 == 0.8999999999999999 and 0.1 * 3 == 0.30000000000000004 are grid points as the
+    # samplers build them (k * q), so each must stay reachable, and equal bounds must not invert.
+    for lower, upper, q in [(0.3, 3 * 0.3, 0.3), (0.1 * 3, 0.1 * 7, 0.1), (3 * 0.3, 3 * 0.3, 0.3)]:
+        expected = {k * q for k in range(round(lower / q), round(upper / q) + 1)}
+        for domain in (quniform(lower, upper, q), qloguniform(lower, upper, q)):
+            samples = domain.sample(size=2000, random_state=np.random.RandomState(0))
+            assert {float(s) for s in samples} == expected, (domain, lower, upper, q)
+
+
+def test_quniform_and_qloguniform_accept_integer_bounds_beyond_numpy_int64():
+    # 10**20 fits no numpy integer type, so np.isfinite rejects it and np.log gets an object;
+    # such bounds sampled fine before exact bound rounding and must keep doing so.
+    for domain, lower, upper in ((quniform(0, 10**20, 10), 0, 10**20), (qloguniform(1, 10**20, 1), 1, 10**20)):
+        samples = domain.sample(size=200, random_state=np.random.RandomState(0))
+        assert all(lower <= s <= upper for s in samples), domain
