@@ -25,6 +25,8 @@ from sklearn.linear_model import ElasticNet, LassoLars, LogisticRegression, SGDC
 from sklearn.preprocessing import Normalizer
 from sklearn.svm import LinearSVC
 
+from flaml.automl.gpu import cuda_available, version_tuple, warn_gpu_unavailable
+
 try:
     from xgboost import __version__ as xgboost_version
 except ImportError:
@@ -262,8 +264,25 @@ class BaseEstimator(sklearn.base.ClassifierMixin, sklearn.base.BaseEstimator):
     def _preprocess(self, X):
         return X
 
+    @classmethod
+    def gpu_params(cls, gpu_per_trial) -> dict:
+        return {}
+
+    def _apply_gpu_params(self, kwargs):
+        gpu_per_trial = kwargs.pop("gpu_per_trial", None)
+        if not gpu_per_trial:
+            return
+        gpu_params = self.gpu_params(gpu_per_trial)
+        if not gpu_params:
+            return
+        if not cuda_available():
+            warn_gpu_unavailable(type(self).__name__)
+            return
+        self.params.update(gpu_params)
+
     def _fit(self, X_train, y_train, **kwargs):
         current_time = time.time()
+        self._apply_gpu_params(kwargs)
         if "groups" in kwargs:
             kwargs = kwargs.copy()
             groups = kwargs.pop("groups")
@@ -1713,10 +1732,22 @@ class LGBMEstimator(BaseEstimator):
                 raise EarlyStopException(env.iteration, env.evaluation_result_list)
 
 
+def _xgboost_gpu_params(gpu_per_trial) -> dict:
+    """GPU parameters for XGBoost, depending on the installed version."""
+    if version_tuple(xgboost_version) >= (2, 0):
+        # `tree_method="gpu_hist"` was deprecated in 2.0 and removed afterwards.
+        return {"device": "cuda"}
+    return {"tree_method": "gpu_hist"}
+
+
 class XGBoostEstimator(SKLearnEstimator):
     """The class for tuning XGBoost regressor, not using sklearn API."""
 
     DEFAULT_ITER = 10
+
+    @classmethod
+    def gpu_params(cls, gpu_per_trial) -> dict:
+        return _xgboost_gpu_params(gpu_per_trial)
 
     @classmethod
     def search_space(cls, data_size, **params):
@@ -1805,6 +1836,7 @@ class XGBoostEstimator(SKLearnEstimator):
 
         if "is_retrain" in kwargs:
             kwargs.pop("is_retrain")
+        self._apply_gpu_params(kwargs)
         start_time = time.time()
         deadline = start_time + budget if budget else np.inf
         if issparse(X_train):
@@ -1866,6 +1898,10 @@ class XGBoostSklearnEstimator(SKLearnEstimator, LGBMEstimator):
     DEFAULT_ITER = 10
 
     @classmethod
+    def gpu_params(cls, gpu_per_trial) -> dict:
+        return _xgboost_gpu_params(gpu_per_trial)
+
+    @classmethod
     def search_space(cls, data_size, **params):
         space = XGBoostEstimator.search_space(data_size)
         space.pop("max_depth")
@@ -1914,9 +1950,6 @@ class XGBoostSklearnEstimator(SKLearnEstimator, LGBMEstimator):
         if issparse(X_train) and self._xgb_version < "1.6.0":
             # "auto" fails for sparse input since xgboost 1.6.0
             self.params["tree_method"] = "auto"
-        if kwargs.get("gpu_per_trial"):
-            self.params["tree_method"] = "gpu_hist"
-            kwargs.pop("gpu_per_trial")
         return super().fit(X_train, y_train, budget, free_mem_ratio, **kwargs)
 
     def _callbacks(self, start_time, deadline, free_mem_ratio) -> List[Callable]:
@@ -2498,6 +2531,7 @@ class SGDEstimator(SKLearnEstimator):
 
     def _fit(self, X_train, y_train, **kwargs):
         current_time = time.time()
+        self._apply_gpu_params(kwargs)
         if "groups" in kwargs:
             kwargs = kwargs.copy()
             groups = kwargs.pop("groups")
