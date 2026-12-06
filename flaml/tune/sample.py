@@ -503,7 +503,13 @@ class Quantized(Sampler):
             # no tolerance can tell that error from a real fraction of q once the bound is large.
             if not np.isfinite(bound):
                 return bound / self.q
-            return round_bound(Fraction(repr(float(bound))) / Fraction(repr(float(self.q))))
+            ratio = Fraction(repr(float(bound))) / Fraction(repr(float(self.q)))
+            # A bound computed as k * q (3 * 0.3 == 0.8999999999999999) is the grid point k as
+            # sampled values are built, so keep k rather than round its written ratio down.
+            nearest = round(ratio)
+            if nearest * self.q == bound:
+                return nearest
+            return round_bound(ratio)
 
         quantized_domain = copy(domain)
         quantized_domain.lower = bound_index(domain.lower, ceil) * self.q

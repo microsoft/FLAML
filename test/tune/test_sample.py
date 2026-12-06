@@ -286,3 +286,13 @@ def test_quniform_off_grid_bound_with_large_ratio_stays_on_grid():
     for domain in (quniform(lower, upper, 1.0), qloguniform(lower, upper, 1.0)):
         samples = domain.sample(size=2000, random_state=np.random.RandomState(0))
         assert all(float(s).is_integer() and lower <= s <= upper for s in samples), domain
+
+
+def test_quniform_and_qloguniform_keep_bounds_computed_as_multiples_of_q():
+    # 3 * 0.3 == 0.8999999999999999 and 0.1 * 3 == 0.30000000000000004 are grid points as the
+    # samplers build them (k * q), so each must stay reachable, and equal bounds must not invert.
+    for lower, upper, q in [(0.3, 3 * 0.3, 0.3), (0.1 * 3, 0.1 * 7, 0.1), (3 * 0.3, 3 * 0.3, 0.3)]:
+        expected = {k * q for k in range(round(lower / q), round(upper / q) + 1)}
+        for domain in (quniform(lower, upper, q), qloguniform(lower, upper, q)):
+            samples = domain.sample(size=2000, random_state=np.random.RandomState(0))
+            assert {float(s) for s in samples} == expected, (domain, lower, upper, q)
