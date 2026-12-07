@@ -1,22 +1,54 @@
-"""Tests for ``gpu_per_trial`` handling. None of these tests require a GPU."""
+"""Tests for ``gpu_per_trial`` handling. None of these tests require a GPU or CUDA."""
 
 import logging
+import sys
+import types
 
 import numpy as np
 import pytest
+from scipy.sparse import csr_matrix
 
 from flaml.automl import gpu
-from flaml.automl.model import BaseEstimator, LGBMEstimator, RandomForestEstimator
+from flaml.automl.logger import logger as flaml_logger
+from flaml.automl.model import (
+    BaseEstimator,
+    CatBoostEstimator,
+    LGBMEstimator,
+    RandomForestEstimator,
+    TransformersEstimator,
+)
 
 xgboost = pytest.importorskip("xgboost")
 from flaml.automl.model import XGBoostEstimator, XGBoostSklearnEstimator  # noqa: E402
 
+SMI_OUTPUT = "GPU 0: NVIDIA A100 (UUID: GPU-aaaa1111-2222)\n" "GPU 1: NVIDIA A100 (UUID: GPU-bbbb3333-4444)\n"
+
 
 @pytest.fixture(autouse=True)
-def _reset_warned():
+def _clean_state(monkeypatch):
     gpu._warned.clear()
+    gpu._probe_cuda.cache_clear()
+    monkeypatch.delenv("CUDA_VISIBLE_DEVICES", raising=False)
     yield
     gpu._warned.clear()
+    gpu._probe_cuda.cache_clear()
+
+
+@pytest.fixture
+def flaml_log():
+    """Collect records of the logger that ``AutoML.fit(verbose=...)`` controls."""
+    records = []
+
+    class _Handler(logging.Handler):
+        def emit(self, record):
+            records.append(record)
+
+    handler, old_level = _Handler(), flaml_logger.level
+    flaml_logger.addHandler(handler)
+    flaml_logger.setLevel(logging.WARNING)
+    yield records
+    flaml_logger.removeHandler(handler)
+    flaml_logger.setLevel(old_level)
 
 
 @pytest.fixture
@@ -27,7 +59,22 @@ def data():
     return X, y
 
 
-# ---------------------------------------------------------------- gpu.py
+def _cuda(monkeypatch, available):
+    monkeypatch.setattr("flaml.automl.model.cuda_available", lambda: available)
+
+
+def _fake_torch(monkeypatch, count):
+    torch = types.ModuleType("torch")
+    torch.cuda = types.SimpleNamespace(device_count=lambda: count)
+    monkeypatch.setitem(sys.modules, "torch", torch)
+
+
+def _fake_nvidia_smi(monkeypatch, output=SMI_OUTPUT):
+    monkeypatch.setattr(gpu.shutil, "which", lambda name: "/usr/bin/nvidia-smi" if output is not None else None)
+    monkeypatch.setattr(gpu.subprocess, "run", lambda *a, **k: types.SimpleNamespace(stdout=output or ""))
+
+
+# ------------------------------------------------------------------ gpu.py: versions
 
 
 @pytest.mark.parametrize(
@@ -43,22 +90,100 @@ def test_version_tuple_orders_numerically():
     assert gpu.version_tuple("1.10.0") > gpu.version_tuple("1.6.0")
 
 
-@pytest.mark.parametrize("value", ["", "-1", "  "])
-def test_cuda_unavailable_when_no_visible_devices(monkeypatch, value):
-    monkeypatch.setattr(gpu, "_cuda_device_count", lambda: 8)
-    monkeypatch.setenv("CUDA_VISIBLE_DEVICES", value)
-    assert gpu.cuda_available() is False
+# ------------------------------------------------------------------ gpu.py: discovery
 
 
-def test_cuda_available_follows_device_count(monkeypatch):
-    monkeypatch.delenv("CUDA_VISIBLE_DEVICES", raising=False)
-    monkeypatch.setattr(gpu, "_cuda_device_count", lambda: 2)
+def test_cpu_only_torch_does_not_hide_gpus_found_by_nvidia_smi(monkeypatch):
+    """A CPU-only PyTorch reports 0 devices; XGBoost can still use the GPUs nvidia-smi sees."""
+    _fake_torch(monkeypatch, 0)
+    _fake_nvidia_smi(monkeypatch)
     assert gpu.cuda_available() is True
-    monkeypatch.setattr(gpu, "_cuda_device_count", lambda: 0)
+
+
+@pytest.mark.parametrize("torch_count, expected", [(2, True), (0, False)])
+def test_torch_is_the_fallback_when_nvidia_smi_is_missing(monkeypatch, torch_count, expected):
+    _fake_nvidia_smi(monkeypatch, output=None)
+    _fake_torch(monkeypatch, torch_count)
+    assert gpu.cuda_available() is expected
+
+
+def test_no_gpu_without_nvidia_smi_and_torch(monkeypatch):
+    _fake_nvidia_smi(monkeypatch, output=None)
+    monkeypatch.setitem(sys.modules, "torch", None)  # makes ``import torch`` raise ImportError
     assert gpu.cuda_available() is False
 
 
-# ---------------------------------------------------- estimator GPU params
+@pytest.mark.parametrize(
+    "visible, expected",
+    [
+        (None, True),
+        ("0", True),
+        ("1", True),
+        ("2", False),  # only devices 0 and 1 exist
+        ("0,5", True),  # like CUDA: stops at the first invalid entry, device 0 stays visible
+        ("5,0", False),
+        ("", False),
+        ("-1", False),
+        ("GPU-aaaa", True),  # UUID prefix
+        ("GPU-zzzz", False),
+        ("GPU-bbbb3333,0", True),
+    ],
+)
+def test_cuda_visible_devices_is_honored_with_nvidia_smi(monkeypatch, visible, expected):
+    _fake_nvidia_smi(monkeypatch)
+    if visible is not None:
+        monkeypatch.setenv("CUDA_VISIBLE_DEVICES", visible)
+    assert gpu.cuda_available() is expected
+
+
+@pytest.mark.parametrize("visible, expected", [("", False), ("-1", False), ("3", True)])
+def test_cuda_visible_devices_with_torch_fallback(monkeypatch, visible, expected):
+    # torch already applies CUDA_VISIBLE_DEVICES to its own count, so only "no devices" values matter here
+    _fake_nvidia_smi(monkeypatch, output=None)
+    _fake_torch(monkeypatch, 1)
+    monkeypatch.setenv("CUDA_VISIBLE_DEVICES", visible)
+    assert gpu.cuda_available() is expected
+
+
+# ------------------------------------------------------------------ warning behaviour
+
+
+def test_fallback_warns_once_per_estimator_class(monkeypatch, flaml_log):
+    _cuda(monkeypatch, False)
+    est = XGBoostSklearnEstimator(task="binary")
+    for _ in range(3):
+        est._apply_gpu_params({"gpu_per_trial": 1})
+    assert [r.getMessage() for r in flaml_log if "no usable CUDA GPU" in r.getMessage()] == [
+        "gpu_per_trial was set but no usable CUDA GPU was found; XGBoostSklearnEstimator will be trained on CPU."
+    ]
+
+
+def test_no_warning_for_estimators_that_ignore_gpu(monkeypatch, flaml_log):
+    _cuda(monkeypatch, False)
+    RandomForestEstimator(task="binary")._apply_gpu_params({"gpu_per_trial": 1})
+    assert not flaml_log
+
+
+@pytest.mark.parametrize("verbose, expect_warning", [(0, False), (3, True)])
+def test_warning_respects_automl_verbosity(monkeypatch, flaml_log, data, verbose, expect_warning):
+    from flaml import AutoML
+
+    _cuda(monkeypatch, False)
+    X, y = data
+    AutoML().fit(
+        X,
+        y,
+        task="classification",
+        time_budget=3,
+        estimator_list=["xgboost"],
+        gpu_per_trial=1,
+        n_jobs=1,
+        verbose=verbose,
+    )
+    assert any("no usable CUDA GPU" in r.getMessage() for r in flaml_log) is expect_warning
+
+
+# ------------------------------------------------------------------ the hook
 
 
 @pytest.mark.parametrize("cls", [XGBoostEstimator, XGBoostSklearnEstimator])
@@ -76,43 +201,14 @@ def test_xgboost_gpu_params_by_version(monkeypatch, cls, version, expected):
     assert cls.gpu_params(1) == expected
 
 
-@pytest.mark.parametrize("cls", [BaseEstimator, LGBMEstimator, RandomForestEstimator])
+@pytest.mark.parametrize("cls", [BaseEstimator, LGBMEstimator, RandomForestEstimator, CatBoostEstimator])
 def test_estimators_without_gpu_support_return_no_params(cls):
     assert cls.gpu_params(1) == {}
 
 
-def test_apply_gpu_params_when_cuda_available(monkeypatch):
-    monkeypatch.setattr("flaml.automl.model.cuda_available", lambda: True)
-    monkeypatch.setattr("flaml.automl.model.xgboost_version", "2.0.0")
-    est = XGBoostSklearnEstimator(task="binary")
-    kwargs = {"gpu_per_trial": 1, "sample_weight": [1]}
-    est._apply_gpu_params(kwargs)
-    assert est.params["device"] == "cuda"
-    assert kwargs == {"sample_weight": [1]}  # consumed, other kwargs untouched
-
-
-def test_apply_gpu_params_falls_back_to_cpu_with_one_warning(monkeypatch, caplog):
-    monkeypatch.setattr("flaml.automl.model.cuda_available", lambda: False)
-    est = XGBoostSklearnEstimator(task="binary")
-    before = dict(est.params)
-    with caplog.at_level(logging.WARNING, logger="flaml.automl.gpu"):
-        for _ in range(3):
-            est._apply_gpu_params({"gpu_per_trial": 1})
-    assert est.params == before
-    assert len([r for r in caplog.records if "no usable CUDA GPU" in r.message]) == 1
-
-
-def test_no_warning_for_estimators_that_ignore_gpu(monkeypatch, caplog):
-    monkeypatch.setattr("flaml.automl.model.cuda_available", lambda: False)
-    est = RandomForestEstimator(task="binary")
-    with caplog.at_level(logging.WARNING, logger="flaml.automl.gpu"):
-        est._apply_gpu_params({"gpu_per_trial": 1})
-    assert not caplog.records
-
-
 @pytest.mark.parametrize("gpu_per_trial", [None, 0, 0.0])
 def test_falsy_gpu_per_trial_is_a_noop(monkeypatch, gpu_per_trial):
-    monkeypatch.setattr("flaml.automl.model.cuda_available", lambda: True)
+    _cuda(monkeypatch, True)
     est = XGBoostSklearnEstimator(task="binary")
     before = dict(est.params)
     kwargs = {"gpu_per_trial": gpu_per_trial}
@@ -121,26 +217,217 @@ def test_falsy_gpu_per_trial_is_a_noop(monkeypatch, gpu_per_trial):
     assert "gpu_per_trial" not in kwargs
 
 
-def test_custom_learner_can_opt_in(monkeypatch):
-    class MyEstimator(BaseEstimator):
-        @classmethod
-        def gpu_params(cls, gpu_per_trial):
-            return {"my_device": "gpu"}
-
-    monkeypatch.setattr("flaml.automl.model.cuda_available", lambda: True)
-    est = MyEstimator(task="binary")
-    est._apply_gpu_params({"gpu_per_trial": 1})
-    assert est.params["my_device"] == "gpu"
+# ------------------------------------------------------------------ backend harness
 
 
-# ------------------------------------------- gpu_per_trial must not leak
+class _Booster:
+    best_iteration = 0
+
+
+class Harness:
+    """Fits an XGBoost estimator against a recording stand-in for the real backend."""
+
+    def __init__(self, monkeypatch, stack, version="2.1.0", sparse=False):
+        self.stack, self.sparse, self.backend_params = stack, sparse, []
+        monkeypatch.setattr("flaml.automl.model.xgboost_version", version)
+        rng = np.random.RandomState(0)
+        self.X = rng.rand(100, 4)
+        if sparse:
+            self.X = csr_matrix(self.X)
+        self.y = (rng.rand(100) > 0.5).astype(int)
+        if stack == "sklearn":
+            self.est = XGBoostSklearnEstimator(task="binary", n_estimators=3)
+            self.est._xgb_version = version
+            backend_params = self.backend_params
+
+            class Backend:
+                def __init__(self, **params):
+                    backend_params.append(dict(params))
+
+                def fit(self, X, y, **kwargs):
+                    return self
+
+                def set_params(self, **kwargs):
+                    return self
+
+                def get_booster(self):
+                    return types.SimpleNamespace(best_iteration=0)
+
+            self.est.estimator_class = Backend
+        else:
+            self.est = XGBoostEstimator(task="regression", n_estimators=3)
+            self.y = self.y.astype(float)
+            monkeypatch.setattr(xgboost, "__version__", version)
+
+            def train(params, dtrain, num_boost_round, **kwargs):
+                self.backend_params.append(dict(params))
+                return _Booster()
+
+            monkeypatch.setattr(xgboost, "train", train)
+
+    def fit(self, monkeypatch, gpu_per_trial=1, cuda=True):
+        _cuda(monkeypatch, cuda)
+        self.est.params.setdefault("n_estimators", 3)  # the native fit consumes it
+        kwargs = {} if gpu_per_trial is None else {"gpu_per_trial": gpu_per_trial}
+        self.est.fit(self.X, self.y, **kwargs)
+        return self.backend_params[-1]
+
+
+@pytest.fixture(params=["sklearn", "native"])
+def stack(request):
+    return request.param
+
+
+def test_gpu_params_reach_the_backend_only_while_fitting(monkeypatch, stack):
+    h = Harness(monkeypatch, stack)
+    assert h.fit(monkeypatch, 1, cuda=True)["device"] == "cuda"
+    assert "device" not in h.est.params  # not kept on the estimator afterwards
+
+
+def test_refit_does_not_keep_an_earlier_gpu_choice(monkeypatch, stack):
+    """Review finding: refits after gpu_per_trial=0 / unavailable CUDA reused the earlier device=cuda."""
+    h = Harness(monkeypatch, stack)
+    assert h.fit(monkeypatch, 1, cuda=True)["device"] == "cuda"
+    assert "device" not in h.fit(monkeypatch, 0, cuda=True)
+    assert h.fit(monkeypatch, 1, cuda=True)["device"] == "cuda"
+    assert "device" not in h.fit(monkeypatch, None, cuda=True)
+    assert h.fit(monkeypatch, 1, cuda=True)["device"] == "cuda"
+    assert "device" not in h.fit(monkeypatch, 1, cuda=False)
+    assert "device" not in h.est.params
+
+
+def test_a_failing_fit_still_restores_the_parameters(monkeypatch):
+    h = Harness(monkeypatch, "native")
+    monkeypatch.setattr(xgboost, "train", lambda *a, **k: (_ for _ in ()).throw(RuntimeError("boom")))
+    _cuda(monkeypatch, True)
+    with pytest.raises(RuntimeError):
+        h.est.fit(h.X, h.y, gpu_per_trial=1)
+    assert "device" not in h.est.params
+    assert h.est.__dict__["_gpu_fit_active"] is False
+
+
+def test_explicit_device_is_never_overwritten(monkeypatch, stack):
+    h = Harness(monkeypatch, stack)
+    h.est.params["device"] = "cuda:1"
+    assert h.fit(monkeypatch, 1, cuda=True)["device"] == "cuda:1"
+    assert h.est.params["device"] == "cuda:1"  # and it is not removed afterwards either
+
+
+@pytest.mark.parametrize("explicit, backend, after", [("exact", "exact", "exact"), ("hist", "gpu_hist", "hist")])
+def test_old_xgboost_only_replaces_flaml_default_tree_method(monkeypatch, stack, explicit, backend, after):
+    h = Harness(monkeypatch, stack, version="1.7.6")
+    h.est.params["tree_method"] = explicit
+    assert h.fit(monkeypatch, 1, cuda=True)["tree_method"] == backend
+    assert h.est.params["tree_method"] == after
+
+
+def test_sparse_input_keeps_gpu_hist_on_old_xgboost(monkeypatch, stack):
+    """Review finding: on xgboost < 1.6 the sparse-input fallback overwrote gpu_hist with auto."""
+    h = Harness(monkeypatch, stack, version="1.5.2", sparse=True)
+    assert h.fit(monkeypatch, 1, cuda=True)["tree_method"] == "gpu_hist"
+    assert h.fit(monkeypatch, 1, cuda=False)["tree_method"] == "auto"  # CPU behaviour is unchanged
+
+
+# ------------------------------------------------------------------ custom learners and coverage
+
+
+class _Recorder(BaseEstimator):
+    @classmethod
+    def gpu_params(cls, gpu_per_trial):
+        return {"my_device": "gpu"}
+
+    def _record(self, kwargs):
+        self.seen = {"kwargs": dict(kwargs), "params": dict(self.params)}
+        return 0.0
+
+
+class _OverridesFit(_Recorder):
+    def fit(self, X_train, y_train, budget=None, free_mem_ratio=0, **kwargs):
+        return self._record(kwargs)
+
+
+class _OverridesUnderscoreFit(_Recorder):
+    def _fit(self, X_train, y_train, **kwargs):
+        return self._record(kwargs)
+
+
+class _NestedFit(_OverridesFit):
+    def fit(self, X_train, y_train, budget=None, free_mem_ratio=0, **kwargs):
+        return super().fit(X_train, y_train, budget, free_mem_ratio, **kwargs)
+
+
+class _Passthrough(_OverridesFit):
+    GPU_PER_TRIAL_PASSTHROUGH = True
+
+
+@pytest.mark.parametrize("cls", [_OverridesFit, _OverridesUnderscoreFit, _NestedFit])
+def test_custom_learner_opts_in_with_the_hook_alone(monkeypatch, cls):
+    """Review finding: overriding gpu_params must be enough, whether the learner overrides fit or _fit."""
+    _cuda(monkeypatch, True)
+    est = cls(task="binary")
+    est.fit(np.zeros((3, 2)), np.zeros(3), gpu_per_trial=1)
+    assert est.seen["params"]["my_device"] == "gpu"
+    assert "gpu_per_trial" not in est.seen["kwargs"]
+    assert "my_device" not in est.params
+
+
+def test_custom_learner_without_gpu_available_falls_back(monkeypatch):
+    _cuda(monkeypatch, False)
+    est = _OverridesUnderscoreFit(task="binary")
+    est.fit(np.zeros((3, 2)), np.zeros(3), gpu_per_trial=1)
+    assert "my_device" not in est.seen["params"]
+    assert "gpu_per_trial" not in est.seen["kwargs"]
+
+
+def test_passthrough_learner_receives_gpu_per_trial_untouched(monkeypatch):
+    _cuda(monkeypatch, True)
+    est = _Passthrough(task="binary")
+    est.fit(np.zeros((3, 2)), np.zeros(3), gpu_per_trial=2)
+    assert est.seen["kwargs"] == {"gpu_per_trial": 2}
+    assert "my_device" not in est.seen["params"]
+
+
+def _all_subclasses(cls):
+    for sub in cls.__subclasses__():
+        yield sub
+        yield from _all_subclasses(sub)
+
+
+def test_every_estimator_overriding_fit_is_covered():
+    """Covers CatBoost, the Spark estimators and the time series estimators as well."""
+    try:  # these modules may need optional dependencies
+        import flaml.automl.time_series.tft  # noqa: F401
+    except Exception:
+        pass
+    try:
+        import flaml.automl.time_series.ts_model  # noqa: F401
+    except Exception:
+        pass
+    checked = 0
+    for cls in _all_subclasses(BaseEstimator):
+        if cls.__module__.startswith("flaml") and "fit" in cls.__dict__:
+            checked += 1
+            assert cls.GPU_PER_TRIAL_PASSTHROUGH or getattr(cls.fit, "_gpu_wrapped", False), cls
+    assert checked >= 10
+
+
+def test_estimators_that_read_gpu_per_trial_themselves_get_it_passed_through():
+    assert TransformersEstimator.GPU_PER_TRIAL_PASSTHROUGH is True
+    try:
+        from flaml.automl.time_series.tft import TemporalFusionTransformerEstimator
+    except Exception:
+        pytest.skip("time series dependencies are not installed")
+    assert TemporalFusionTransformerEstimator.GPU_PER_TRIAL_PASSTHROUGH is True
+
+
+# ------------------------------------------------------------------ gpu_per_trial must not leak
 
 
 @pytest.mark.parametrize("gpu_per_trial", [0, 1])
 @pytest.mark.parametrize("cls", [LGBMEstimator, RandomForestEstimator, XGBoostSklearnEstimator, XGBoostEstimator])
 def test_gpu_per_trial_does_not_reach_the_library(monkeypatch, data, cls, gpu_per_trial):
     """Regression test: ``gpu_per_trial`` used to be forwarded to ``model.fit`` and raise a TypeError."""
-    monkeypatch.setattr("flaml.automl.model.cuda_available", lambda: False)  # CPU-only CI
+    _cuda(monkeypatch, False)  # CPU-only CI
     X, y = data
     task = "regression" if cls is XGBoostEstimator else "binary"
     est = cls(task=task, n_estimators=3)
@@ -148,9 +435,21 @@ def test_gpu_per_trial_does_not_reach_the_library(monkeypatch, data, cls, gpu_pe
     assert est._model is not None
 
 
-def test_automl_end_to_end_with_gpu_per_trial(data):
+@pytest.mark.parametrize("gpu_per_trial", [0, 1])
+def test_catboost_does_not_receive_gpu_per_trial(monkeypatch, tmp_path, data, gpu_per_trial):
+    """Review finding: CatBoost's fit bypasses BaseEstimator._fit and forwarded the keyword to the library."""
+    pytest.importorskip("catboost")
+    monkeypatch.chdir(tmp_path)
+    X, y = data
+    est = CatBoostEstimator(task="binary", n_estimators=5, learning_rate=0.1, early_stopping_rounds=3)
+    est.fit(X, y, gpu_per_trial=gpu_per_trial)
+    assert est._model is not None
+
+
+def test_automl_end_to_end_with_gpu_per_trial(monkeypatch, data):
     from flaml import AutoML
 
+    _cuda(monkeypatch, False)
     X, y = data
     automl = AutoML()
     automl.fit(
@@ -164,3 +463,36 @@ def test_automl_end_to_end_with_gpu_per_trial(data):
         verbose=0,
     )
     assert automl.model is not None
+
+
+def test_custom_learner_registered_with_add_learner_accepts_gpu_per_trial(monkeypatch, data):
+    """A plain sklearn-backed custom learner used to crash with a TypeError when gpu_per_trial was set."""
+    from sklearn.ensemble import ExtraTreesClassifier
+
+    from flaml import AutoML, tune
+    from flaml.automl.model import SKLearnEstimator
+
+    class MyExtraTrees(SKLearnEstimator):
+        def __init__(self, task="binary", **config):
+            super().__init__(task, **config)
+            self.estimator_class = ExtraTreesClassifier
+
+        @classmethod
+        def search_space(cls, data_size, task):
+            return {"n_estimators": {"domain": tune.lograndint(4, 32), "init_value": 4, "low_cost_init_value": 4}}
+
+    _cuda(monkeypatch, False)
+    X, y = data
+    automl = AutoML()
+    automl.add_learner(learner_name="my_extra_trees", learner_class=MyExtraTrees)
+    automl.fit(
+        X,
+        y,
+        task="classification",
+        time_budget=3,
+        estimator_list=["my_extra_trees"],
+        gpu_per_trial=1,
+        n_jobs=1,
+        verbose=0,
+    )
+    assert automl.best_estimator == "my_extra_trees"

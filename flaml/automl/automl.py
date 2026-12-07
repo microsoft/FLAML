@@ -1281,12 +1281,14 @@ class AutoML(BaseEstimator):
                         lagged features created automatically, while time series native models (prophet,
                         arima, sarimax) use their built-in forecasting capabilities. You do NOT need
                         to manually create lagged features of the target variable.
-                        gpu_per_trial: float, default = 0 | A float of the number of gpus per trial,
-                        only used by TransformersEstimator, XGBoostEstimator, XGBoostSklearnEstimator
-                        (including xgb_limitdepth), and TemporalFusionTransformerEstimator; ignored by
-                        other estimators. For the XGBoost estimators, if no CUDA GPU is available a
-                        warning is logged and training falls back to CPU. Custom learners can opt in
-                        by overriding `BaseEstimator.gpu_params`.
+                    gpu_per_trial: float, default = 0 | A float of the number of gpus per trial.
+                        It is consumed by FLAML and never forwarded to the underlying library. It
+                        enables GPU training in XGBoostEstimator and XGBoostSklearnEstimator
+                        (including xgb_limitdepth) when a CUDA GPU is available (otherwise a warning
+                        is logged and training runs on CPU), and is read directly by
+                        TransformersEstimator and TemporalFusionTransformerEstimator. Other
+                        estimators ignore it. Custom learners can opt in by overriding
+                        `BaseEstimator.gpu_params`.
                     group_ids: list of strings of column names identifying a time series, only
                         used by TemporalFusionTransformerEstimator, required for
                         'ts_forecast_panel' task. `group_ids` is a parameter for TimeSeriesDataSet object
@@ -2436,12 +2438,14 @@ class AutoML(BaseEstimator):
                         lagged features created automatically, while time series native models (prophet,
                         arima, sarimax) use their built-in forecasting capabilities. You do NOT need
                         to manually create lagged features of the target variable.
-                        gpu_per_trial: float, default = 0 | A float of the number of gpus per trial,
-                        only used by TransformersEstimator, XGBoostEstimator, XGBoostSklearnEstimator
-                        (including xgb_limitdepth), and TemporalFusionTransformerEstimator; ignored by
-                        other estimators. For the XGBoost estimators, if no CUDA GPU is available a
-                        warning is logged and training falls back to CPU. Custom learners can opt in
-                        by overriding `BaseEstimator.gpu_params`.
+                    gpu_per_trial: float, default = 0 | A float of the number of gpus per trial.
+                        It is consumed by FLAML and never forwarded to the underlying library. It
+                        enables GPU training in XGBoostEstimator and XGBoostSklearnEstimator
+                        (including xgb_limitdepth) when a CUDA GPU is available (otherwise a warning
+                        is logged and training runs on CPU), and is read directly by
+                        TransformersEstimator and TemporalFusionTransformerEstimator. Other
+                        estimators ignore it. Custom learners can opt in by overriding
+                        `BaseEstimator.gpu_params`.
                     group_ids: list of strings of column names identifying a time series, only
                         used by TemporalFusionTransformerEstimator, required for
                         'ts_forecast_panel' task. `group_ids` is a parameter for TimeSeriesDataSet object

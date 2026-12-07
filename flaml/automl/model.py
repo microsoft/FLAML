@@ -13,7 +13,7 @@ import threading
 import time
 import warnings
 from contextlib import contextmanager
-from functools import partial
+from functools import partial, wraps
 from typing import Callable, List, Union
 
 import numpy as np
@@ -127,6 +127,31 @@ def limit_resource(memory_limit, time_limit):
                 pass
 
 
+def _consume_gpu_per_trial(fit):
+    """Wrap an estimator's ``fit`` so that ``gpu_per_trial`` is handled by FLAML.
+
+    ``gpu_per_trial`` is a FLAML-level argument, not an argument of the underlying library's
+    ``fit()``. The outermost call of ``fit`` removes it from the keyword arguments and, for the
+    duration of that call only, applies the estimator's GPU parameters (see
+    ``BaseEstimator.gpu_params``). Nested calls (``super().fit(...)``) are left alone.
+    """
+
+    @wraps(fit)
+    def wrapper(self, *args, **kwargs):
+        if self.__dict__.get("_gpu_fit_active") or type(self).GPU_PER_TRIAL_PASSTHROUGH:
+            return fit(self, *args, **kwargs)
+        self._gpu_fit_active = True
+        try:
+            self._apply_gpu_params(kwargs)
+            return fit(self, *args, **kwargs)
+        finally:
+            self._restore_gpu_params()
+            self._gpu_fit_active = False
+
+    wrapper._gpu_wrapped = True
+    return wrapper
+
+
 class BaseEstimator(sklearn.base.ClassifierMixin, sklearn.base.BaseEstimator):
     """The abstract class for all learners.
 
@@ -136,6 +161,20 @@ class BaseEstimator(sklearn.base.ClassifierMixin, sklearn.base.BaseEstimator):
     * LGBMEstimator, RandomForestEstimator, LRL1Classifier, LRL2Classifier:
         for both regression and classification.
     """
+
+    # Set to True in an estimator that reads ``gpu_per_trial`` from its own fit kwargs
+    # (e.g. TransformersEstimator). FLAML then passes it through untouched.
+    GPU_PER_TRIAL_PASSTHROUGH = False
+    # Parameters that ``gpu_params`` may overwrite even though they already have a value, mapped to
+    # the values FLAML itself sets by default. Any other existing value was configured explicitly
+    # and is never overwritten.
+    _GPU_REPLACEABLE = {}
+
+    def __init_subclass__(cls, **kwargs):
+        super().__init_subclass__(**kwargs)
+        fit = cls.__dict__.get("fit")
+        if fit is not None and not getattr(fit, "_gpu_wrapped", False):
+            cls.fit = _consume_gpu_per_trial(fit)
 
     def __init__(self, task="binary", **config):
         """Constructor.
@@ -266,11 +305,34 @@ class BaseEstimator(sklearn.base.ClassifierMixin, sklearn.base.BaseEstimator):
 
     @classmethod
     def gpu_params(cls, gpu_per_trial) -> dict:
+        """Library-specific parameters that enable GPU training.
+
+        Override in estimators whose underlying library supports GPU training. Custom learners
+        registered via ``AutoML.add_learner`` can override it too, whether they override ``fit``,
+        ``_fit`` or neither. The parameters are applied for the duration of one ``fit`` call only,
+        and never replace a parameter that was configured explicitly.
+
+        Args:
+            gpu_per_trial: The (truthy) number of GPUs requested per trial.
+
+        Returns:
+            A dict of parameters merged into ``self.params`` while fitting. The default is an
+            empty dict, i.e. the estimator does not use GPUs.
+        """
         return {}
 
     def _apply_gpu_params(self, kwargs):
+        """Consume ``gpu_per_trial`` from ``kwargs`` (in place) and configure GPU training.
+
+        If the estimator supports GPU training and a CUDA GPU is available, the parameters from
+        :meth:`gpu_params` are injected into ``self.params`` and remembered so that
+        :meth:`_restore_gpu_params` can undo exactly those changes after the fit. A parameter that
+        already has an explicit value is left alone. If no GPU is available a warning is logged
+        once and training falls back to CPU.
+        """
         gpu_per_trial = kwargs.pop("gpu_per_trial", None)
-        if not gpu_per_trial:
+        params = getattr(self, "params", None)
+        if not gpu_per_trial or params is None:
             return
         gpu_params = self.gpu_params(gpu_per_trial)
         if not gpu_params:
@@ -278,11 +340,25 @@ class BaseEstimator(sklearn.base.ClassifierMixin, sklearn.base.BaseEstimator):
         if not cuda_available():
             warn_gpu_unavailable(type(self).__name__)
             return
-        self.params.update(gpu_params)
+        restore = {}
+        for key, value in gpu_params.items():
+            current = params.get(key)
+            if current is not None and current not in self._GPU_REPLACEABLE.get(key, ()):
+                continue  # explicitly configured: the user's choice wins
+            restore[key] = (key in params, current)
+            params[key] = value
+        self._gpu_restore = restore
+
+    def _restore_gpu_params(self):
+        """Undo the changes made by :meth:`_apply_gpu_params`, touching only the injected keys."""
+        for key, (existed, value) in self.__dict__.pop("_gpu_restore", {}).items():
+            if existed:
+                self.params[key] = value
+            else:
+                self.params.pop(key, None)
 
     def _fit(self, X_train, y_train, **kwargs):
         current_time = time.time()
-        self._apply_gpu_params(kwargs)
         if "groups" in kwargs:
             kwargs = kwargs.copy()
             groups = kwargs.pop("groups")
@@ -307,6 +383,7 @@ class BaseEstimator(sklearn.base.ClassifierMixin, sklearn.base.BaseEstimator):
         self._model = model
         return train_time
 
+    @_consume_gpu_per_trial
     def fit(self, X_train, y_train, budget=None, free_mem_ratio=0, **kwargs):
         """Train the model from given training data.
 
@@ -966,6 +1043,7 @@ class TransformersEstimator(BaseEstimator):
     """The class for fine-tuning language models, using huggingface transformers API."""
 
     ITER_HP = "global_max_steps"
+    GPU_PER_TRIAL_PASSTHROUGH = True  # reads gpu_per_trial itself
 
     def __init__(self, task="seq-classification", **config):
         super().__init__(task, **config)
@@ -1732,6 +1810,10 @@ class LGBMEstimator(BaseEstimator):
                 raise EarlyStopException(env.iteration, env.evaluation_result_list)
 
 
+# FLAML itself sets ``tree_method`` to one of these by default; any other value is the user's choice.
+_XGBOOST_GPU_REPLACEABLE = {"tree_method": (None, "auto", "hist")}
+
+
 def _xgboost_gpu_params(gpu_per_trial) -> dict:
     """GPU parameters for XGBoost, depending on the installed version."""
     if version_tuple(xgboost_version) >= (2, 0):
@@ -1744,6 +1826,8 @@ class XGBoostEstimator(SKLearnEstimator):
     """The class for tuning XGBoost regressor, not using sklearn API."""
 
     DEFAULT_ITER = 10
+
+    _GPU_REPLACEABLE = _XGBOOST_GPU_REPLACEABLE
 
     @classmethod
     def gpu_params(cls, gpu_per_trial) -> dict:
@@ -1836,12 +1920,11 @@ class XGBoostEstimator(SKLearnEstimator):
 
         if "is_retrain" in kwargs:
             kwargs.pop("is_retrain")
-        self._apply_gpu_params(kwargs)
         start_time = time.time()
         deadline = start_time + budget if budget else np.inf
         if issparse(X_train):
-            if xgb.__version__ < "1.6.0":
-                # "auto" fails for sparse input since xgboost 1.6.0
+            if xgb.__version__ < "1.6.0" and self.params.get("tree_method") != "gpu_hist":
+                # "auto" fails for sparse input since xgboost 1.6.0 (but keep the GPU choice)
                 self.params["tree_method"] = "auto"
         else:
             X_train = self._preprocess(X_train)
@@ -1897,6 +1980,8 @@ class XGBoostSklearnEstimator(SKLearnEstimator, LGBMEstimator):
 
     DEFAULT_ITER = 10
 
+    _GPU_REPLACEABLE = _XGBOOST_GPU_REPLACEABLE
+
     @classmethod
     def gpu_params(cls, gpu_per_trial) -> dict:
         return _xgboost_gpu_params(gpu_per_trial)
@@ -1947,8 +2032,8 @@ class XGBoostSklearnEstimator(SKLearnEstimator, LGBMEstimator):
     def fit(self, X_train, y_train, budget=None, free_mem_ratio=0, **kwargs):
         if "is_retrain" in kwargs:
             kwargs.pop("is_retrain")
-        if issparse(X_train) and self._xgb_version < "1.6.0":
-            # "auto" fails for sparse input since xgboost 1.6.0
+        if issparse(X_train) and self._xgb_version < "1.6.0" and self.params.get("tree_method") != "gpu_hist":
+            # "auto" fails for sparse input since xgboost 1.6.0 (but keep the GPU choice)
             self.params["tree_method"] = "auto"
         return super().fit(X_train, y_train, budget, free_mem_ratio, **kwargs)
 
@@ -2531,7 +2616,6 @@ class SGDEstimator(SKLearnEstimator):
 
     def _fit(self, X_train, y_train, **kwargs):
         current_time = time.time()
-        self._apply_gpu_params(kwargs)
         if "groups" in kwargs:
             kwargs = kwargs.copy()
             groups = kwargs.pop("groups")

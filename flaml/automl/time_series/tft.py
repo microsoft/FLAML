@@ -24,6 +24,7 @@ from flaml.automl.time_series.ts_model import TimeSeriesEstimator
 class TemporalFusionTransformerEstimator(TimeSeriesEstimator):
     """The class for tuning Temporal Fusion Transformer"""
 
+    GPU_PER_TRIAL_PASSTHROUGH = True  # reads gpu_per_trial itself
     _supports_in_sample_prediction = False
 
     @classmethod
