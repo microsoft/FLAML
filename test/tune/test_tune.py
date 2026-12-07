@@ -455,6 +455,30 @@ def test_passing_search_alg():
     )
 
 
+def test_points_to_evaluate_not_modified():
+    from flaml import tune
+
+    points = [{"x": 1.0}, {"x": 2.0}]
+    seen = []
+
+    def evaluate(config):
+        seen.append(config["x"])
+        return {"loss": config["x"] ** 2}
+
+    for _ in range(2):
+        tune.run(
+            evaluate,
+            config={"x": tune.uniform(-5, 5)},
+            metric="loss",
+            mode="min",
+            points_to_evaluate=points,
+            num_samples=2,
+        )
+    assert points == [{"x": 1.0}, {"x": 2.0}]
+    # the second run evaluates the same points again
+    assert seen == [1.0, 2.0, 1.0, 2.0]
+
+
 def test_xgboost_bs():
     _test_xgboost()
 
