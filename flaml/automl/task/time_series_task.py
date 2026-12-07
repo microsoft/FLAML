@@ -630,6 +630,14 @@ class TimeSeriesTask(Task):
                 X = X.copy()
                 X[self.time_col] = pd.to_datetime(X[self.time_col])
             X = self._preprocess(X, transformer)
+            if (
+                isinstance(X, pd.DataFrame)
+                and self.time_col in X.columns
+                and not pd.api.types.is_datetime64_any_dtype(X[self.time_col])
+                and self._is_valid_timestamp_col(X, self.time_col)
+            ):
+                X = X.copy()
+                X[self.time_col] = pd.to_datetime(X[self.time_col])
             if orig_index is not None and isinstance(X, pd.DataFrame) and len(X) == len(orig_index):
                 if orig_index.name is not None and orig_index.name in X.columns:
                     X.index = orig_index.rename(None)

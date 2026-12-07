@@ -807,3 +807,24 @@ def test_predict_permuted_lgbm_datetime_index_restores_order():
     p_perm = np.asarray(automl.predict(permuted_idx))
 
     np.testing.assert_allclose(p_perm, p_ord[[2, 0, 1]])
+
+
+
+def test_predict_series_of_iso_date_strings():
+    dates = pd.date_range("2023-01-01", periods=40, freq="D")
+    df = pd.DataFrame({"ds": dates, "y": np.sin(np.arange(40)) + np.arange(40) * 0.1})
+
+    automl = AutoML()
+    automl.fit(
+        dataframe=df,
+        label="y",
+        task="ts_forecast",
+        period=3,
+        time_budget=2,
+        estimator_list=["lgbm"],
+        verbose=0,
+    )
+
+    s = pd.Series(["2023-02-10", "2023-02-11", "2023-02-12"], name="ds")
+    preds = automl.predict(s)
+    assert len(preds) == 3
