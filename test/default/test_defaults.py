@@ -7,12 +7,16 @@ from test._artifact_paths import TEST_DATA_HOME, artifact_path
 import numpy as np
 import pandas as pd
 import pytest
-from sklearn.base import clone
+from sklearn import config_context
+from sklearn.base import BaseEstimator, clone
 from sklearn.datasets import fetch_california_housing, load_breast_cancer, load_iris
+from sklearn.ensemble import BaggingClassifier
 from sklearn.model_selection import GridSearchCV, train_test_split
+from sklearn.tree import DecisionTreeClassifier
 
 from flaml import AutoML
 from flaml.default import (
+    flamlize_estimator,
     portfolio,
     preprocess_and_suggest_hyperparams,
     regret,
@@ -208,23 +212,80 @@ def test_forest_classifier_predict_transforms_features_once(estimator_name, feat
     assert not [w for w in caught if "unseen at fit time" in str(w.message)]
 
 
-@pytest.mark.parametrize(
+needs_clone_hook = pytest.mark.skipif(
+    not hasattr(BaseEstimator, "__sklearn_clone__"), reason="requires scikit-learn >= 1.3"
+)
+flamlized_classifiers = pytest.mark.parametrize(
     "estimator_name", ["RandomForestClassifier", "ExtraTreesClassifier", "LGBMClassifier", "XGBClassifier"]
 )
-def test_flamlized_set_params_and_clone(estimator_name):
+
+
+@flamlized_classifiers
+def test_flamlized_set_params(estimator_name):
+    import flaml.default
+
+    X, y = load_iris(return_X_y=True, as_frame=True)
+    estimator = getattr(flaml.default, estimator_name)(n_jobs=1).set_params(n_estimators=3)
+    assert estimator.fit(X, y).n_estimators == 3
+
+
+@needs_clone_hook
+@flamlized_classifiers
+def test_flamlized_clone(estimator_name):
     import flaml.default
 
     X, y = load_iris(return_X_y=True, as_frame=True)
     estimator = getattr(flaml.default, estimator_name)(n_jobs=1)
     suggested = estimator.suggest_hyperparams(X, y)[0]
+    assert clone(estimator).suggest_hyperparams(X, y)[0] == suggested
+
+    estimator.set_params(n_estimators=3).fit(X, y)
+    assert clone(estimator).suggest_hyperparams(X, y)[0] == {**suggested, "n_estimators": 3}
+
+    estimator.set_params(default_location="somewhere")
+    assert clone(estimator)._default_location == "somewhere"
+
+
+@needs_clone_hook
+@pytest.mark.parametrize("estimator_name", ["RandomForestClassifier", "ExtraTreesClassifier", "LGBMClassifier"])
+def test_flamlized_clone_drops_earlier_suggestions(estimator_name):
+    import flaml.default
+
+    iris, cancer = load_iris(return_X_y=True, as_frame=True), load_breast_cancer(return_X_y=True, as_frame=True)
+    estimator = getattr(flaml.default, estimator_name)(n_jobs=1)
+    cloned = clone(estimator.fit(*iris).fit(*iris))
+    assert cloned.fit(*cancer).get_params() == type(estimator)(n_jobs=1).fit(*cancer).get_params()
+
+
+@needs_clone_hook
+def test_flamlized_clone_nested_estimator():
+    nested = DecisionTreeClassifier().fit([[0], [1]], [0, 1])
+    estimator = flamlize_estimator(BaggingClassifier, "rf", "classification")(estimator=nested)
+    estimator.set_params(estimator__max_depth=2)
 
     cloned = clone(estimator)
-    assert cloned.suggest_hyperparams(X, y)[0] == suggested
+    assert cloned.estimator.max_depth == 2
+    assert not hasattr(cloned.estimator, "tree_")
 
-    cloned.set_params(n_estimators=3).fit(X, y)
-    assert cloned.n_estimators == 3
 
-    assert clone(cloned).suggest_hyperparams(X, y)[0] == {**suggested, "n_estimators": 3}
+@needs_clone_hook
+def test_flamlized_clone_keeps_metadata_request():
+    from flaml.default import RandomForestClassifier
+
+    with config_context(enable_metadata_routing=True):
+        cloned = clone(RandomForestClassifier().set_fit_request(sample_weight=True))
+        assert cloned.get_metadata_routing().fit.requests["sample_weight"] is True
+
+
+@needs_clone_hook
+def test_flamlized_clone_subclass():
+    from flaml.default import RandomForestClassifier
+
+    class SmallForest(RandomForestClassifier):
+        def __init__(self, n_estimators=5):
+            super().__init__(n_estimators=n_estimators)
+
+    assert clone(SmallForest(n_estimators=7)).n_estimators == 7
 
 
 def test_flamlized_grid_search():
