@@ -248,11 +248,21 @@ class _RayExperimentAnalysis(EA):
         return LocalExperimentAnalysis.get_best_trial(self, metric, mode, scope, filter_nan_and_inf)
 
 
+def _violates_metric_constraints(result, metric_constraints) -> bool:
+    """Whether a trial result violates any of the given metric constraints."""
+    for name, sign, threshold in metric_constraints or ():
+        value = (result or {}).get(name)
+        if value is not None and (value - threshold) * (1 if sign == "<=" else -1) > 0:
+            return True
+    return False
+
+
 class ExperimentAnalysis(EA):
     """Class for storing the experiment results."""
 
-    def __init__(self, trials, metric, mode, lexico_objectives=None):
+    def __init__(self, trials, metric, mode, lexico_objectives=None, metric_constraints=None):
         self.best_run_id = None
+        self.metric_constraints = metric_constraints
         try:
             super().__init__(self, None, trials, metric, mode)
             self.lexico_objectives = lexico_objectives
@@ -299,10 +309,24 @@ class ExperimentAnalysis(EA):
         filter_nan_and_inf: bool = True,
     ) -> Optional[Trial]:
         if self.lexico_objectives is not None:
-            best_trial = self.lexico_best(self.trials, filter_nan_and_inf)
-        else:
-            best_trial = LocalExperimentAnalysis.get_best_trial(self, metric, mode, scope, filter_nan_and_inf)
-        return best_trial
+            return self.lexico_best(self.trials, filter_nan_and_inf)
+        feasible = [
+            trial
+            for trial in self.trials
+            if not _violates_metric_constraints(trial.last_result, self.metric_constraints)
+        ]
+        if self.metric_constraints and feasible:
+            # Prefer trials that satisfy the metric constraints; if none does,
+            # fall back to the best trial overall.
+            all_trials = self.trials
+            self.trials = feasible
+            try:
+                best_trial = LocalExperimentAnalysis.get_best_trial(self, metric, mode, scope, filter_nan_and_inf)
+            finally:
+                self.trials = all_trials
+            if best_trial is not None:
+                return best_trial
+        return LocalExperimentAnalysis.get_best_trial(self, metric, mode, scope, filter_nan_and_inf)
 
     @property
     def best_result(self) -> Dict:
@@ -1275,6 +1299,7 @@ def run(
                         metric=metric,
                         mode=mode,
                         lexico_objectives=lexico_objectives,
+                        metric_constraints=metric_constraints,
                     )
                     analysis.search_space = config
 
@@ -1389,6 +1414,7 @@ def run(
             metric=metric,
             mode=mode,
             lexico_objectives=lexico_objectives,
+            metric_constraints=metric_constraints,
         )
         analysis.search_space = config
         if _internal_mlflow:

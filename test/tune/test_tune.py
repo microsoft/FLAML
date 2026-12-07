@@ -389,6 +389,61 @@ def test_run_training_function_return_value():
     )
 
 
+def test_best_result_respects_metric_constraints():
+    from flaml import tune
+
+    def evaluate(config):
+        # loss is lowest for the most negative x, but only x >= 0 is feasible
+        return {"loss": config["x"], "margin": config["x"]}
+
+    points = [{"x": -3.0}, {"x": 2.0}, {"x": 0.5}]
+    analysis = tune.run(
+        evaluate,
+        config={"x": tune.uniform(-5, 5)},
+        metric="loss",
+        mode="min",
+        points_to_evaluate=[dict(p) for p in points],
+        num_samples=len(points),
+        metric_constraints=[("margin", ">=", 0)],
+    )
+    assert analysis.best_config["x"] == 0.5
+    assert analysis.best_result["loss"] == 0.5
+    assert analysis.best_trial.config["x"] == 0.5
+
+    # without any feasible trial, the best trial overall is returned
+    analysis = tune.run(
+        evaluate,
+        config={"x": tune.uniform(-5, 5)},
+        metric="loss",
+        mode="min",
+        points_to_evaluate=[dict(p) for p in points],
+        num_samples=len(points),
+        metric_constraints=[("margin", ">=", 10)],
+    )
+    assert analysis.best_config["x"] == -3.0
+
+
+def test_zero_valued_metric_constraint_is_checked():
+    from flaml import tune
+
+    searcher = CFO(
+        metric="loss",
+        mode="min",
+        space={"x": tune.uniform(-5, 5)},
+        metric_constraints=[("precision", ">=", 0.5)],
+        points_to_evaluate=[{"x": -4.0}],
+    )
+    tune.run(
+        lambda config: {"loss": config["x"], "precision": 0.0},
+        search_alg=searcher,
+        metric="loss",
+        mode="min",
+        num_samples=1,
+    )
+    # precision 0 violates precision >= 0.5
+    assert not searcher._metric_constraint_satisfied
+
+
 def test_passing_search_alg():
     from flaml import tune
 
