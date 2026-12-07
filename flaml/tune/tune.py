@@ -46,7 +46,7 @@ from .result import (
     RESULT_DUPLICATE,
     SHOULD_CHECKPOINT,
 )
-from .trial import Trial, _copy_result
+from .trial import Trial, _copy_result, flatten_dict
 
 try:
     import mlflow
@@ -245,16 +245,37 @@ class _RayExperimentAnalysis(EA):
     best_run_name = None
 
     def get_best_trial(self, metric=None, mode=None, scope="last", filter_nan_and_inf=True):
-        return LocalExperimentAnalysis.get_best_trial(self, metric, mode, scope, filter_nan_and_inf)
+        return _constrained_best_trial(
+            self.trials,
+            getattr(self, "metric_constraints", None),
+            lambda trials: LocalExperimentAnalysis._best_trial_among(
+                self, trials, metric, mode, scope, filter_nan_and_inf
+            ),
+        )
 
 
-def _violates_metric_constraints(result, metric_constraints) -> bool:
-    """Whether a trial result violates any of the given metric constraints."""
+def _satisfies_metric_constraints(result, metric_constraints) -> bool:
+    """Whether a trial result reports a finite value satisfying each metric constraint."""
+    result = flatten_dict(result or {})
     for name, sign, threshold in metric_constraints or ():
-        value = (result or {}).get(name)
-        if value is not None and (value - threshold) * (1 if sign == "<=" else -1) > 0:
-            return True
-    return False
+        value = result.get(name)
+        if not _is_valid_score(value) or (value - threshold) * (1 if sign == "<=" else -1) > 0:
+            return False
+    return True
+
+
+def _constrained_best_trial(trials, metric_constraints, select):
+    """Select the best trial with ``select``, preferring trials that satisfy the metric constraints.
+
+    Trials missing a constrained metric, or reporting NaN for it, count as infeasible.
+    If no trial is feasible, fall back to the best trial overall.
+    """
+    if metric_constraints:
+        feasible = [trial for trial in trials if _satisfies_metric_constraints(trial.last_result, metric_constraints)]
+        best_trial = select(feasible) if feasible else None
+        if best_trial is not None:
+            return best_trial
+    return select(trials)
 
 
 class ExperimentAnalysis(EA):
@@ -308,25 +329,12 @@ class ExperimentAnalysis(EA):
         scope: str = "last",
         filter_nan_and_inf: bool = True,
     ) -> Optional[Trial]:
-        if self.lexico_objectives is not None:
-            return self.lexico_best(self.trials, filter_nan_and_inf)
-        feasible = [
-            trial
-            for trial in self.trials
-            if not _violates_metric_constraints(trial.last_result, self.metric_constraints)
-        ]
-        if self.metric_constraints and feasible:
-            # Prefer trials that satisfy the metric constraints; if none does,
-            # fall back to the best trial overall.
-            all_trials = self.trials
-            self.trials = feasible
-            try:
-                best_trial = LocalExperimentAnalysis.get_best_trial(self, metric, mode, scope, filter_nan_and_inf)
-            finally:
-                self.trials = all_trials
-            if best_trial is not None:
-                return best_trial
-        return LocalExperimentAnalysis.get_best_trial(self, metric, mode, scope, filter_nan_and_inf)
+        def select(trials):
+            if self.lexico_objectives is not None:
+                return self.lexico_best(trials, filter_nan_and_inf)
+            return LocalExperimentAnalysis._best_trial_among(self, trials, metric, mode, scope, filter_nan_and_inf)
+
+        return _constrained_best_trial(self.trials, self.metric_constraints, select)
 
     @property
     def best_result(self) -> Dict:
@@ -804,6 +812,9 @@ def run(
     global internal_mlflow
     global is_log_telemetry_tune
     configured_searcher = _unwrap_searcher(search_alg)
+    if metric_constraints is None:
+        # Constraints configured on a supplied CFO/BlendSearch instance also apply to the analysis.
+        metric_constraints = getattr(configured_searcher, "_metric_constraints", None)
     primary_metric = (
         (lexico_objectives["metrics"][0] if lexico_objectives else None)
         or metric
@@ -1111,6 +1122,7 @@ def run(
                 native = analysis
                 analysis = _RayExperimentAnalysis.__new__(_RayExperimentAnalysis)
                 analysis.__dict__.update(native.__dict__)
+                analysis.metric_constraints = metric_constraints
             if log_file_name:
                 with open(log_file_name, "w") as f:
                     for trial in analysis.trials:
