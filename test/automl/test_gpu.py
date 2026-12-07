@@ -1,6 +1,7 @@
 """Tests for ``gpu_per_trial`` handling. None of these tests require a GPU or CUDA."""
 
 import logging
+import os
 import sys
 import types
 
@@ -27,11 +28,13 @@ SMI_OUTPUT = "GPU 0: NVIDIA A100 (UUID: GPU-aaaa1111-2222)\n" "GPU 1: NVIDIA A10
 @pytest.fixture(autouse=True)
 def _clean_state(monkeypatch):
     gpu._warned.clear()
-    gpu._probe_cuda.cache_clear()
+    gpu._nvidia_smi_devices.cache_clear()
+    gpu._torch_device_count.cache_clear()
     monkeypatch.delenv("CUDA_VISIBLE_DEVICES", raising=False)
     yield
     gpu._warned.clear()
-    gpu._probe_cuda.cache_clear()
+    gpu._nvidia_smi_devices.cache_clear()
+    gpu._torch_device_count.cache_clear()
 
 
 @pytest.fixture
@@ -69,9 +72,11 @@ def _fake_torch(monkeypatch, count):
     monkeypatch.setitem(sys.modules, "torch", torch)
 
 
-def _fake_nvidia_smi(monkeypatch, output=SMI_OUTPUT):
+def _fake_nvidia_smi(monkeypatch, output=SMI_OUTPUT, returncode=0):
     monkeypatch.setattr(gpu.shutil, "which", lambda name: "/usr/bin/nvidia-smi" if output is not None else None)
-    monkeypatch.setattr(gpu.subprocess, "run", lambda *a, **k: types.SimpleNamespace(stdout=output or ""))
+    monkeypatch.setattr(
+        gpu.subprocess, "run", lambda *a, **k: types.SimpleNamespace(stdout=output or "", returncode=returncode)
+    )
 
 
 # ------------------------------------------------------------------ gpu.py: versions
@@ -127,6 +132,9 @@ def test_no_gpu_without_nvidia_smi_and_torch(monkeypatch):
         ("GPU-aaaa", True),  # UUID prefix
         ("GPU-zzzz", False),
         ("GPU-bbbb3333,0", True),
+        ("GPU-", False),  # ambiguous prefix: matches both GPUs, so it identifies none
+        ("GPU-,0", False),
+        ("0,GPU-", True),  # stops at the first invalid entry; device 0 stays visible
     ],
 )
 def test_cuda_visible_devices_is_honored_with_nvidia_smi(monkeypatch, visible, expected):
@@ -142,6 +150,49 @@ def test_cuda_visible_devices_with_torch_fallback(monkeypatch, visible, expected
     _fake_nvidia_smi(monkeypatch, output=None)
     _fake_torch(monkeypatch, 1)
     monkeypatch.setenv("CUDA_VISIBLE_DEVICES", visible)
+    assert gpu.cuda_available() is expected
+
+
+def test_abbreviated_uuid_must_identify_exactly_one_device(monkeypatch):
+    """NVIDIA requires an abbreviated UUID to be unique; a shared prefix must not count as available."""
+    _fake_nvidia_smi(
+        monkeypatch,
+        output="GPU 0: A100 (UUID: GPU-aaaa1111-2222)\nGPU 1: A100 (UUID: GPU-aaaa9999-8888)\n",
+    )
+    for visible, expected in (("GPU-aaaa", False), ("GPU-aaaa1", True), ("GPU-aaaa9", True), ("GPU-", False)):
+        monkeypatch.setenv("CUDA_VISIBLE_DEVICES", visible)
+        assert gpu.cuda_available() is expected, visible
+
+
+def test_torch_fallback_is_probed_again_when_visibility_changes(monkeypatch):
+    """A count that torch filtered by an empty CUDA_VISIBLE_DEVICES must not stick once it is changed."""
+    _fake_nvidia_smi(monkeypatch, output=None)
+    torch = types.ModuleType("torch")
+    torch.cuda = types.SimpleNamespace(device_count=lambda: 0 if os.environ.get("CUDA_VISIBLE_DEVICES") == "" else 1)
+    monkeypatch.setitem(sys.modules, "torch", torch)
+    monkeypatch.setenv("CUDA_VISIBLE_DEVICES", "")
+    assert gpu.cuda_available() is False
+    monkeypatch.setenv("CUDA_VISIBLE_DEVICES", "0")
+    assert gpu.cuda_available() is True
+    monkeypatch.setenv("CUDA_VISIBLE_DEVICES", "")
+    assert gpu.cuda_available() is False
+    monkeypatch.delenv("CUDA_VISIBLE_DEVICES")
+    assert gpu.cuda_available() is True
+
+
+@pytest.mark.parametrize(
+    "output, returncode, torch_count, expected",
+    [
+        ("GPU 0: GPU is lost\n", 1, 0, False),  # error text that merely looks like a GPU line
+        ("GPU 0: GPU is lost\n", 0, 0, False),  # no UUID: not a usable device even with exit code 0
+        ("GPU 0: A100 (UUID: GPU-aaaa1111-2222)\n", 1, 0, False),  # failed run: output is not trusted
+        ("Unable to determine the device handle for GPU 0\n", 9, 2, True),  # failed smi: torch decides
+        ("GPU 0: A100 (UUID: GPU-aaaa1111-2222)\n", 0, 0, True),  # healthy smi beats a CPU-only torch
+    ],
+)
+def test_failed_nvidia_smi_is_not_trusted(monkeypatch, output, returncode, torch_count, expected):
+    _fake_nvidia_smi(monkeypatch, output=output, returncode=returncode)
+    _fake_torch(monkeypatch, torch_count)
     assert gpu.cuda_available() is expected
 
 

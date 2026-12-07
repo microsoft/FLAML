@@ -12,6 +12,11 @@ from flaml.automl.logger import logger
 
 _warned = set()
 
+# ``nvidia-smi -L`` prints e.g. ``GPU 0: NVIDIA A100 (UUID: GPU-8f2a...)``. A line only counts as a device
+# if it carries a UUID, so error text such as ``GPU 0: GPU is lost`` is never mistaken for a usable GPU.
+_GPU_LINE = re.compile(r"^GPU \d+:.*\(UUID: GPU-[0-9a-fA-F-]+\)", re.MULTILINE)
+_UUID = re.compile(r"UUID: ((?:GPU|MIG)-[0-9a-fA-F-]+)")
+
 
 def version_tuple(version: str, n: int = 2) -> tuple:
     """Parse the leading numeric components of a version string into a tuple of ints.
@@ -25,44 +30,57 @@ def version_tuple(version: str, n: int = 2) -> tuple:
 
 
 @functools.lru_cache(maxsize=1)
-def _probe_cuda() -> tuple:
-    """Probe the machine once for CUDA GPUs.
+def _nvidia_smi_devices():
+    """Physical CUDA devices according to ``nvidia-smi -L``, as ``(count, uuids)``.
 
-    Returns:
-        ``(count, uuids, honours_visible_devices)``. ``nvidia-smi`` is tried first (cheap, and it
-        works for GPUs that are usable by libraries such as XGBoost even when a CPU-only PyTorch is
-        installed). PyTorch is only a fallback; its count already reflects ``CUDA_VISIBLE_DEVICES``
-        at the time of the probe, which is what ``honours_visible_devices`` records.
-        The result is cached; call ``_probe_cuda.cache_clear()`` after changing the hardware setup.
+    Returns ``None`` when ``nvidia-smi`` is missing, times out, exits with an error or lists no devices, so
+    the caller falls back to another source instead of trusting its output. ``nvidia-smi`` ignores
+    ``CUDA_VISIBLE_DEVICES``, so the result is a hardware fact and is cached. Use
+    ``_nvidia_smi_devices.cache_clear()`` after changing the hardware setup.
     """
     smi = shutil.which("nvidia-smi")
-    if smi:
-        try:
-            out = subprocess.run([smi, "-L"], capture_output=True, text=True, timeout=10, check=False).stdout
-        except Exception:
-            out = ""
-        count = sum(1 for line in out.splitlines() if line.startswith("GPU "))
-        if count:
-            return count, tuple(re.findall(r"UUID: ((?:GPU|MIG)-[0-9a-fA-F-]+)", out)), False
+    if not smi:
+        return None
+    try:
+        result = subprocess.run([smi, "-L"], capture_output=True, text=True, timeout=10, check=False)
+    except Exception:
+        return None
+    if result.returncode != 0:
+        return None
+    count = len(_GPU_LINE.findall(result.stdout))
+    if count == 0:
+        return None
+    return count, tuple(_UUID.findall(result.stdout))
+
+
+@functools.lru_cache(maxsize=16)
+def _torch_device_count(visible) -> int:
+    """Device count according to PyTorch, which applies ``CUDA_VISIBLE_DEVICES`` itself.
+
+    The count depends on that variable, so ``visible`` (its value) is part of the cache key: a changed
+    value is probed again instead of reusing a count that was filtered by an earlier value.
+    """
+    del visible  # only part of the cache key
     try:
         import torch
 
-        return int(torch.cuda.device_count()), (), True
+        return int(torch.cuda.device_count())
     except Exception:
-        return 0, (), False
+        return 0
 
 
 def _visible_count(total: int, uuids: tuple, visible: str) -> int:
     """Number of devices left usable by ``CUDA_VISIBLE_DEVICES=visible``.
 
-    Like CUDA, this stops at the first entry that is not a valid device index or UUID (prefix).
+    Like CUDA, this stops at the first entry that is not valid: an index must be below ``total`` and an
+    abbreviated UUID must identify exactly one device (an ambiguous prefix such as ``GPU-`` is invalid).
     """
     count = 0
     for token in (t.strip() for t in visible.split(",")):
         if token.isdigit():
             valid = int(token) < total
         else:
-            valid = bool(token) and any(u.startswith(token) for u in uuids)
+            valid = bool(token) and sum(u.startswith(token) for u in uuids) == 1
         if not valid:
             break
         count += 1
@@ -72,18 +90,18 @@ def _visible_count(total: int, uuids: tuple, visible: str) -> int:
 def cuda_available() -> bool:
     """Whether at least one CUDA GPU is usable by this process.
 
-    ``CUDA_VISIBLE_DEVICES`` is evaluated on every call (Ray and FLAML set it per worker/trial),
-    while the hardware probe is cached.
+    ``CUDA_VISIBLE_DEVICES`` is evaluated on every call (Ray and FLAML set it per worker/trial).
+    ``nvidia-smi`` is tried first because it is cheap and sees GPUs that libraries such as XGBoost can use
+    even when a CPU-only PyTorch is installed; PyTorch is only the fallback.
     """
-    total, uuids, honours_visible = _probe_cuda()
-    if total <= 0:
-        return False
     visible = os.environ.get("CUDA_VISIBLE_DEVICES")
-    if visible is None:
-        return True
-    if honours_visible:
-        return visible.strip() not in ("", "-1")
-    return _visible_count(total, uuids, visible) > 0
+    devices = _nvidia_smi_devices()
+    if devices is not None:
+        total, uuids = devices
+        return True if visible is None else _visible_count(total, uuids, visible) > 0
+    if visible is not None and visible.strip() in ("", "-1"):
+        return False  # nothing is visible: no need to import torch
+    return _torch_device_count(visible) > 0
 
 
 def warn_gpu_unavailable(estimator_name: str) -> None:
