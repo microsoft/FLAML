@@ -1,3 +1,4 @@
+from copy import deepcopy
 from functools import wraps
 
 from flaml.automl._lightgbm_compat import patch_lightgbm_sklearn_validation
@@ -40,6 +41,16 @@ def flamlize_estimator(super_class, name: str, task: str, alternatives=None):
                 self._default_location = None
             self._params = params
             super().__init__(**params)
+
+        @wraps(super_class.set_params)
+        def set_params(self, **params):
+            super().set_params(**params)
+            self._params = {**self._params, **params}
+            return self
+
+        def __sklearn_clone__(self):
+            # the default clone passes every param to __init__, which overrides all the suggested values
+            return type(self)(default_location=self._default_location, **deepcopy(self._params))
 
         # @classmethod
         # @wraps(super_class._get_param_names)
@@ -95,7 +106,7 @@ def flamlize_estimator(super_class, name: str, task: str, alternatives=None):
         @wraps(super_class.fit)
         def fit(self, X, y, *args, **params):
             hyperparams, estimator_name, X, y_transformed = self.suggest_hyperparams(X, y)
-            self.set_params(**hyperparams)
+            super().set_params(**hyperparams)
 
             # Transform eval_set if present
             if "eval_set" in params and params["eval_set"] is not None:

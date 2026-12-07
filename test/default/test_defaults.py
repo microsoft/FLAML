@@ -7,8 +7,9 @@ from test._artifact_paths import TEST_DATA_HOME, artifact_path
 import numpy as np
 import pandas as pd
 import pytest
+from sklearn.base import clone
 from sklearn.datasets import fetch_california_housing, load_breast_cancer, load_iris
-from sklearn.model_selection import train_test_split
+from sklearn.model_selection import GridSearchCV, train_test_split
 
 from flaml import AutoML
 from flaml.default import (
@@ -205,6 +206,34 @@ def test_forest_classifier_predict_transforms_features_once(estimator_name, feat
     np.testing.assert_array_equal(y_pred, classifier.classes_[y_proba.argmax(axis=1)])
     assert (y_pred == y).mean() > 0.9
     assert not [w for w in caught if "unseen at fit time" in str(w.message)]
+
+
+@pytest.mark.parametrize(
+    "estimator_name", ["RandomForestClassifier", "ExtraTreesClassifier", "LGBMClassifier", "XGBClassifier"]
+)
+def test_flamlized_set_params_and_clone(estimator_name):
+    import flaml.default
+
+    X, y = load_iris(return_X_y=True, as_frame=True)
+    estimator = getattr(flaml.default, estimator_name)(n_jobs=1)
+    suggested = estimator.suggest_hyperparams(X, y)[0]
+
+    cloned = clone(estimator)
+    assert cloned.suggest_hyperparams(X, y)[0] == suggested
+
+    cloned.set_params(n_estimators=3).fit(X, y)
+    assert cloned.n_estimators == 3
+
+    assert clone(cloned).suggest_hyperparams(X, y)[0] == {**suggested, "n_estimators": 3}
+
+
+def test_flamlized_grid_search():
+    from flaml.default import RandomForestClassifier
+
+    X, y = load_iris(return_X_y=True, as_frame=True)
+    search = GridSearchCV(RandomForestClassifier(n_jobs=1), {"n_estimators": [2, 4]}, cv=2)
+    search.fit(X, y)
+    assert len(search.best_estimator_.estimators_) == search.best_params_["n_estimators"]
 
 
 def test_lgbm():
