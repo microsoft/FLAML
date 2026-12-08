@@ -247,13 +247,15 @@ def test_flamlized_clone(estimator_name):
 
 
 @needs_clone_hook
-@pytest.mark.parametrize("estimator_name", ["RandomForestClassifier", "ExtraTreesClassifier", "LGBMClassifier"])
+@flamlized_classifiers
 def test_flamlized_clone_drops_earlier_suggestions(estimator_name):
     import flaml.default
 
     iris, cancer = load_iris(return_X_y=True, as_frame=True), load_breast_cancer(return_X_y=True, as_frame=True)
     estimator = getattr(flaml.default, estimator_name)(n_jobs=1)
+    params = estimator.get_params()
     cloned = clone(estimator.fit(*iris).fit(*iris))
+    assert cloned.get_params() == params
     assert cloned.fit(*cancer).get_params() == type(estimator)(n_jobs=1).fit(*cancer).get_params()
 
 
