@@ -1,3 +1,4 @@
+from copy import copy
 from functools import wraps
 
 from flaml.automl._lightgbm_compat import patch_lightgbm_sklearn_validation
@@ -32,6 +33,10 @@ def flamlize_estimator(super_class, name: str, task: str, alternatives=None):
     class EstimatorClass(super_class):
         """**Enhanced with flaml's data-dependent default hyperparameter settings.**"""
 
+        # what fit did to the params: names of the added ones, original values of the replaced ones
+        _added_params = ()
+        _replaced_params = {}
+
         @wraps(super_class.__init__)
         def __init__(self, **params):
             if DEFAULT_LOCATION in params:
@@ -40,6 +45,35 @@ def flamlize_estimator(super_class, name: str, task: str, alternatives=None):
                 self._default_location = None
             self._params = params
             super().__init__(**params)
+
+        @wraps(super_class.set_params)
+        def set_params(self, **params):
+            if DEFAULT_LOCATION in params:
+                self._default_location = params.pop(DEFAULT_LOCATION)
+            super().set_params(**params)
+            # a nested key like estimator__max_depth changes the nested estimator, not a param of this one
+            self._params = {**self._params, **{k: v for k, v in params.items() if "__" not in k}}
+            self._added_params = [k for k in self._added_params if k not in params]
+            self._replaced_params = {k: v for k, v in self._replaced_params.items() if k not in params}
+            return self
+
+        def _get_own_params(self):
+            """Get the params as they were before fit changed them."""
+            params = {k: v for k, v in self.get_params(deep=False).items() if k not in self._added_params}
+            return {**params, **self._replaced_params}
+
+        if hasattr(super_class, "__sklearn_clone__"):  # scikit-learn >= 1.3
+
+            def __sklearn_clone__(self):
+                # the changes made by fit belong to its data
+                own_params = self._get_own_params()
+                unfitted = copy(self)
+                unfitted.get_params = lambda deep=True: own_params
+                cloned = super(EstimatorClass, unfitted).__sklearn_clone__()
+                # clone passes every param to __init__, keep only the ones set by the user
+                cloned._params = {k: v for k, v in cloned._params.items() if k in self._params}
+                cloned._default_location = self._default_location
+                return cloned
 
         # @classmethod
         # @wraps(super_class._get_param_names)
@@ -94,8 +128,17 @@ def flamlize_estimator(super_class, name: str, task: str, alternatives=None):
 
         @wraps(super_class.fit)
         def fit(self, X, y, *args, **params):
+            own_params = self._get_own_params()
+            try:
+                return self._fit_suggested(X, y, *args, **params)
+            finally:
+                fit_params = self.get_params(deep=False)
+                self._added_params = [k for k in fit_params if k not in own_params]
+                self._replaced_params = {k: v for k, v in own_params.items() if fit_params.get(k) is not v}
+
+        def _fit_suggested(self, X, y, *args, **params):
             hyperparams, estimator_name, X, y_transformed = self.suggest_hyperparams(X, y)
-            self.set_params(**hyperparams)
+            super().set_params(**hyperparams)
 
             # Transform eval_set if present
             if "eval_set" in params and params["eval_set"] is not None:
