@@ -15,7 +15,9 @@ _warned = set()
 # ``nvidia-smi -L`` prints e.g. ``GPU 0: NVIDIA A100 (UUID: GPU-8f2a...)``. A line only counts as a device
 # if it carries a UUID, so error text such as ``GPU 0: GPU is lost`` is never mistaken for a usable GPU.
 _GPU_LINE = re.compile(r"^GPU \d+:.*\(UUID: GPU-[0-9a-fA-F-]+\)", re.MULTILINE)
-_UUID = re.compile(r"UUID: ((?:GPU|MIG)-[0-9a-fA-F-]+)")
+# The whole token is captured: legacy MIG ids look like ``MIG-GPU-<uuid>/<gi>/<ci>``, which contains
+# non-hex characters and a slash.
+_UUID = re.compile(r"UUID: ((?:GPU|MIG)-[^)\s]+)")
 
 
 def version_tuple(version: str, n: int = 2) -> tuple:

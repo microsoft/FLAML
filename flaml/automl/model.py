@@ -169,6 +169,9 @@ class BaseEstimator(sklearn.base.ClassifierMixin, sklearn.base.BaseEstimator):
     # the values FLAML itself sets by default. Any other existing value was configured explicitly
     # and is never overwritten.
     _GPU_REPLACEABLE = {}
+    # Parameter values that cannot run on a GPU (e.g. a CPU-only algorithm). If one of them was configured
+    # explicitly the estimator stays on the CPU instead of failing with a GPU request.
+    _GPU_INCOMPATIBLE = {}
 
     def __init_subclass__(cls, **kwargs):
         super().__init_subclass__(**kwargs)
@@ -337,6 +340,8 @@ class BaseEstimator(sklearn.base.ClassifierMixin, sklearn.base.BaseEstimator):
         gpu_params = self.gpu_params(gpu_per_trial)
         if not gpu_params:
             return
+        if any(params.get(key) in values for key, values in self._GPU_INCOMPATIBLE.items()):
+            return  # explicitly configured for a CPU-only algorithm: leave this estimator on the CPU
         if not cuda_available():
             warn_gpu_unavailable(type(self).__name__)
             return
@@ -1812,6 +1817,8 @@ class LGBMEstimator(BaseEstimator):
 
 # FLAML itself sets ``tree_method`` to one of these by default; any other value is the user's choice.
 _XGBOOST_GPU_REPLACEABLE = {"tree_method": (None, "auto", "hist")}
+# XGBoost's exact tree method is CPU-only; requesting CUDA together with it makes training fail.
+_XGBOOST_GPU_INCOMPATIBLE = {"tree_method": ("exact",)}
 
 
 def _xgboost_gpu_params(gpu_per_trial) -> dict:
@@ -1828,6 +1835,7 @@ class XGBoostEstimator(SKLearnEstimator):
     DEFAULT_ITER = 10
 
     _GPU_REPLACEABLE = _XGBOOST_GPU_REPLACEABLE
+    _GPU_INCOMPATIBLE = _XGBOOST_GPU_INCOMPATIBLE
 
     @classmethod
     def gpu_params(cls, gpu_per_trial) -> dict:
@@ -1981,6 +1989,7 @@ class XGBoostSklearnEstimator(SKLearnEstimator, LGBMEstimator):
     DEFAULT_ITER = 10
 
     _GPU_REPLACEABLE = _XGBOOST_GPU_REPLACEABLE
+    _GPU_INCOMPATIBLE = _XGBOOST_GPU_INCOMPATIBLE
 
     @classmethod
     def gpu_params(cls, gpu_per_trial) -> dict:

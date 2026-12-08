@@ -196,6 +196,54 @@ def test_failed_nvidia_smi_is_not_trusted(monkeypatch, output, returncode, torch
     assert gpu.cuda_available() is expected
 
 
+LEGACY_MIG_OUTPUT = (
+    "GPU 0: A100 (UUID: GPU-aaaa1111-2222)\n"
+    "  MIG 1g.5gb     Device  0: (UUID: MIG-GPU-aaaa1111-2222/1/0)\n"
+    "  MIG 1g.5gb     Device  1: (UUID: MIG-GPU-aaaa1111-2222/2/0)\n"
+)
+MODERN_MIG_OUTPUT = (
+    "GPU 0: A100 (UUID: GPU-aaaa1111-2222)\n"
+    "  MIG 1g.5gb     Device  0: (UUID: MIG-8f2a1b3c-1111-2222-3333-444455556666)\n"
+)
+
+
+@pytest.mark.parametrize(
+    "output, visible, expected",
+    [
+        (LEGACY_MIG_OUTPUT, "MIG-GPU-aaaa1111-2222/1/0", True),  # legacy MIG-GPU-<uuid>/<gi>/<ci>
+        (LEGACY_MIG_OUTPUT, "MIG-GPU-aaaa1111-2222/2/0", True),
+        (LEGACY_MIG_OUTPUT, "MIG-GPU-aaaa1111-2222/9/0", False),  # no such instance
+        (LEGACY_MIG_OUTPUT, "MIG-GPU-aaaa1111-2222", False),  # prefix of both instances: ambiguous
+        (LEGACY_MIG_OUTPUT, "MIG-GPU-aaaa1111-2222/1", True),  # unique prefix
+        (LEGACY_MIG_OUTPUT, "GPU-aaaa1111-2222", True),
+        (MODERN_MIG_OUTPUT, "MIG-8f2a1b3c-1111-2222-3333-444455556666", True),
+        (MODERN_MIG_OUTPUT, "MIG-8f2a", True),
+        (MODERN_MIG_OUTPUT, "MIG-ffff", False),
+    ],
+)
+def test_mig_identifiers_in_cuda_visible_devices(monkeypatch, output, visible, expected):
+    """Legacy MIG ids contain non-hex characters and slashes; they must be parsed as a whole."""
+    _fake_nvidia_smi(monkeypatch, output=output)
+    monkeypatch.setenv("CUDA_VISIBLE_DEVICES", visible)
+    assert gpu.cuda_available() is expected
+
+
+def test_torch_fallback_follows_consecutive_visibility_masks(monkeypatch):
+    """A count filtered by one mask must never be reused for another, in either direction."""
+    _fake_nvidia_smi(monkeypatch, output=None)
+    torch = types.ModuleType("torch")
+    torch.cuda = types.SimpleNamespace(
+        device_count=lambda: 1 if os.environ.get("CUDA_VISIBLE_DEVICES") in (None, "0") else 0
+    )
+    monkeypatch.setitem(sys.modules, "torch", torch)
+    for visible, expected in (("", False), ("0", True), ("5", False), ("0", True), (None, True), ("5", False)):
+        if visible is None:
+            monkeypatch.delenv("CUDA_VISIBLE_DEVICES", raising=False)
+        else:
+            monkeypatch.setenv("CUDA_VISIBLE_DEVICES", visible)
+        assert gpu.cuda_available() is expected, visible
+
+
 # ------------------------------------------------------------------ warning behaviour
 
 
@@ -370,6 +418,26 @@ def test_old_xgboost_only_replaces_flaml_default_tree_method(monkeypatch, stack,
     h.est.params["tree_method"] = explicit
     assert h.fit(monkeypatch, 1, cuda=True)["tree_method"] == backend
     assert h.est.params["tree_method"] == after
+
+
+def test_explicit_exact_tree_method_stays_on_cpu(monkeypatch, stack):
+    """Review finding: XGBoost >= 2 got device=cuda even with an explicit, CPU-only tree_method=exact."""
+    h = Harness(monkeypatch, stack, version="2.1.0")
+    h.est.params["tree_method"] = "exact"
+    backend = h.fit(monkeypatch, 1, cuda=True)
+    assert "device" not in backend
+    assert backend["tree_method"] == "exact"
+    assert h.est.params["tree_method"] == "exact"
+
+
+@pytest.mark.parametrize("method", ["hist", "approx"])
+def test_gpu_compatible_explicit_tree_methods_still_use_the_gpu(monkeypatch, stack, method):
+    h = Harness(monkeypatch, stack, version="2.1.0")
+    h.est.params["tree_method"] = method
+    backend = h.fit(monkeypatch, 1, cuda=True)
+    assert backend["device"] == "cuda"
+    assert backend["tree_method"] == method
+    assert h.est.params["tree_method"] == method and "device" not in h.est.params
 
 
 def test_sparse_input_keeps_gpu_hist_on_old_xgboost(monkeypatch, stack):
