@@ -584,7 +584,7 @@ from flaml import AutoML
 time_horizon = 30
 df = get_sales_data(n_dates=180, n_assortments=1, n_states=1, n_stores=1)
 df = df[["Sales", "Open", "Promo", "Promo2"]]
-df.reset_index(inplace=True)
+df = df.reset_index()
 
 # train-test split first, so the label threshold below is computed from
 # the training period only
