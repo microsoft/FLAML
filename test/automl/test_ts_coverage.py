@@ -21,15 +21,8 @@ def _can_import(module_name):
         return False
 
 
-@pytest.mark.parametrize("modern_accessors", [True, False])
-def test_date_features_modern_datetime_accessors(modern_accessors, monkeypatch):
-    from pandas.core.indexes.accessors import DatetimeProperties
-
+def test_date_features_modern_datetime_accessors():
     from flaml.automl.time_series.ts_data import date_feature_dict, date_feature_dict_fourier
-
-    if not modern_accessors:
-        monkeypatch.delattr(DatetimeProperties, "day_of_week")
-        monkeypatch.delattr(DatetimeProperties, "day_of_year")
 
     # Sunday -> Monday across the year boundary: weekday 6 -> 0, day of year 365 -> 1.
     timestamps = pd.Series(pd.to_datetime(["2023-12-31", "2024-01-01"]), name="ds")
@@ -46,6 +39,28 @@ def test_date_features_modern_datetime_accessors(modern_accessors, monkeypatch):
             assert f"{base}_sin" in features and f"{base}_cos" in features
             np.testing.assert_allclose(features[f"{base}_sin"], np.sin(2 * math.pi * expected / scale))
             np.testing.assert_allclose(features[f"{base}_cos"], np.cos(2 * math.pi * expected / scale))
+
+
+def test_datetime_property_falls_back_to_legacy_name():
+    # On pandas 3.1+ the legacy aliases redirect to the modern names, so the
+    # fallback cannot be exercised by monkeypatching DatetimeProperties. Drive
+    # it with minimal stand-ins that only provide the legacy names.
+    from flaml.automl.time_series.ts_data import _datetime_property
+
+    class LegacyOnly:
+        dayofweek = "legacy-dayofweek"
+        dayofyear = "legacy-dayofyear"
+
+    class Both:
+        day_of_week = "modern-day-of-week"
+        day_of_year = "modern-day-of-year"
+        dayofweek = "legacy-dayofweek"
+        dayofyear = "legacy-dayofyear"
+
+    assert _datetime_property(Both(), "day_of_week", "dayofweek") == "modern-day-of-week"
+    assert _datetime_property(Both(), "day_of_year", "dayofyear") == "modern-day-of-year"
+    assert _datetime_property(LegacyOnly(), "day_of_week", "dayofweek") == "legacy-dayofweek"
+    assert _datetime_property(LegacyOnly(), "day_of_year", "dayofyear") == "legacy-dayofyear"
 
 
 # ---------------------------------------------------------------------------
