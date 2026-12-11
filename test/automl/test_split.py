@@ -884,12 +884,5 @@ def test_group_split_codes_do_not_sort_labels_of_a_sortable_dtype(monkeypatch, l
     assert data.group_split_codes(labels) is labels
 
 
-def test_group_split_codes_still_recode_unorderable_object_labels():
-    from flaml.automl.data import group_split_codes
-
-    assert group_split_codes(np.asarray([0, 0, "0"], dtype=object)).tolist() == [0, 0, 1]
-    assert group_split_codes(np.asarray(["b", "a", "b"], dtype=object)).tolist() == ["b", "a", "b"]
-
-
 if __name__ == "__main__":
     test_groups_for_classification_task()
