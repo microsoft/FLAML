@@ -756,9 +756,51 @@ class DataTransformer:
         return X
 
 
+def _group_label_array(groups):
+    """the labels as an array that keeps every label as it was given, with a clear error for missing ones"""
+    # a list or tuple would otherwise be coerced to one dtype (0 and "0" would both become the string "0")
+    labels = np.asarray(groups, dtype=object) if isinstance(groups, (list, tuple)) else np.asarray(groups)
+    if pd.isna(labels).any():
+        raise ValueError("group labels must not be missing (None or NaN)")
+    return labels
+
+
+def _object_group_codes(labels):
+    """one integer code per distinct label, in order of appearance, for labels that cannot be ordered"""
+    labels = np.asarray(labels, dtype=object)
+    codes = {}
+    return np.fromiter((codes.setdefault(label, len(codes)) for label in labels), dtype=np.intp, count=len(labels))
+
+
 def group_counts(groups):
-    _, i, c = np.unique(groups, return_counts=True, return_index=True)
+    labels = _group_label_array(groups)
+    try:
+        _, i, c = np.unique(labels, return_counts=True, return_index=True)
+    except TypeError:
+        # labels of different types (e.g. 0 and "a") cannot be ordered: count them in order of appearance
+        return np.bincount(_object_group_codes(labels))
     return c[np.argsort(i)]
+
+
+def group_split_codes(groups):
+    """Group labels in a form the splitters can sort.
+
+    Labels of different types (e.g. 0 and "0") cannot be ordered, so they are replaced by integer codes,
+    one per distinct label. The original labels are still the ones passed on to the estimators and metrics.
+    pandas-on-Spark labels are returned as they are: they cannot be turned into a NumPy array on the driver,
+    and the Spark code paths count and split them without NumPy.
+    """
+    if any(base.__module__.startswith("pyspark.pandas.") for base in type(groups).__mro__):
+        return groups
+    labels = _group_label_array(groups)
+    if labels.dtype != object:
+        # numeric and string arrays can always be ordered: skip the sort probe (this runs for every evaluated config)
+        return groups
+    try:
+        np.unique(labels)
+    except TypeError:
+        return _object_group_codes(labels)
+    return groups
 
 
 def get_random_dataframe(n_rows: int = 200, ratio_none: float = 0.1, seed: int = 42) -> DataFrame:
