@@ -3739,6 +3739,37 @@ class AutoML(BaseEstimator):
                     )
                     logger.info(f"retrain {self._best_estimator} for {retrain_time:.1f}s")
                     state.best_config_train_time = retrain_time
+                    if self._max_iter < 1 and self._trained_estimator:
+                        # no search: report the size the retrain capped, for the learners capped through their
+                        # parameters (random forest, extra trees); other learners keep the configuration as given
+                        from flaml.automl.model import LGBMEstimator
+
+                        est = self._trained_estimator
+                        iter_hp = getattr(est, "ITER_HP", None)
+                        fitted = est.params.get(iter_hp)
+                        if isinstance(est, LGBMEstimator) and not est.HAS_CALLBACK:
+                            # the size the fit was asked for, in the learner's own units
+                            requested = getattr(est, "_requested_iter", None)
+                            if iter_hp in state.best_config and requested != state.best_config[iter_hp]:
+                                # a learner whose config2params rescales the size has a different public value,
+                                # so a fitted size that differs from the configuration is a conversion, not a cap
+                                requested = None
+                            if (
+                                fitted is not None
+                                and requested is not None
+                                and fitted != requested
+                                and not self._size_replays(est, state.best_config, iter_hp, fitted)
+                            ):
+                                # report a cap only as a size the learner takes back (supplied or chosen by itself)
+                                requested = None
+                        else:
+                            requested = None
+                        if fitted is not None and requested is not None and fitted != requested:
+                            state.best_config = {**state.best_config, iter_hp: fitted}
+                            state.config = state.best_config.copy()
+                            entry = self._config_history.get(self._best_iteration)
+                            if entry is not None:
+                                self._config_history[self._best_iteration] = (entry[0], state.best_config, *entry[2:])
                     if self._trained_estimator:
                         logger.info(f"retrained model: {self._trained_estimator.model}")
                         logger.info(f"Auto Feature Engineering pipeline: {self._trained_estimator.autofe}")
@@ -3750,6 +3781,18 @@ class AutoML(BaseEstimator):
             if self.mlflow_integration is not None:
                 self.mlflow_integration.log_final_model(self)
         self.wait_futures()
+
+    @staticmethod
+    def _size_replays(est, config, iter_hp, size):
+        """whether the learner turns the size `size`, put into `config`, back into the same size"""
+        probe = {**config, iter_hp: size}
+        n_jobs = est.params.get("n_jobs")
+        if n_jobs is not None:
+            probe.setdefault("n_jobs", n_jobs)
+        try:
+            return est.config2params(probe).get(iter_hp) == size
+        except Exception:
+            return False
 
     def _update_search_state(self, search_state, result, time_used):
         integration = self.mlflow_integration
