@@ -24,6 +24,35 @@ def _negate(value):
     return value.copy_negate() if isinstance(value, Decimal) else -value
 
 
+def _is_float(value):
+    """Return whether a value is a float that a Python float holds exactly."""
+    return isinstance(value, float) or (isinstance(value, np.floating) and np.finfo(value.dtype).nmant <= 52)
+
+
+def _is_wide_float(value):
+    """Return whether a value is a NumPy float with more digits than a Python float, such as a long double."""
+    return isinstance(value, np.floating) and not _is_float(value)
+
+
+def _as_fraction(value):
+    """Return a finite value as an exact fraction, or None if it is not finite or has no exact fraction."""
+    if isinstance(value, numbers.Rational):
+        return Fraction(value)
+    if isinstance(value, Decimal):
+        return Fraction(value) if value.is_finite() else None
+    if isinstance(value, (float, np.floating)):
+        return Fraction(*value.as_integer_ratio()) if np.isfinite(value) else None
+    return None
+
+
+def _exact_value(value):
+    """Return a NumPy float wider than a Python float as an exact fraction, so that no digits are lost."""
+    if _is_wide_float(value):
+        exact = _as_fraction(value)
+        return float(value) if exact is None else exact
+    return value
+
+
 def _minimized_objectives(result, objectives):
     return {
         metric: _negate(result[metric]) if mode == "max" else result[metric]
@@ -35,13 +64,13 @@ def _absolute_tolerance_bound(best, tolerance):
     """Return best + tolerance for a minimized objective.
 
     Adding to a Decimal rounds the sum to the context precision, which can put the bound below a best value with
-    more digits, such as a negated "max" value. A finite Decimal best gets the exact bound instead.
+    more digits, such as a negated "max" value. A finite Decimal best, or a NumPy float wider than a Python float,
+    gets the exact bound instead.
     """
-    if isinstance(best, Decimal) and best.is_finite():
-        if isinstance(tolerance, numbers.Integral):
-            return Fraction(best) + int(tolerance)
-        if isinstance(tolerance, Decimal) and tolerance.is_finite():
-            return Fraction(best) + Fraction(tolerance)
+    if (isinstance(best, Decimal) and isinstance(tolerance, (numbers.Integral, Decimal))) or _is_wide_float(best):
+        exact_best, exact_tolerance = _as_fraction(best), _as_fraction(tolerance)
+        if exact_best is not None and exact_tolerance is not None:
+            return exact_best + exact_tolerance
     return best + tolerance
 
 
@@ -69,10 +98,16 @@ def _percentage_tolerance_bounds(best, text):
     if isinstance(best, numbers.Integral):
         # Promote NumPy integers, so that abs() cannot overflow.
         best = int(best)
-    elif not isinstance(best, numbers.Rational) and not (isinstance(best, Decimal) and best.is_finite()):
+    elif _is_float(best):
         best = float(best)
         if not math.isfinite(best):
             return best, best
+    else:
+        best = _exact_value(best)
+        if not isinstance(best, numbers.Rational) and not (isinstance(best, Decimal) and best.is_finite()):
+            # Converting other numbers to a float could drop digits, so they use their own arithmetic.
+            bound = best + abs(best) * percentage / 100 if math.isfinite(best) else best
+            return bound, bound
     if not math.isfinite(percentage):
         bound = float(best) + abs(float(best)) * percentage / 100
         return bound, bound
@@ -107,18 +142,18 @@ def _lexico_bound(best, metric, mode, objectives):
     return max(exact_bound, target), max(float_bound, target)
 
 
-def _is_float(value):
-    return isinstance(value, (float, np.floating))
-
-
 def _within_bound(value, bound):
     """Return whether a value is within the bound returned by _lexico_bound."""
     exact_bound, float_bound = bound
-    return value <= (float_bound if _is_float(value) else exact_bound)
+    if _is_float(value):
+        return value <= float_bound
+    if isinstance(exact_bound, Fraction):
+        return _exact_value(value) <= exact_bound
+    return value <= exact_bound
 
 
 def _as_array(values):
-    """Convert values to an array without rounding integer, fraction or decimal values mixed with floats."""
+    """Convert values to an array without rounding integer, fraction, decimal or long double values to floats."""
     array = np.asarray(values)
     if array.dtype.kind in "fc" and not all(_is_float(value) for value in values):
         array = np.empty(len(values), dtype=object)

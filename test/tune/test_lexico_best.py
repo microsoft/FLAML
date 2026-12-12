@@ -1,3 +1,5 @@
+import math
+import numbers
 from decimal import ROUND_HALF_EVEN, Context, Decimal, localcontext
 from fractions import Fraction
 
@@ -381,3 +383,84 @@ def test_flow2_max_objective_keeps_decimal_digits():
         searcher.suggest("worse")
         searcher.on_trial_complete("worse", {"acc": worse, "time": 0.0, "time_total_s": 1.0})
         assert searcher.best_obj == {"acc": best.copy_negate(), "time": 5.0}
+
+
+class _ExactNumber(numbers.Number):
+    """A number type that a float cannot hold, with only the arithmetic and comparisons the bound needs."""
+
+    def __init__(self, value):
+        self.value = Fraction(value)
+
+    @staticmethod
+    def _value(other):
+        if isinstance(other, _ExactNumber):
+            return other.value
+        # Infinite targets stay floats, which compare with fractions.
+        return other if isinstance(other, float) and not math.isfinite(other) else Fraction(other)
+
+    def __float__(self):
+        return float(self.value)
+
+    def __abs__(self):
+        return _ExactNumber(abs(self.value))
+
+    def __neg__(self):
+        return _ExactNumber(-self.value)
+
+    def __add__(self, other):
+        return _ExactNumber(self.value + self._value(other))
+
+    __radd__ = __add__
+
+    def __mul__(self, other):
+        return _ExactNumber(self.value * self._value(other))
+
+    __rmul__ = __mul__
+
+    def __truediv__(self, other):
+        return _ExactNumber(self.value / self._value(other))
+
+    def __lt__(self, other):
+        return self.value < self._value(other)
+
+    def __le__(self, other):
+        return self.value <= self._value(other)
+
+    def __gt__(self, other):
+        return self.value > self._value(other)
+
+    def __ge__(self, other):
+        return self.value >= self._value(other)
+
+    def __eq__(self, other):
+        return self.value == self._value(other)
+
+    __hash__ = None
+
+
+@pytest.mark.parametrize("mode", ["min", "max"])
+@pytest.mark.parametrize("tolerance", ["0%", "10%"])
+def test_lexico_best_percentage_keeps_digits_of_other_numbers(mode, tolerance):
+    # 1 + 2**-60 rounds to 1.0 as a float, which put the bound below the only trial.
+    analysis = _analysis(
+        [{"loss": _ExactNumber(1 + Fraction(1, 2**60)), "time": 1.0}],
+        ["loss", "time"],
+        [mode, "min"],
+        {"loss": tolerance, "time": 0},
+    )
+    assert analysis.best_trial is analysis.trials[0]
+
+
+@pytest.mark.skipif(
+    np.finfo(np.longdouble).nmant <= np.finfo(np.float64).nmant, reason="long double is not wider than float64 here"
+)
+@pytest.mark.parametrize("mode", ["min", "max"])
+@pytest.mark.parametrize("tolerance", ["0%", "10%", 0])
+def test_lexico_best_keeps_long_double_digits(mode, tolerance):
+    best = np.longdouble(1) + np.longdouble(2) ** -60
+    worse = best + np.longdouble(2) ** -60 if mode == "min" else best - np.longdouble(2) ** -60
+    results = [{"loss": best, "time": 1.0}, {"loss": worse, "time": 0.0}]
+    # With "10%" both are kept and the lower "time" wins; otherwise only the best value is kept.
+    best_index = 1 if tolerance == "10%" else 0
+    analysis = _analysis(results, ["loss", "time"], [mode, "min"], {"loss": tolerance, "time": 0})
+    assert analysis.best_trial is analysis.trials[best_index]
