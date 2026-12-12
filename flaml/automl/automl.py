@@ -18,7 +18,7 @@ from typing import Callable, List, Optional, Union
 import numpy as np
 
 from flaml import tune
-from flaml.automl.logger import logger, logger_formatter
+from flaml.automl.logger import logger_formatter
 from flaml.automl.ml import (
     _validate_resampler,
     huggingface_metric_to_mode,
@@ -76,6 +76,8 @@ except ImportError:
     internal_mlflow = False
 
 is_log_telemetry = True
+logger = logging.getLogger(__name__)
+package_logger = logging.getLogger(__package__)
 kusto_logger = init_kusto_logger("flaml.automl")
 
 try:
@@ -141,27 +143,32 @@ _AUTOML_SETTING_KEYS = frozenset(
 def _restore_mlflow_after_fit(fit):
     @wraps(fit)
     def wrapped(self, *args, **kwargs):
+        previous_handlers, previous_level = package_logger.handlers, package_logger.level
         succeeded = False
         try:
             result = fit(self, *args, **kwargs)
             succeeded = True
             return result
         finally:
-            integration = getattr(self, "mlflow_integration", None)
-            if integration is not None:
-                if not succeeded:
-                    drain = getattr(self, "wait_futures", None)
-                    if callable(drain):
-                        try:
-                            drain()
-                        except Exception:
-                            logger.exception("Artifact draining also failed while handling an AutoML.fit error.")
-                try:
-                    integration.resume_mlflow()
-                except Exception:
-                    if succeeded:
-                        raise
-                    logger.exception("MLflow autolog restoration also failed while handling an AutoML.fit error.")
+            try:
+                integration = getattr(self, "mlflow_integration", None)
+                if integration is not None:
+                    if not succeeded:
+                        drain = getattr(self, "wait_futures", None)
+                        if callable(drain):
+                            try:
+                                drain()
+                            except Exception:
+                                logger.exception("Artifact draining also failed while handling an AutoML.fit error.")
+                    try:
+                        integration.resume_mlflow()
+                    except Exception:
+                        if succeeded:
+                            raise
+                        logger.exception("MLflow autolog restoration also failed while handling an AutoML.fit error.")
+            finally:
+                package_logger.handlers = previous_handlers
+                package_logger.setLevel(previous_level)
 
     return wrapped
 
@@ -2532,14 +2539,13 @@ class AutoML(BaseEstimator):
             if not spark_available:
                 raise spark_error_msg
 
-        old_level = logger.getEffectiveLevel()
         self.verbose = verbose
-        logger.setLevel(50 - verbose * 10)
-        if not logger.handlers:
+        package_logger.setLevel(max(logging.DEBUG, logging.CRITICAL - verbose * 10))
+        if not package_logger.hasHandlers():
             # Add the console handler.
             _ch = logging.StreamHandler(stream=sys.stdout)
             _ch.setFormatter(logger_formatter)
-            logger.addHandler(_ch)
+            package_logger.handlers = [_ch]
         if disabled_featurization:
             logger.warning("AutoFE is not supported with ensembles; featurization is disabled.")
         if model_history:
@@ -3016,7 +3022,6 @@ class AutoML(BaseEstimator):
                 self._state.fit_kwargs,
             )  # NOTE: this is after kwargs is updated to fit_kwargs_by_estimator
             del self._state.groups, self._state.groups_all, self._state.groups_val
-        logger.setLevel(old_level)
         kusto_logger.info("AutoML.fit() finished.")
 
     def _search_parallel(self):
