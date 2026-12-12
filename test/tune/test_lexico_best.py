@@ -5,6 +5,7 @@ import numpy as np
 import pytest
 
 from flaml import tune
+from flaml.tune._objectives import _lexico_better
 from flaml.tune.trial_runner import SimpleTrial
 from flaml.tune.tune import ExperimentAnalysis
 
@@ -219,14 +220,6 @@ def _analysis(results, metrics, modes, tolerances):
             {"loss": "10.0000000000000001%", "time": 0},
             1,
         ),
-        # Infinite best "max" value: only the infinite values are kept.
-        (
-            [{"acc": float("inf"), "time": 5.0}, {"acc": float("inf"), "time": 4.0}, {"acc": 5.0, "time": 1.0}],
-            ["acc", "time"],
-            ["max", "min"],
-            {"acc": "10%", "time": 0},
-            1,
-        ),
     ],
 )
 def test_lexico_best_percentage_tolerance(results, metrics, modes, tolerances, best_index):
@@ -236,12 +229,23 @@ def test_lexico_best_percentage_tolerance(results, metrics, modes, tolerances, b
         assert analysis.best_result == results[best_index]
 
 
+def test_lexico_best_percentage_with_infinite_best():
+    # Infinite best "max" value, kept when infinite scores are not filtered: only the infinite values are kept.
+    analysis = _analysis(
+        [{"acc": float("inf"), "time": 5.0}, {"acc": float("inf"), "time": 4.0}, {"acc": 5.0, "time": 1.0}],
+        ["acc", "time"],
+        ["max", "min"],
+        {"acc": "10%", "time": 0},
+    )
+    assert analysis.get_best_trial(filter_nan_and_inf=False) is analysis.trials[1]
+
+
 def test_lexico_best_invalid_percentage_with_infinite_best():
     analysis = _analysis(
         [{"acc": float("inf"), "time": 1.0}], ["acc", "time"], ["max", "min"], {"acc": "ten%", "time": 0}
     )
     with pytest.raises(ValueError):
-        analysis.best_trial
+        analysis.get_best_trial(filter_nan_and_inf=False)
 
 
 @pytest.mark.parametrize(
@@ -305,3 +309,18 @@ def test_tune_run_max_objective_percentage_tolerance():
     )
     # Every "acc" is in [10, 11], within 10% of the best one, so the lowest "time" wins.
     assert analysis.best_result["time"] == min(trial.last_result["time"] for trial in analysis.trials)
+
+
+def test_lexico_better_percentage_boundary():
+    # The search uses the same bound: 0.025 is within 75% of the best "max" value 0.1, so the lower "time" wins.
+    objectives = {
+        "metrics": ["score", "time"],
+        "modes": ["max", "min"],
+        "tolerances": {"score": "75%", "time": 0},
+        "targets": {"score": float("inf"), "time": -float("inf")},
+    }
+    best = {"score": -0.1, "time": 1.0}
+    candidate = {"score": -0.025, "time": 1.0}
+    incumbent = {"score": -0.1, "time": 5.0}
+    assert _lexico_better(candidate, incumbent, objectives, best)
+    assert not _lexico_better(incumbent, candidate, objectives, best)

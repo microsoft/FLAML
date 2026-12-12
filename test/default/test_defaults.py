@@ -1,6 +1,8 @@
 import pickle
 import sys
+import warnings
 from copy import deepcopy
+from test._artifact_paths import TEST_DATA_HOME, artifact_path
 
 import numpy as np
 import pandas as pd
@@ -43,7 +45,7 @@ def test_iris(as_frame=True):
         "time_budget": 2,
         "metric": "accuracy",
         "task": "classification",
-        "log_file_name": "test/iris.log",
+        "log_file_name": artifact_path(__file__, "test/iris.log"),
         "n_jobs": 1,
         "starting_points": "data",
     }
@@ -59,12 +61,14 @@ def test_housing(as_frame=True):
         "time_budget": 2,
         "task": "regression",
         "estimator_list": ["xgboost", "lgbm"],
-        "log_file_name": "test/housing.log",
+        "log_file_name": artifact_path(__file__, "housing.log"),
         "n_jobs": 1,
         "starting_points": "data",
         "max_iter": 0,
     }
-    X_train, y_train = fetch_california_housing(return_X_y=True, as_frame=as_frame, data_home="test")
+    X_train, y_train = fetch_california_housing(
+        return_X_y=True, as_frame=as_frame, data_home=TEST_DATA_HOME, download_if_missing=False
+    )
     automl.fit(X_train, y_train, **automl_settings)
 
 
@@ -119,7 +123,9 @@ def test_suggest_classification():
 
 def test_suggest_regression():
     location = "test/default"
-    X_train, y_train = fetch_california_housing(return_X_y=True, as_frame=True, data_home="test")
+    X_train, y_train = fetch_california_housing(
+        return_X_y=True, as_frame=True, data_home=TEST_DATA_HOME, download_if_missing=False
+    )
     suggested = suggest_hyperparams("regression", X_train, y_train, "lgbm", location=location)
     print(suggested)
     suggested = preprocess_and_suggest_hyperparams("regression", X_train, y_train, "xgboost", location=location)
@@ -141,7 +147,9 @@ def test_rf():
     print(rf)
 
     location = "test/default"
-    X_train, y_train = fetch_california_housing(return_X_y=True, as_frame=True, data_home="test")
+    X_train, y_train = fetch_california_housing(
+        return_X_y=True, as_frame=True, data_home=TEST_DATA_HOME, download_if_missing=False
+    )
     rf = RandomForestRegressor(default_location=location)
     rf.fit(X_train[:100], y_train[:100])
     rf.predict(X_train)
@@ -159,11 +167,44 @@ def test_extratrees():
     print(classifier)
 
     location = "test/default"
-    X_train, y_train = fetch_california_housing(return_X_y=True, as_frame=True, data_home="test")
+    X_train, y_train = fetch_california_housing(
+        return_X_y=True, as_frame=True, data_home=TEST_DATA_HOME, download_if_missing=False
+    )
     regressor = ExtraTreesRegressor(default_location=location)
     regressor.fit(X_train[:100], y_train[:100])
     regressor.predict(X_train)
     print(regressor)
+
+
+@pytest.mark.parametrize("estimator_name", ["RandomForestClassifier", "ExtraTreesClassifier"])
+@pytest.mark.parametrize("feature", ["string", "category", "datetime"])
+def test_forest_classifier_predict_transforms_features_once(estimator_name, feature):
+    import flaml.default
+
+    rng = np.random.RandomState(0)
+    n = 200
+    code = rng.randint(3, size=n)
+    if feature == "datetime":
+        values = pd.to_datetime(np.array(["2024-01-15", "2024-02-15", "2024-03-15"])[code])
+    else:
+        values = np.array(["red", "green", "blue"])[code]
+        if feature == "category":
+            values = pd.Categorical(values)
+    X = pd.DataFrame({"feature": values, "noise": rng.rand(n)})
+    y = pd.Series(np.where(code == 0, "yes", "no"))
+
+    classifier = getattr(flaml.default, estimator_name)(n_estimators=10, n_jobs=1, random_state=0)
+    classifier.fit(X, y)
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        y_pred = classifier.predict(X)
+
+    # sklearn's forest classifiers predict through predict_proba, so both must see the
+    # same once-transformed features.
+    y_proba = classifier.predict_proba(X)
+    np.testing.assert_array_equal(y_pred, classifier.classes_[y_proba.argmax(axis=1)])
+    assert (y_pred == y).mean() > 0.9
+    assert not [w for w in caught if "unseen at fit time" in str(w.message)]
 
 
 def test_lgbm():
@@ -179,7 +220,9 @@ def test_lgbm():
     print(classifier.classes_)
 
     location = "test/default"
-    X_train, y_train = fetch_california_housing(return_X_y=True, as_frame=True, data_home="test")
+    X_train, y_train = fetch_california_housing(
+        return_X_y=True, as_frame=True, data_home=TEST_DATA_HOME, download_if_missing=False
+    )
     regressor = LGBMRegressor(default_location=location)
     regressor.fit(X_train, y_train)
     regressor.predict(X_train)
@@ -200,7 +243,9 @@ def test_xgboost():
     print(classifier.classes_)
 
     location = "test/default"
-    X_train, y_train = fetch_california_housing(return_X_y=True, as_frame=True, data_home="test")
+    X_train, y_train = fetch_california_housing(
+        return_X_y=True, as_frame=True, data_home=TEST_DATA_HOME, download_if_missing=False
+    )
     regressor = XGBRegressor(default_location=location)
     regressor.fit(X_train[:100], y_train[:100])
     regressor.predict(X_train)
