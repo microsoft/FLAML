@@ -1,3 +1,4 @@
+import numpy as np
 import pytest
 
 from flaml import tune
@@ -16,3 +17,17 @@ def test_average_counts_reported_metric_values(sparse):
     assert stats["score"]["avg"] == pytest.approx(3.0)
     assert stats["secondary"]["avg"] == pytest.approx(3.0)
     assert analysis.get_best_trial(metric="secondary", mode="min", scope="avg") is analysis.trials[0]
+
+
+@pytest.mark.parametrize("value", [np.uint8(200), np.int8(100), np.float16(40000)])
+def test_average_avoids_numpy_scalar_overflow(value):
+    def evaluate(config):
+        for _ in range(2):
+            tune.report(score=1.0, latency=value)
+
+    analysis = tune.run(evaluate, config={}, metric="score", mode="min", num_samples=1, use_ray=False, verbose=0)
+    trial = analysis.trials[0]
+    stats = trial.metric_analysis["latency"]
+    for scope in ("avg", "last-5-avg", "last-10-avg"):
+        assert stats[scope] == float(value)
+        assert analysis.get_best_trial(metric="latency", mode="min", scope=scope) is trial
