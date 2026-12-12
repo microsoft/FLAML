@@ -150,23 +150,25 @@ def _restore_mlflow_after_fit(fit):
             succeeded = True
             return result
         finally:
-            package_logger.handlers = previous_handlers
-            package_logger.setLevel(previous_level)
-            integration = getattr(self, "mlflow_integration", None)
-            if integration is not None:
-                if not succeeded:
-                    drain = getattr(self, "wait_futures", None)
-                    if callable(drain):
-                        try:
-                            drain()
-                        except Exception:
-                            logger.exception("Artifact draining also failed while handling an AutoML.fit error.")
-                try:
-                    integration.resume_mlflow()
-                except Exception:
-                    if succeeded:
-                        raise
-                    logger.exception("MLflow autolog restoration also failed while handling an AutoML.fit error.")
+            try:
+                integration = getattr(self, "mlflow_integration", None)
+                if integration is not None:
+                    if not succeeded:
+                        drain = getattr(self, "wait_futures", None)
+                        if callable(drain):
+                            try:
+                                drain()
+                            except Exception:
+                                logger.exception("Artifact draining also failed while handling an AutoML.fit error.")
+                    try:
+                        integration.resume_mlflow()
+                    except Exception:
+                        if succeeded:
+                            raise
+                        logger.exception("MLflow autolog restoration also failed while handling an AutoML.fit error.")
+            finally:
+                package_logger.handlers = previous_handlers
+                package_logger.setLevel(previous_level)
 
     return wrapped
 
@@ -2538,7 +2540,7 @@ class AutoML(BaseEstimator):
                 raise spark_error_msg
 
         self.verbose = verbose
-        package_logger.setLevel(50 - verbose * 10)
+        package_logger.setLevel(max(logging.DEBUG, logging.CRITICAL - verbose * 10))
         if not package_logger.hasHandlers():
             # Add the console handler.
             _ch = logging.StreamHandler(stream=sys.stdout)

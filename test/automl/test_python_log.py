@@ -1,9 +1,12 @@
 import io
 import logging
 import os
+import sys
 import tempfile
 import unittest
+from contextlib import closing
 from test._artifact_paths import TEST_DATA_HOME, artifact_path
+from types import SimpleNamespace
 
 import pytest
 from sklearn.datasets import fetch_california_housing, load_iris
@@ -12,7 +15,7 @@ from flaml import AutoML, tune
 from flaml.tune.space import unflatten_hierarchical
 
 
-@pytest.mark.parametrize("verbose", [0, 3, 4])
+@pytest.mark.parametrize("verbose", [0, 3, 4, 5])
 def test_automl_module_verbosity(verbose, caplog):
     X, y = load_iris(return_X_y=True)
     AutoML().fit(
@@ -27,7 +30,7 @@ def test_automl_module_verbosity(verbose, caplog):
     )
     records = {(r.name, r.levelno) for r in caplog.records}
     assert (("flaml.automl.automl", logging.INFO) in records) == (verbose >= 3)
-    assert (("flaml.automl.model", logging.DEBUG) in records) == (verbose == 4)
+    assert (("flaml.automl.model", logging.DEBUG) in records) == (verbose >= 4)
 
 
 @pytest.mark.parametrize("verbose", [0, 2, 3])
@@ -62,6 +65,62 @@ def test_tune_restores_logger_after_invalid_ray_argument():
         tune.run(lambda config: 1, use_ray=False, checkpoint_at_end=True)
     assert package_logger.level == level
     assert package_logger.handlers is handlers
+
+
+def test_nested_tune_logs_reach_caller_and_current_run_handlers(tmp_path, monkeypatch):
+    package_logger = logging.getLogger("flaml.tune")
+    child = logging.getLogger("flaml.tune.objective")
+    stream = io.StringIO()
+    caller_log, outer_log, inner_log = (tmp_path / name for name in ("caller.log", "outer.log", "inner.log"))
+
+    def inner(config):
+        child.info("inner objective")
+        return 1
+
+    def outer(config):
+        tune.run(inner, config={}, num_samples=1, log_file_name=str(inner_log))
+        child.info("outer objective")
+        return 1
+
+    with closing(logging.FileHandler(caller_log)) as handler:
+        handlers = [handler, logging.StreamHandler(stream)]
+        monkeypatch.setattr(package_logger, "handlers", handlers)
+        tune.run(outer, config={}, num_samples=1, log_file_name=str(outer_log))
+        assert package_logger.handlers is handlers
+        assert handler.stream is not None
+    for text in (caller_log.read_text(), stream.getvalue()):
+        assert text.count("inner objective") == text.count("outer objective") == 1
+    assert "inner objective" in inner_log.read_text()
+    assert "outer objective" in outer_log.read_text()
+    assert "inner objective" not in outer_log.read_text()
+
+
+def test_ray_setup_respects_quiet_verbosity(caplog, monkeypatch):
+    caplog.set_level(logging.INFO, logger="flaml.tune")
+    monkeypatch.setitem(sys.modules, "ray", None)
+    with pytest.raises(ImportError, match="Failed to import ray tune"):
+        tune.run(lambda config: 1, config={}, search_alg="CFO", verbose=0, use_ray=True)
+    assert not any("Using search algorithm" in message for message in caplog.messages)
+
+
+def test_failed_fit_keeps_quiet_verbosity_through_cleanup(caplog):
+    from flaml.automl.automl import _restore_mlflow_after_fit
+
+    package_logger = logging.getLogger("flaml.automl")
+    caplog.set_level(logging.WARNING, logger=package_logger.name)
+
+    def fail(instance):
+        package_logger.setLevel(logging.CRITICAL)
+        raise RuntimeError("training failed")
+
+    def cleanup():
+        logging.getLogger("flaml.automl.cleanup").warning("during cleanup")
+
+    instance = SimpleNamespace(wait_futures=cleanup, mlflow_integration=SimpleNamespace(resume_mlflow=cleanup))
+    with pytest.raises(RuntimeError, match="training failed"):
+        _restore_mlflow_after_fit(fail)(instance)
+    assert "during cleanup" not in caplog.messages
+    assert package_logger.level == logging.WARNING
 
 
 class TestLogging(unittest.TestCase):

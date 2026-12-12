@@ -490,10 +490,15 @@ def _tuning_runtime():
         logger.handlers,
         logger.level,
     )
+    outer_run = _run_context.get()
     state = {"handlers": [], "cleanup": None, "runner": None, "release_model_payload": False}
     token = _run_context.set(state)
     primary_error = None
     try:
+        # Keep caller handlers active, and give each nested search its own log destination.
+        logger.handlers = [
+            handler for handler in logger.handlers if outer_run is None or handler not in outer_run["handlers"]
+        ]
         yield
     except BaseException as error:
         primary_error = error
@@ -827,22 +832,18 @@ def run(
         log_file_name = os.path.join(local_dir, "tune_" + str(datetime.datetime.now()).replace(":", "-") + ".log")
     if use_ray and use_spark:
         raise ValueError("use_ray and use_spark cannot be both True.")
+    if verbose <= 0:
+        logger.setLevel(logging.CRITICAL)
+    elif verbose <= 2:
+        logger.setLevel(logging.INFO)
+    else:
+        logger.setLevel(logging.DEBUG)
     if not use_ray:
         _use_ray = False
         _verbose = verbose
-        old_handlers = logger.handlers
-        old_level = logger.level
-        logger.handlers = []
         global _runner
         old_runner = _runner
         assert not ray_args, "ray_args is only valid when use_ray=True"
-        if (
-            old_handlers
-            and isinstance(old_handlers[0], logging.StreamHandler)
-            and not isinstance(old_handlers[0], logging.FileHandler)
-        ):
-            # Add the console handler.
-            logger.addHandler(old_handlers[0])
         if verbose > 0:
             if log_file_name:
                 handler = logging.FileHandler(log_file_name)
@@ -854,12 +855,6 @@ def run(
                 _ch.setFormatter(logger_formatter)
                 _run_context.get()["handlers"].append(_ch)
                 logger.addHandler(_ch)
-            if verbose <= 2:
-                logger.setLevel(logging.INFO)
-            else:
-                logger.setLevel(logging.DEBUG)
-        else:
-            logger.setLevel(logging.CRITICAL)
 
     _internal_mlflow = False
     if internal_mlflow and mlflow_logging and not automl_info:
@@ -1013,8 +1008,6 @@ def run(
                 _training_iteration = old_training_iteration
                 if not use_ray:
                     _runner = old_runner
-                    logger.handlers = old_handlers
-                    logger.setLevel(old_level)
     if scheduler in ("asha", "asynchyperband", "async_hyperband"):
         params = {}
         # scheduler resource_dimension=resource_attr
@@ -1313,8 +1306,6 @@ def run(
                     _training_iteration = old_training_iteration
                     if not use_ray:
                         _runner = old_runner
-                        logger.handlers = old_handlers
-                        logger.setLevel(old_level)
 
     # simple sequential run without using tune.run() from ray
     time_start = time.time()
@@ -1426,8 +1417,6 @@ def run(
         _training_iteration = old_training_iteration
         if not use_ray:
             _runner = old_runner
-            logger.handlers = old_handlers
-            logger.setLevel(old_level)
 
 
 class Tuner:
