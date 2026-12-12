@@ -451,6 +451,20 @@ def test_lexico_best_percentage_keeps_digits_of_other_numbers(mode, tolerance):
     assert analysis.best_trial is analysis.trials[0]
 
 
+@pytest.mark.parametrize("mode", ["min", "max"])
+def test_lexico_best_percentage_is_exact_for_other_numbers(mode):
+    # "0.1%" of 1 rounds to a float above 1/1000, which kept a trial just past the 1.001 boundary.
+    sign = 1 if mode == "min" else -1
+    boundary = Fraction(1001, 1000)
+    results = [
+        {"loss": _ExactNumber(sign), "time": 2.0},
+        {"loss": _ExactNumber(sign * (boundary + Fraction(1, 10**30))), "time": 0.0},
+        {"loss": _ExactNumber(sign * boundary), "time": 1.0},
+    ]
+    analysis = _analysis(results, ["loss", "time"], [mode, "min"], {"loss": "0.1%", "time": 0})
+    assert analysis.best_trial is analysis.trials[2]
+
+
 @pytest.mark.skipif(
     np.finfo(np.longdouble).nmant <= np.finfo(np.float64).nmant, reason="long double is not wider than float64 here"
 )

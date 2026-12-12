@@ -95,6 +95,12 @@ def _percentage_tolerance_bounds(best, text):
     the bound for float values.
     """
     percentage = float(text)
+    if math.isfinite(percentage):
+        try:
+            # Keep the digits of the percentage that a float cannot hold.
+            ratio = Fraction(text) / 100
+        except ValueError:
+            ratio = Fraction(repr(percentage)) / 100
     if isinstance(best, numbers.Integral):
         # Promote NumPy integers, so that abs() cannot overflow.
         best = int(best)
@@ -105,17 +111,18 @@ def _percentage_tolerance_bounds(best, text):
     else:
         best = _exact_value(best)
         if not isinstance(best, numbers.Rational) and not (isinstance(best, Decimal) and best.is_finite()):
-            # Converting other numbers to a float could drop digits, so they use their own arithmetic.
-            bound = best + abs(best) * percentage / 100 if math.isfinite(best) else best
+            # Converting other numbers to a float could drop digits, so they use their own arithmetic, with the
+            # exact numerator and denominator of the percentage.
+            if not math.isfinite(best):
+                bound = best
+            elif math.isfinite(percentage):
+                bound = best + abs(best) * ratio.numerator / ratio.denominator
+            else:
+                bound = best + abs(best) * percentage / 100
             return bound, bound
     if not math.isfinite(percentage):
         bound = float(best) + abs(float(best)) * percentage / 100
         return bound, bound
-    try:
-        # Keep the digits of the percentage that a float cannot hold.
-        ratio = Fraction(text) / 100
-    except ValueError:
-        ratio = Fraction(repr(percentage)) / 100
     to_fractions = (Fraction, lambda value: Fraction(repr(value)))
     if not isinstance(best, float):
         exact_bound = Fraction(best) + abs(Fraction(best)) * ratio
