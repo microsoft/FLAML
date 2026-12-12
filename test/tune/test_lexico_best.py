@@ -324,3 +324,60 @@ def test_lexico_better_percentage_boundary():
     incumbent = {"score": -0.1, "time": 5.0}
     assert _lexico_better(candidate, incumbent, objectives, best)
     assert not _lexico_better(incumbent, candidate, objectives, best)
+
+
+def test_lexico_better_mixed_integer_and_float():
+    # 2**53 + 1 is worse than the best 2.0**53 on the first objective, although both round to the same float.
+    objectives = {
+        "metrics": ["loss", "time"],
+        "modes": ["min", "min"],
+        "tolerances": {"loss": 0, "time": 0},
+        "targets": {"loss": -float("inf"), "time": -float("inf")},
+    }
+    best = {"loss": float(2**53), "time": 0}
+    candidate = {"loss": 2**53 + 1, "time": 0}
+    incumbent = {"loss": float(2**53), "time": 1}
+    assert not _lexico_better(candidate, incumbent, objectives, best)
+    assert _lexico_better(incumbent, candidate, objectives, best)
+
+
+@pytest.mark.parametrize(
+    "results, tolerance, best_index",
+    [
+        # Integer mixed with floats: 2**53 + 1 is not within a zero tolerance of 2.0**53.
+        ([{"loss": float(2**53), "time": 1.0}, {"loss": 2**53 + 1, "time": 0.0}], 0, 0),
+        # Fraction against a float best: just above 110% of 1.0 is outside "10%".
+        ([{"loss": 1.0, "time": 1.0}, {"loss": Fraction(11, 10) + Fraction(1, 10**30), "time": 0.0}], "10%", 0),
+        # Fraction exactly on "45%" of the stored 0.1 is kept.
+        ([{"loss": 0.1, "time": 1.0}, {"loss": Fraction(0.1) * Fraction(29, 20), "time": 0.0}], "45%", 1),
+    ],
+)
+def test_lexico_best_exact_values_against_float_best(results, tolerance, best_index):
+    analysis = _analysis(results, ["loss", "time"], ["min", "min"], {"loss": tolerance, "time": 0})
+    assert analysis.best_trial is analysis.trials[best_index]
+
+
+def test_flow2_max_objective_keeps_decimal_digits():
+    from flaml.tune.searcher.flow2 import FLOW2
+
+    space = {"x": tune.uniform(0, 1)}
+    objectives = {
+        "metrics": ["acc", "time"],
+        "modes": ["max", "min"],
+        "tolerances": {"acc": 0, "time": 0},
+        "targets": {"acc": float("inf"), "time": -float("inf")},
+    }
+    best = Decimal("4.99999999999999999999999999999")
+    worse = Decimal("4.99999999999999999999999999998")
+    initial = {"x": 0.5}
+    with _decimal_context():
+        searcher = FLOW2(initial, metric="acc", mode="max", space=space, lexico_objectives=objectives)
+        searcher = searcher.create(initial, {"acc": best, "time": 5.0}, 1.0, space)
+        assert searcher.best_obj["acc"] == best.copy_negate()
+        searcher.suggest("first")
+        searcher.on_trial_complete("first", {"acc": best, "time": 5.0, "time_total_s": 1.0})
+        searcher.suggest("partial")
+        searcher.on_trial_result("partial", {"acc": worse, "time": 0.0, "time_total_s": 1.0})
+        searcher.suggest("worse")
+        searcher.on_trial_complete("worse", {"acc": worse, "time": 0.0, "time_total_s": 1.0})
+        assert searcher.best_obj == {"acc": best.copy_negate(), "time": 5.0}

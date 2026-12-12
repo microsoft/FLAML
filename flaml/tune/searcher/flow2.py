@@ -25,7 +25,7 @@ except (ImportError, AssertionError):
     from .suggestion import Searcher
 from flaml.config import SAMPLE_MULTIPLY_FACTOR
 
-from .._objectives import _is_valid_score, _lexico_better, _lexico_feasible
+from .._objectives import _is_valid_score, _lexico_better, _lexico_feasible, _minimized_objectives, _negate
 from ..space import (
     complete_config,
     denormalize,
@@ -306,7 +306,9 @@ class FLOW2(Searcher):
             flow2.best_obj = {}
             for k, v in obj.items():
                 flow2.best_obj[k] = (
-                    -v if self.lexico_objectives["modes"][self.lexico_objectives["metrics"].index(k)] == "max" else v
+                    _negate(v)
+                    if self.lexico_objectives["modes"][self.lexico_objectives["metrics"].index(k)] == "max"
+                    else v
                 )
         else:
             flow2.best_obj = obj * self.metric_op  # minimize internally
@@ -520,13 +522,7 @@ class FLOW2(Searcher):
             )
             if self._valid_objective(obj):
                 obj = (
-                    {
-                        k: -obj[k] if m == "max" else obj[k]
-                        for k, m in zip(
-                            self.lexico_objectives["metrics"],
-                            self.lexico_objectives["modes"],
-                        )
-                    }
+                    _minimized_objectives(obj, self.lexico_objectives)
                     if isinstance(obj, dict)
                     else obj * self.metric_op
                 )
@@ -587,13 +583,7 @@ class FLOW2(Searcher):
             )
             if self._valid_objective(obj):
                 obj = (
-                    {
-                        k: -obj[k] if m == "max" else obj[k]
-                        for k, m in zip(
-                            self.lexico_objectives["metrics"],
-                            self.lexico_objectives["modes"],
-                        )
-                    }
+                    _minimized_objectives(obj, self.lexico_objectives)
                     if isinstance(obj, dict)
                     else obj * self.metric_op
                 )

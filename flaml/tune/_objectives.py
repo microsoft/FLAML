@@ -63,7 +63,7 @@ def _percentage_tolerance_bounds(best, text):
     The bound is computed exactly from the digits of the percentage, so no intermediate step overflows. A float is
     kept if it is within the bound either as stored or as printed, so exact boundaries such as 0.025 for "75%" of
     0.1 and 0.05151 for "1%" of 0.051 are both kept. Returns the bound for integer, fraction and decimal values and
-    the bound for float values, which differ only when the best value is not a float.
+    the bound for float values.
     """
     percentage = float(text)
     if isinstance(best, numbers.Integral):
@@ -85,11 +85,12 @@ def _percentage_tolerance_bounds(best, text):
     if not isinstance(best, float):
         exact_bound = Fraction(best) + abs(Fraction(best)) * ratio
         return exact_bound, max(_largest_float_within(exact_bound, to_fraction) for to_fraction in to_fractions)
-    bound = max(
-        _largest_float_within(to_fraction(best) + abs(to_fraction(best)) * ratio, to_fraction)
-        for to_fraction in to_fractions
+    # A float best counts both as stored and as printed, for exact values as well as for floats.
+    exact_bounds = [to_fraction(best) + abs(to_fraction(best)) * ratio for to_fraction in to_fractions]
+    float_bound = max(
+        _largest_float_within(exact_bound, to_fraction) for exact_bound, to_fraction in zip(exact_bounds, to_fractions)
     )
-    return bound, bound
+    return max(exact_bounds), float_bound
 
 
 def _lexico_bound(best, metric, mode, objectives):
@@ -106,16 +107,23 @@ def _lexico_bound(best, metric, mode, objectives):
     return max(exact_bound, target), max(float_bound, target)
 
 
-def _within_bound(values, bound):
-    """Return which values are within the bound returned by _lexico_bound."""
-    values = np.asarray(values)
+def _is_float(value):
+    return isinstance(value, (float, np.floating))
+
+
+def _within_bound(value, bound):
+    """Return whether a value is within the bound returned by _lexico_bound."""
     exact_bound, float_bound = bound
-    if values.dtype == object:
-        is_float = np.array([isinstance(value, (float, np.floating)) for value in values.ravel()], dtype=bool)
-        is_float = is_float.reshape(values.shape)
-    else:
-        is_float = values.dtype.kind == "f"
-    return np.where(is_float, values <= float_bound, values <= exact_bound)
+    return value <= (float_bound if _is_float(value) else exact_bound)
+
+
+def _as_array(values):
+    """Convert values to an array without rounding integer, fraction or decimal values mixed with floats."""
+    array = np.asarray(values)
+    if array.dtype.kind in "fc" and not all(_is_float(value) for value in values):
+        array = np.empty(len(values), dtype=object)
+        array[:] = list(values)
+    return array
 
 
 def _lexico_feasible(histories, objectives):
@@ -124,10 +132,10 @@ def _lexico_feasible(histories, objectives):
     for metric, mode in zip(objectives["metrics"], objectives["modes"]):
         if not len(feasible):
             break
-        values = np.asarray(histories[metric]).take(feasible)
+        values = _as_array(histories[metric]).take(feasible)
         best[metric] = np.min(values)
         bound = _lexico_bound(best[metric], metric, mode, objectives)
-        feasible = feasible.take(np.flatnonzero(_within_bound(values, bound)))
+        feasible = feasible.take(np.flatnonzero([_within_bound(value, bound) for value in values]))
     return feasible, best
 
 
@@ -136,7 +144,7 @@ def _lexico_better(candidate, incumbent, objectives, best):
         if metric not in best:
             return False
         bound = _lexico_bound(best[metric], metric, mode, objectives)
-        if _within_bound([candidate[metric], incumbent[metric]], bound).all():
+        if _within_bound(candidate[metric], bound) and _within_bound(incumbent[metric], bound):
             continue
         return candidate[metric] < incumbent[metric]
     metrics = objectives["metrics"]
