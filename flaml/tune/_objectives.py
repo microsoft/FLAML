@@ -1,6 +1,10 @@
 """Shared score eligibility and lexicographic comparison rules."""
 
 import math
+import numbers
+import sys
+from decimal import Decimal
+from fractions import Fraction
 from numbers import Number
 
 import numpy as np
@@ -15,21 +19,153 @@ def _is_valid_score(value, *, finite=True):
         return False
 
 
+def _negate(value):
+    # Negating a Decimal rounds it to the context precision, copy_negate() keeps every digit.
+    return value.copy_negate() if isinstance(value, Decimal) else -value
+
+
+def _is_float(value):
+    """Return whether a value is a float that a Python float holds exactly."""
+    return isinstance(value, float) or (isinstance(value, np.floating) and np.finfo(value.dtype).nmant <= 52)
+
+
+def _is_wide_float(value):
+    """Return whether a value is a NumPy float with more digits than a Python float, such as a long double."""
+    return isinstance(value, np.floating) and not _is_float(value)
+
+
+def _as_fraction(value):
+    """Return a finite value as an exact fraction, or None if it is not finite or has no exact fraction."""
+    if isinstance(value, numbers.Rational):
+        return Fraction(value)
+    if isinstance(value, Decimal):
+        return Fraction(value) if value.is_finite() else None
+    if isinstance(value, (float, np.floating)):
+        return Fraction(*value.as_integer_ratio()) if np.isfinite(value) else None
+    return None
+
+
+def _exact_value(value):
+    """Return a NumPy float wider than a Python float as an exact fraction, so that no digits are lost."""
+    if _is_wide_float(value):
+        exact = _as_fraction(value)
+        return float(value) if exact is None else exact
+    return value
+
+
 def _minimized_objectives(result, objectives):
     return {
-        metric: -result[metric] if mode == "max" else result[metric]
+        metric: _negate(result[metric]) if mode == "max" else result[metric]
         for metric, mode in zip(objectives["metrics"], objectives["modes"])
     }
 
 
+def _absolute_tolerance_bound(best, tolerance):
+    """Return best + tolerance for a minimized objective.
+
+    Adding to a Decimal rounds the sum to the context precision, which can put the bound below a best value with
+    more digits, such as a negated "max" value. A finite Decimal best, or a NumPy float wider than a Python float,
+    gets the exact bound instead.
+    """
+    if (isinstance(best, Decimal) and isinstance(tolerance, (numbers.Integral, Decimal))) or _is_wide_float(best):
+        exact_best, exact_tolerance = _as_fraction(best), _as_fraction(tolerance)
+        if exact_best is not None and exact_tolerance is not None:
+            return exact_best + exact_tolerance
+    return best + tolerance
+
+
+def _largest_float_within(exact_bound, to_fraction):
+    """Return the largest float whose to_fraction(float) is at most exact_bound."""
+    try:
+        bound = float(exact_bound)
+    except OverflowError:
+        # Every finite float is within the bound.
+        return sys.float_info.max if exact_bound > 0 else -math.inf
+    if to_fraction(bound) > exact_bound:
+        bound = math.nextafter(bound, -math.inf)
+    return bound
+
+
+def _percentage_tolerance_bounds(best, text):
+    """Return the bounds of best + |best| * percentage / 100 for a minimized objective.
+
+    The bound is computed exactly from the digits of the percentage, so no intermediate step overflows. A float is
+    kept if it is within the bound either as stored or as printed, so exact boundaries such as 0.025 for "75%" of
+    0.1 and 0.05151 for "1%" of 0.051 are both kept. Returns the bound for integer, fraction and decimal values and
+    the bound for float values.
+    """
+    percentage = float(text)
+    if math.isfinite(percentage):
+        try:
+            # Keep the digits of the percentage that a float cannot hold.
+            ratio = Fraction(text) / 100
+        except ValueError:
+            ratio = Fraction(repr(percentage)) / 100
+    if isinstance(best, numbers.Integral):
+        # Promote NumPy integers, so that abs() cannot overflow.
+        best = int(best)
+    elif _is_float(best):
+        best = float(best)
+        if not math.isfinite(best):
+            return best, best
+    else:
+        best = _exact_value(best)
+        if not isinstance(best, numbers.Rational) and not (isinstance(best, Decimal) and best.is_finite()):
+            # Converting other numbers to a float could drop digits, so they use their own arithmetic, with the
+            # exact numerator and denominator of the percentage.
+            if not math.isfinite(best):
+                bound = best
+            elif math.isfinite(percentage):
+                bound = best + abs(best) * ratio.numerator / ratio.denominator
+            else:
+                bound = best + abs(best) * percentage / 100
+            return bound, bound
+    if not math.isfinite(percentage):
+        bound = float(best) + abs(float(best)) * percentage / 100
+        return bound, bound
+    to_fractions = (Fraction, lambda value: Fraction(repr(value)))
+    if not isinstance(best, float):
+        exact_bound = Fraction(best) + abs(Fraction(best)) * ratio
+        return exact_bound, max(_largest_float_within(exact_bound, to_fraction) for to_fraction in to_fractions)
+    # A float best counts both as stored and as printed, for exact values as well as for floats.
+    exact_bounds = [to_fraction(best) + abs(to_fraction(best)) * ratio for to_fraction in to_fractions]
+    float_bound = max(
+        _largest_float_within(exact_bound, to_fraction) for exact_bound, to_fraction in zip(exact_bounds, to_fractions)
+    )
+    return max(exact_bounds), float_bound
+
+
 def _lexico_bound(best, metric, mode, objectives):
+    """Return the bounds for exact values and for float values of a minimized objective."""
     tolerance = objectives["tolerances"][metric]
     if isinstance(tolerance, str):
         if not tolerance.endswith("%"):
             raise ValueError(f"String tolerance of {metric} should use % as the suffix.")
-        tolerance = abs(best) * float(tolerance[:-1]) / 100 if math.isfinite(best) else 0
+        exact_bound, float_bound = _percentage_tolerance_bounds(best, tolerance[:-1])
+    else:
+        exact_bound = float_bound = _absolute_tolerance_bound(best, tolerance)
     target = objectives["targets"][metric]
-    return max(best + tolerance, -target if mode == "max" else target)
+    target = _negate(target) if mode == "max" else target
+    return max(exact_bound, target), max(float_bound, target)
+
+
+def _within_bound(value, bound):
+    """Return whether a value is within the bound returned by _lexico_bound."""
+    exact_bound, float_bound = bound
+    if _is_float(value):
+        return value <= float_bound
+    if isinstance(exact_bound, Fraction):
+        return _exact_value(value) <= exact_bound
+    return value <= exact_bound
+
+
+def _as_array(values):
+    """Convert values to an array without rounding integer, fraction, decimal or long double values to floats."""
+    array = np.asarray(values)
+    if array.dtype.kind in "fc" and not all(_is_float(value) for value in values):
+        array = np.empty(len(values), dtype=object)
+        array[:] = list(values)
+    return array
 
 
 def _lexico_feasible(histories, objectives):
@@ -38,10 +174,10 @@ def _lexico_feasible(histories, objectives):
     for metric, mode in zip(objectives["metrics"], objectives["modes"]):
         if not len(feasible):
             break
-        values = np.asarray(histories[metric]).take(feasible)
+        values = _as_array(histories[metric]).take(feasible)
         best[metric] = np.min(values)
         bound = _lexico_bound(best[metric], metric, mode, objectives)
-        feasible = feasible.take(np.flatnonzero(values <= bound))
+        feasible = feasible.take(np.flatnonzero([_within_bound(value, bound) for value in values]))
     return feasible, best
 
 
@@ -50,7 +186,7 @@ def _lexico_better(candidate, incumbent, objectives, best):
         if metric not in best:
             return False
         bound = _lexico_bound(best[metric], metric, mode, objectives)
-        if candidate[metric] <= bound and incumbent[metric] <= bound:
+        if _within_bound(candidate[metric], bound) and _within_bound(incumbent[metric], bound):
             continue
         return candidate[metric] < incumbent[metric]
     metrics = objectives["metrics"]
