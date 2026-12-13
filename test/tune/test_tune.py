@@ -483,24 +483,51 @@ def test_best_result_respects_searcher_and_lexico_metric_constraints():
     assert analysis.best_config["x"] == 0.5
 
 
-def test_zero_valued_metric_constraint_is_checked():
+@pytest.mark.parametrize(
+    "name, report, satisfied",
+    [
+        ("precision", {"precision": 0.0}, False),
+        ("precision", {"precision": float("nan")}, False),
+        ("precision", {"precision": None}, False),
+        ("precision", {}, False),
+        ("precision", {"precision": 0.9}, True),
+        ("val/precision", {"val": {"precision": 0.9}}, True),
+        ("val/precision", {"val": {"precision": 0.1}}, False),
+    ],
+)
+def test_searcher_checks_metric_constraints(name, report, satisfied):
     from flaml import tune
 
     searcher = CFO(
         metric="loss",
         mode="min",
         space={"x": tune.uniform(-5, 5)},
-        metric_constraints=[("precision", ">=", 0.5)],
+        metric_constraints=[(name, ">=", 0.5)],
         points_to_evaluate=[{"x": -4.0}],
     )
     tune.run(
-        lambda config: {"loss": config["x"], "precision": 0.0},
+        lambda config: {"loss": config["x"], **report},
         search_alg=searcher,
         metric="loss",
         mode="min",
         num_samples=1,
     )
-    # precision 0 violates precision >= 0.5
+    # only a finite value of at least 0.5 shows that a feasible point was found
+    assert searcher._metric_constraint_satisfied == satisfied
+
+
+def test_evaluated_rewards_do_not_satisfy_metric_constraints():
+    from flaml import tune
+
+    # evaluated_rewards only give the objective, not the constrained metric
+    searcher = CFO(
+        metric="loss",
+        mode="min",
+        space={"x": tune.uniform(-5, 5)},
+        metric_constraints=[("precision", ">=", 0.5)],
+        points_to_evaluate=[{"x": -4.0}],
+        evaluated_rewards=[-4.0],
+    )
     assert not searcher._metric_constraint_satisfied
 
 

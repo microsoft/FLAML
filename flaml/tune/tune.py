@@ -34,7 +34,7 @@ from flaml.fabric.logger import init_kusto_logger
 from flaml.fabric.telemetry import log_telemetry
 from flaml.tune.spark.utils import PySparkOvertimeMonitor, check_spark
 
-from ._objectives import _is_valid_score, _lexico_best_index
+from ._objectives import _is_valid_score, _lexico_best_index, _metric_constraint_violations
 from .analysis import ExperimentAnalysis as LocalExperimentAnalysis
 from .logger import logger, logger_formatter
 from .result import (
@@ -46,7 +46,7 @@ from .result import (
     RESULT_DUPLICATE,
     SHOULD_CHECKPOINT,
 )
-from .trial import Trial, _copy_result, flatten_dict
+from .trial import Trial, _copy_result
 
 try:
     import mlflow
@@ -256,12 +256,8 @@ class _RayExperimentAnalysis(EA):
 
 def _satisfies_metric_constraints(result, metric_constraints) -> bool:
     """Whether a trial result reports a finite value satisfying each metric constraint."""
-    result = flatten_dict(result or {})
-    for name, sign, threshold in metric_constraints or ():
-        value = result.get(name)
-        if not _is_valid_score(value) or (value - threshold) * (1 if sign == "<=" else -1) > 0:
-            return False
-    return True
+    violations = _metric_constraint_violations(result, metric_constraints or ())
+    return all(violation is not None and violation <= 0 for violation in violations)
 
 
 def _constrained_best_trial(trials, metric_constraints, select):

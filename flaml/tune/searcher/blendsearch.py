@@ -24,7 +24,7 @@ except (ImportError, AssertionError):
 import logging
 
 from .. import INCUMBENT_RESULT
-from .._objectives import _lexico_best_index
+from .._objectives import _lexico_best_index, _metric_constraint_violations
 from ..result import TIME_TOTAL_S
 from ..space import add_cost_to_space, define_by_run_func, indexof, normalize
 from ..trial import flatten_dict, unflatten_dict
@@ -510,18 +510,19 @@ class BlendSearch(Searcher):
         if result and not error and self._metric_constraints and FLOW2._valid_objective(result.get(self._metric)):
             # account for metric constraints if any
             objective = result[self._metric]
-            for i, constraint in enumerate(self._metric_constraints):
-                metric_constraint, sign, threshold = constraint
-                value = result.get(metric_constraint)
-                if value is not None:
-                    sign_op = 1 if sign == "<=" else -1
-                    violation = (value - threshold) * sign_op
-                    if violation > 0:
-                        # add penalty term to the metric
-                        objective += self._metric_constraint_penalty[i] * violation * self._ls.metric_op
-                        metric_constraint_satisfied = False
-                        if self._metric_constraint_penalty[i] < self.penalty:
-                            self._metric_constraint_penalty[i] += violation
+            violations = _metric_constraint_violations(result, self._metric_constraints)
+            for i, violation in enumerate(violations):
+                if violation is None:
+                    # A missing or non-finite value doesn't show that the constraint holds.
+                    # This includes results built from evaluated_rewards, which only carry
+                    # the objective. There is no size to penalize the objective by.
+                    metric_constraint_satisfied = False
+                elif violation > 0:
+                    # add penalty term to the metric
+                    objective += self._metric_constraint_penalty[i] * violation * self._ls.metric_op
+                    metric_constraint_satisfied = False
+                    if self._metric_constraint_penalty[i] < self.penalty:
+                        self._metric_constraint_penalty[i] += violation
             result[self._metric + self.lagrange] = objective
             if metric_constraint_satisfied and not self._metric_constraint_satisfied:
                 # found a feasible point

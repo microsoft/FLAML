@@ -5,6 +5,8 @@ from numbers import Number
 
 import numpy as np
 
+from .trial import flatten_dict
+
 
 def _is_valid_score(value, *, finite=True):
     if not isinstance(value, Number):
@@ -13,6 +15,25 @@ def _is_valid_score(value, *, finite=True):
         return math.isfinite(value) or not finite
     except (TypeError, ValueError, OverflowError):
         return False
+
+
+def _metric_constraint_violations(result, metric_constraints):
+    """Return how much ``result`` violates each ``(metric, sign, threshold)`` constraint.
+
+    A positive number is a violation and zero or less means the constraint holds.
+    Nested results are looked up by their flattened ``a/b`` metric names. The entry is
+    None when the result has no finite value for the metric, so the constraint can't
+    be shown to hold.
+    """
+    result = flatten_dict(result or {})
+    violations = []
+    for name, sign, threshold in metric_constraints:
+        value = result.get(name)
+        if _is_valid_score(value):
+            violations.append((value - threshold) * (1 if sign == "<=" else -1))
+        else:
+            violations.append(None)
+    return violations
 
 
 def _minimized_objectives(result, objectives):
