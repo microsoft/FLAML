@@ -39,8 +39,8 @@ class TrainingLogRecord:
             self.training_info = training_info
 
     def dump(self, fp: IO[str]):
-        d = vars(self)
-        return json.dump(d, fp)
+        # Serialize before writing so an unsupported value cannot leave a partial JSON line.
+        fp.write(str(self))
 
     @classmethod
     def load(cls, json_str: str):
@@ -121,19 +121,20 @@ class TrainingLogWriter:
             sample_size,
             training_info,
         )
-        if (
+        is_best = (
             validation_loss < self.current_best_loss
             or validation_loss == self.current_best_loss
             and self.current_sample_size is not None
             and sample_size > self.current_sample_size
-        ):
+        )
+        record.dump(self.file)
+        self.file.write("\n")
+        self.file.flush()
+        if is_best:
             self.current_best_loss = validation_loss
             self.current_sample_size = sample_size
             self.current_best_loss_record_id = self.current_record_id
         self.current_record_id += 1
-        record.dump(self.file)
-        self.file.write("\n")
-        self.file.flush()
 
     def checkpoint(self):
         if self.file is None:

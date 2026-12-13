@@ -146,6 +146,20 @@ def test_writer_closes_after_context_error(tmp_path, append):
         assert reader.get_record(0).config == {"n_estimators": 4}
 
 
+def test_failed_serialization_preserves_log_and_checkpoint(tmp_path):
+    filename = tmp_path / "training.log"
+    with training_log_writer(filename) as writer:
+        append_trial(writer, 8)
+        with pytest.raises(TypeError, match="not JSON serializable"):
+            writer.append(2, None, 0.1, 0.2, 0.01, {"n_estimators": np.int64(16)}, "rf", 100)
+        append_trial(writer, 4)
+        writer.checkpoint()
+
+    with training_log_reader(filename) as reader:
+        assert [(r.record_id, r.config["n_estimators"]) for r in reader.records()] == [(0, 8), (1, 4)]
+    assert json.loads(filename.read_text().splitlines()[-1]) == {"curr_best_record_id": 0}
+
+
 def test_append_preserves_invalid_log(tmp_path):
     filename = tmp_path / "training.log"
     original = '{"record_id":'
