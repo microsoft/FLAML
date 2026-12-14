@@ -39,6 +39,20 @@ def test_build_portfolio(path="test/default", strategy="greedy"):
     portfolio.main()
 
 
+@pytest.mark.parametrize(
+    "regret",
+    [
+        [[0.0, 0.3], [0.5, 0.0]],  # the bound is only met once every config is selected
+        [[0.2, 0.5], [0.5, 0.3]],  # the bound cannot be met by any portfolio
+    ],
+)
+def test_construct_portfolio_selects_every_config(regret):
+    from flaml.default import greedy
+
+    regret_matrix = pd.DataFrame(regret, index=["a", "b"], columns=["task1", "task2"])
+    assert greedy.construct_portfolio(regret_matrix, None, 0.01) == ["a", "b"]
+
+
 def test_iris(as_frame=True):
     automl = AutoML()
     automl_settings = {
