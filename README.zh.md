@@ -22,7 +22,7 @@
 
 :fire: **重要提醒**：[AutoGen](https://microsoft.github.io/autogen/) 已迁移至专属的[独立 GitHub 仓库](https://github.com/microsoft/autogen)。FLAML 代码库中已不再内置 `autogen` 模块——请直接使用 AutoGen 独立包。
 
-:speech_balloon: **社区交流**：欢迎加入 [Discord](https://discord.gg/Cppx2vSPVP) 社区，与 FLAML 维护者和其他用户一起交流。
+💬 **社区交流**：欢迎加入 [Discord](https://discord.gg/Cppx2vSPVP) 社区，与 FLAML 维护者和其他用户一起交流。
 
 ## 什么是 FLAML
 
