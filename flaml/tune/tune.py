@@ -789,6 +789,19 @@ def run(
         primary_metric = primary_metric[0] if primary_metric else None
     if primary_metric == "training_iteration":
         raise ValueError("training_iteration is reserved for framework progress; choose a different objective name.")
+    if lexico_objectives and configured_searcher is not None:
+        from .searcher.blendsearch import BlendSearch
+
+        # lexico_objectives can only be added to a searcher before its search space is set
+        if (
+            isinstance(configured_searcher, BlendSearch)
+            and configured_searcher.lexico_objectives is None
+            and configured_searcher._ls.space
+        ):
+            raise ValueError(
+                "lexico_objectives must also be given to a search_alg created with a space, "
+                "e.g., CFO(space=..., lexico_objectives=...)."
+            )
     old_use_ray = _use_ray
     old_verbose = _verbose
     old_running_trial = _running_trial
@@ -979,7 +992,9 @@ def run(
             assert search_alg.__class__.__name__ in [
                 "CFO",
             ], "If lexico_objectives is not None, the search_alg must be CFO for now."
-            search_alg.lexico_objective = lexico_objectives
+            if search_alg.lexico_objectives is None:
+                search_alg.lexico_objectives = lexico_objectives
+                search_alg._ls._set_lexico_objectives(lexico_objectives)
 
         if isinstance(searcher, BlendSearch):
             setting = {}

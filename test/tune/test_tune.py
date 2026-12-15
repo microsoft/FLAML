@@ -503,6 +503,39 @@ def _test_xgboost_bohb():
     _test_xgboost("BOHB")
 
 
+def test_lexico_objectives_given_to_tune_run_reach_the_searcher():
+    from flaml import tune
+
+    def lexico():
+        return {"metrics": ["f1", "f2"], "modes": ["min", "min"], "tolerances": {"f1": 0}, "targets": {"f1": 0}}
+
+    space = {"x": tune.uniform(-10, 10)}
+
+    def f2_values(searcher):
+        analysis = tune.run(
+            lambda config: {"f1": 0.0, "f2": (config["x"] - 7) ** 2},
+            config=space,
+            search_alg=searcher,
+            lexico_objectives=lexico(),
+            num_samples=20,
+        )
+        return [trial.last_result["f2"] for trial in analysis.trials]
+
+    # f1 is constant, so only f2 can guide the search
+    expected = f2_values(CFO(low_cost_partial_config={"x": -10.0}, lexico_objectives=lexico()))
+    assert f2_values(CFO(low_cost_partial_config={"x": -10.0})) == expected
+
+    # a searcher created with its space can't take lexico_objectives later
+    with pytest.raises(ValueError, match="lexico_objectives must also be given to a search_alg"):
+        tune.run(
+            lambda config: {"f1": 0.0, "f2": config["x"] ** 2},
+            config=space,
+            search_alg=CFO(space=space),
+            lexico_objectives=lexico(),
+            num_samples=2,
+        )
+
+
 if __name__ == "__main__":
     test_nested_run()
     test_nested_space()
