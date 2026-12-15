@@ -130,7 +130,10 @@ class Trial:
         for metric, value in flatten_dict(result).items():
             if isinstance(value, Number):
                 # Accumulate in Python arithmetic so narrow NumPy scalars do not overflow before division.
-                sample = value.item() if isinstance(value, (np.integer, np.floating)) else value
+                # np.timedelta64 is an integer subclass, but its averages must retain the duration units.
+                sample = value
+                if isinstance(value, (np.integer, np.floating)) and not isinstance(value, np.timedelta64):
+                    sample = value.item()
                 if metric not in self.metric_analysis:
                     self.metric_analysis[metric] = {
                         "max": value,

@@ -31,3 +31,16 @@ def test_average_avoids_numpy_scalar_overflow(value):
     for scope in ("avg", "last-5-avg", "last-10-avg"):
         assert stats[scope] == float(value)
         assert analysis.get_best_trial(metric="latency", mode="min", scope=scope) is trial
+
+
+@pytest.mark.parametrize("unit", ["s", "ns"])
+def test_average_preserves_numpy_timedelta(unit):
+    def evaluate(config):
+        for latency in (2, 4):
+            tune.report(score=1.0, latency=np.timedelta64(latency, unit))
+
+    analysis = tune.run(evaluate, config={}, metric="score", mode="min", num_samples=1, use_ray=False, verbose=0)
+    stats = analysis.trials[0].metric_analysis["latency"]
+    for scope in ("avg", "last-5-avg", "last-10-avg"):
+        assert isinstance(stats[scope], np.timedelta64)
+        assert stats[scope] == np.timedelta64(3, unit)
