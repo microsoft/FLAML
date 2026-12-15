@@ -549,6 +549,7 @@ def test_no_search_capped_explicit_size_with_an_indeterminate_replay_keeps_the_f
     """a converter that accepts 100 trees but returns pd.NA for the capped size of 1 cannot replay it:
     the fit still completes and best_config keeps the requested 100"""
     import pandas as pd
+
     from flaml.automl.model import RandomForestEstimator
 
     class NARF(RandomForestEstimator):
