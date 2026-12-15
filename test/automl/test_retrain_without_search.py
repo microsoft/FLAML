@@ -545,6 +545,36 @@ def test_no_search_capped_explicit_size_is_reported_only_when_the_converter_repl
     assert automl.config_history[automl.best_iteration][1] == {"n_estimators": 100}
 
 
+def test_no_search_capped_explicit_size_with_an_indeterminate_replay_keeps_the_fit():
+    """a converter that accepts 100 trees but returns pd.NA for the capped size of 1 cannot replay it:
+    the fit still completes and best_config keeps the requested 100"""
+    import pandas as pd
+    from flaml.automl.model import RandomForestEstimator
+
+    class NARF(RandomForestEstimator):
+        def config2params(self, config: dict) -> dict:
+            params = super().config2params(config)
+            if params["n_estimators"] != 100:
+                params["n_estimators"] = pd.NA
+            return params
+
+    X, y = make_classification(n_samples=200, n_features=6, random_state=0)
+    automl = AutoML()
+    automl.add_learner("na_rf", NARF)
+    automl.fit(
+        X,
+        y,
+        task="classification",
+        time_budget=1e-6,
+        max_iter=0,
+        starting_points={"na_rf": [{"n_estimators": 100}]},
+        estimator_list=["na_rf"],
+        verbose=0,
+    )
+    assert len(automl.model.estimator.estimators_) < 100
+    assert automl.best_config == {"n_estimators": 100}
+
+
 def test_no_search_capped_literal_default_size_is_reported_and_replays():
     """a learner that fills in its own literal size when none is configured: a cap below that size is recorded
     and refitting from the recorded configuration gives the same forest"""

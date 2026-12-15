@@ -3790,7 +3790,7 @@ class AutoML(BaseEstimator):
         if n_jobs is not None:
             probe.setdefault("n_jobs", n_jobs)
         try:
-            return est.config2params(probe).get(iter_hp) == size
+            return bool(est.config2params(probe).get(iter_hp) == size)
         except Exception:
             return False
 
