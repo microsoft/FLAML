@@ -161,6 +161,39 @@ def test_metric_constraints_custom():
         print(analysis.trials[-1])
 
 
+def test_best_model_satisfies_metric_constraints():
+    from sklearn.datasets import make_classification
+    from sklearn.metrics import log_loss
+
+    X, y = make_classification(n_samples=600, n_features=10, random_state=0)
+
+    def metric(X_val, y_val, estimator, labels, X_train, y_train, *args):
+        loss = log_loss(y_val, estimator.predict_proba(X_val), labels=labels)
+        return loss, {"n_trees": estimator.params["n_estimators"]}
+
+    def best_n_trees(metric_constraints):
+        automl = AutoML()
+        automl.fit(
+            X,
+            y,
+            task="classification",
+            metric=metric,
+            estimator_list=["lgbm"],
+            max_iter=15,
+            n_jobs=1,
+            seed=1,
+            verbose=0,
+            metric_constraints=metric_constraints,
+        )
+        assert automl.model.estimator.n_estimators == automl.best_config["n_estimators"]
+        return automl.best_config["n_estimators"]
+
+    # the lowest loss is found with 4 trees
+    assert best_n_trees([]) < 5
+    # with the constraint, the best model is one that satisfies it
+    assert best_n_trees([("n_trees", ">=", 5)]) >= 5
+
+
 if __name__ == "__main__":
     test_metric_constraints()
     test_metric_constraints_custom()

@@ -2913,6 +2913,7 @@ class AutoML(BaseEstimator):
                 featurization=featurization,
                 estimator_name=estimator_name,
             )
+            self._search_states[estimator_name].metric_constraints = self._metric_constraints or ()
         logger.info(f"List of ML learners in AutoML Run: {estimator_list}")
         self.estimator_list = estimator_list
         self._active_estimators = estimator_list.copy()
@@ -3186,8 +3187,9 @@ class AutoML(BaseEstimator):
                 if search_state.sample_size == self._state.data_size[0]:
                     if not self._fullsize_reached:
                         self._fullsize_reached = True
-                if search_state.best_loss < self._state.best_loss:
+                if self._improves_best(search_state):
                     self._state.best_loss = search_state.best_loss
+                    self._state.best_feasible = search_state.best_feasible
                     self._best_estimator = estimator
                     self._config_history[self._track_iter] = (
                         self._best_estimator,
@@ -3430,11 +3432,12 @@ class AutoML(BaseEstimator):
                     self._iter_per_learner_fullsize[estimator] += 1
                     self._fullsize_reached = True
                 self._iter_per_learner[estimator] += 1
-                if search_state.best_loss < self._state.best_loss:
+                if self._improves_best(search_state):
                     best_config_sig = estimator + search_state.get_hist_config_sig(
                         self.data_size_full, search_state.best_config
                     )
                     self._state.best_loss = search_state.best_loss
+                    self._state.best_feasible = search_state.best_feasible
                     self._best_estimator = estimator
                     est_retrain_time = (
                         search_state.est_retrain_time(self.data_size_full)
@@ -3542,6 +3545,7 @@ class AutoML(BaseEstimator):
         # initialize the search_states
         self._eci = []
         self._state.best_loss = float("+inf")
+        self._state.best_feasible = False
         self._state.time_from_start = 0
         self._estimator_index = None
         self._best_iteration = 0
@@ -3750,6 +3754,14 @@ class AutoML(BaseEstimator):
             if self.mlflow_integration is not None:
                 self.mlflow_integration.log_final_model(self)
         self.wait_futures()
+
+    def _improves_best(self, search_state) -> bool:
+        """Whether the best of search_state beats the best so far: one that satisfies
+        the metric constraints beats one that doesn't, then the lower loss wins."""
+        return (search_state.best_feasible, -search_state.best_loss) > (
+            self._state.best_feasible,
+            -self._state.best_loss,
+        )
 
     def _update_search_state(self, search_state, result, time_used):
         integration = self.mlflow_integration
