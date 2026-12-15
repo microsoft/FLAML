@@ -34,7 +34,12 @@ from flaml.fabric.logger import init_kusto_logger
 from flaml.fabric.telemetry import log_telemetry
 from flaml.tune.spark.utils import PySparkOvertimeMonitor, check_spark
 
-from ._objectives import _is_valid_score, _lexico_best_index, _metric_constraint_violations
+from ._objectives import (
+    _check_metric_constraints,
+    _is_valid_score,
+    _lexico_best_index,
+    _metric_constraint_violations,
+)
 from .analysis import ExperimentAnalysis as LocalExperimentAnalysis
 from .logger import logger, logger_formatter
 from .result import (
@@ -255,7 +260,7 @@ class _RayExperimentAnalysis(EA):
 
 
 def _satisfies_metric_constraints(result, metric_constraints) -> bool:
-    """Whether a trial result reports a finite value satisfying each metric constraint."""
+    """Whether a trial result reports a value satisfying each metric constraint."""
     violations = _metric_constraint_violations(result, metric_constraints or ())
     return all(violation is not None and violation <= 0 for violation in violations)
 
@@ -263,7 +268,7 @@ def _satisfies_metric_constraints(result, metric_constraints) -> bool:
 def _constrained_best_trial(trials, metric_constraints, select):
     """Select the best trial with ``select``, preferring trials that satisfy the metric constraints.
 
-    Trials missing a constrained metric, or reporting NaN for it, count as infeasible.
+    Trials that don't report a constrained metric, or report NaN for it, count as infeasible.
     If no trial is feasible, fall back to the best trial overall.
     """
     if metric_constraints:
@@ -736,6 +741,10 @@ def run(
             It is used to skip configs which do not fit in memory.
         metric_constraints: A list of metric constraints to be satisfied.
             e.g., `['precision', '>=', 0.9]`. The sign can be ">=" or "<=".
+            A nested metric is named by its keys joined with "/", e.g., "val/precision".
+            A trial that reports NaN for a constrained metric, or doesn't report it,
+            doesn't satisfy the constraint. The best trial is chosen among the trials
+            that satisfy all the constraints, or among all trials if none does.
         max_failure: int | the maximal consecutive number of failures to sample
             a trial before the tuning is terminated.
         use_ray: A boolean of whether to use ray as the backend.
@@ -811,6 +820,7 @@ def run(
     if metric_constraints is None:
         # Constraints configured on a supplied CFO/BlendSearch instance also apply to the analysis.
         metric_constraints = getattr(configured_searcher, "_metric_constraints", None)
+    _check_metric_constraints(metric_constraints)
     primary_metric = (
         (lexico_objectives["metrics"][0] if lexico_objectives else None)
         or metric

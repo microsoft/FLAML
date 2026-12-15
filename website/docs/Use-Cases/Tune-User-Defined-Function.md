@@ -430,6 +430,9 @@ analysis = tune.run(
 ```
 
 You can also specify a list of metric constraints to be satisfied via the argument `metric_constraints`. Each element in the `metric_constraints` list is a tuple that consists of (1) a string specifying the name of the metric (the metric name must be defined and returned in the user-defined `evaluation_function`); (2) an operation chosen from "\<=" or ">="; (3) a numerical threshold.
+A nested metric is named by its keys joined with "/", e.g., `"val/precision"` for a result `{"val": {"precision": 0.9}}`.
+A trial that reports NaN for a constrained metric, or doesn't report it, is treated as violating the constraint.
+The best trial of the returned analysis is chosen among the trials that satisfy all the constraints, or among all the trials if none does.
 
 In the following code example, we constrain the metric `training_cost` to be no larger than 1 second.
 

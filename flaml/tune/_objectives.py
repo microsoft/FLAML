@@ -17,22 +17,33 @@ def _is_valid_score(value, *, finite=True):
         return False
 
 
+def _check_metric_constraints(metric_constraints):
+    """Raise ValueError for a ``(metric, sign, threshold)`` constraint whose sign isn't "<=" or ">="."""
+    for constraint in metric_constraints or ():
+        if constraint[1] not in ("<=", ">="):
+            raise ValueError(f"The sign of metric constraint {tuple(constraint)} must be '<=' or '>='.")
+
+
 def _metric_constraint_violations(result, metric_constraints):
     """Return how much ``result`` violates each ``(metric, sign, threshold)`` constraint.
 
     A positive number is a violation and zero or less means the constraint holds.
-    Nested results are looked up by their flattened ``a/b`` metric names. The entry is
-    None when the result has no finite value for the metric, so the constraint can't
-    be shown to hold.
+    Nested results are looked up by their flattened ``a/b`` metric names. A name that
+    isn't in the result is also looked up under ``metric_for_logging``, where AutoML
+    reports the metrics of a custom metric function. NaN can't satisfy a constraint,
+    so its violation is ``inf``. The entry is None when the result doesn't report the metric.
     """
+    _check_metric_constraints(metric_constraints)
     result = flatten_dict(result or {})
     violations = []
     for name, sign, threshold in metric_constraints:
-        value = result.get(name)
-        if _is_valid_score(value):
-            violations.append((value - threshold) * (1 if sign == "<=" else -1))
-        else:
+        value = result.get(name, result.get(f"metric_for_logging/{name}"))
+        if not _is_valid_score(value, finite=False):
             violations.append(None)
+        elif math.isnan(value):
+            violations.append(math.inf)
+        else:
+            violations.append((value - threshold) * (1 if sign == "<=" else -1))
     return violations
 
 

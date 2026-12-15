@@ -490,9 +490,13 @@ def test_best_result_respects_searcher_and_lexico_metric_constraints():
         ("precision", {"precision": float("nan")}, False),
         ("precision", {"precision": None}, False),
         ("precision", {}, False),
+        ("precision", {"precision": -float("inf")}, False),
         ("precision", {"precision": 0.9}, True),
+        ("precision", {"precision": float("inf")}, True),
         ("val/precision", {"val": {"precision": 0.9}}, True),
         ("val/precision", {"val": {"precision": 0.1}}, False),
+        # AutoML reports the metrics of a custom metric function under metric_for_logging
+        ("precision", {"metric_for_logging": {"precision": 0.9}}, True),
     ],
 )
 def test_searcher_checks_metric_constraints(name, report, satisfied):
@@ -503,20 +507,16 @@ def test_searcher_checks_metric_constraints(name, report, satisfied):
         mode="min",
         space={"x": tune.uniform(-5, 5)},
         metric_constraints=[(name, ">=", 0.5)],
-        points_to_evaluate=[{"x": -4.0}],
     )
-    tune.run(
-        lambda config: {"loss": config["x"], **report},
-        search_alg=searcher,
-        metric="loss",
-        mode="min",
-        num_samples=1,
-    )
-    # only a finite value of at least 0.5 shows that a feasible point was found
+    config = searcher.suggest("t1")
+    result = {"loss": -10.0, **report, "config": config}
+    searcher.on_trial_complete("t1", result)
+    # a violated constraint is penalized, so the trial can't outrank a feasible one
+    assert (result["loss_lagrange"] == -10.0) == satisfied
     assert searcher._metric_constraint_satisfied == satisfied
 
 
-def test_evaluated_rewards_do_not_satisfy_metric_constraints():
+def test_evaluated_rewards_start_search_under_metric_constraints():
     from flaml import tune
 
     # evaluated_rewards only give the objective, not the constrained metric
@@ -524,11 +524,41 @@ def test_evaluated_rewards_do_not_satisfy_metric_constraints():
         metric="loss",
         mode="min",
         space={"x": tune.uniform(-5, 5)},
+        low_cost_partial_config={"x": -5.0},
         metric_constraints=[("precision", ">=", 0.5)],
-        points_to_evaluate=[{"x": -4.0}],
-        evaluated_rewards=[-4.0],
+        points_to_evaluate=[{"x": 3.0}],
+        evaluated_rewards=[1.0],
     )
+    # the search goes on from the evaluated point rather than the low-cost one
+    assert searcher.suggest("t1")["x"] > 0
+    # but the point isn't known to satisfy the constraint
     assert not searcher._metric_constraint_satisfied
+
+
+def test_nni_tuner_reads_reported_metric_constraints():
+    from flaml import tune
+    from flaml.tune.searcher.blendsearch import BlendSearchTuner
+
+    tuner = BlendSearchTuner(
+        metric="loss", mode="min", space={"x": tune.uniform(-5, 5)}, metric_constraints=[("c", "<=", 1)]
+    )
+    config = tuner.suggest("1")
+    tuner.receive_trial_result(1, config, {"default": 0.5, "c": 0.2})
+    assert tuner._metric_constraint_satisfied
+
+
+def test_metric_constraint_sign_is_checked():
+    from flaml import tune
+
+    with pytest.raises(ValueError, match="must be '<=' or '>='"):
+        tune.run(
+            lambda config: {"loss": config["x"]},
+            config={"x": tune.uniform(0, 1)},
+            metric="loss",
+            mode="min",
+            num_samples=1,
+            metric_constraints=[("loss", "=>", 0)],
+        )
 
 
 def test_passing_search_alg():
