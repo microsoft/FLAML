@@ -545,7 +545,7 @@ jobs:
       # `pytest-xml-coverage-path`; no pytest text-summary file is produced.
       - name: Post coverage comment to PR
         if: hashFiles('coverage.xml') != '' && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
-        uses: MishaKav/pytest-coverage-comment@062c68db83579e1486659063342ff0e25c13388f
+        uses: MishaKav/pytest-coverage-comment@38c3e0798b1109df8cfeac8eabd2d492c5485f46
         with:
           pytest-xml-coverage-path: ./coverage.xml
           title: Coverage Report
