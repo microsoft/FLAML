@@ -1,6 +1,7 @@
 import json
 import pickle
 import threading
+from unittest.mock import patch
 
 import numpy as np
 import pytest
@@ -158,6 +159,24 @@ def test_failed_serialization_preserves_log_and_checkpoint(tmp_path):
     with training_log_reader(filename) as reader:
         assert [(r.record_id, r.config["n_estimators"]) for r in reader.records()] == [(0, 8), (1, 4)]
     assert json.loads(filename.read_text().splitlines()[-1]) == {"curr_best_record_id": 0}
+
+
+@pytest.mark.parametrize("retry_count", [8, 32])
+def test_failed_flush_does_not_reuse_record_id(tmp_path, retry_count):
+    filename = tmp_path / "training.log"
+    with training_log_writer(filename) as writer:
+        append_trial(writer, 4)
+        with patch.object(writer.file, "flush", side_effect=OSError("flush failed")):
+            with pytest.raises(OSError, match="flush failed"):
+                append_trial(writer, 16)
+        append_trial(writer, retry_count)
+        writer.checkpoint()
+
+    with training_log_reader(filename) as reader:
+        assert [record.record_id for record in reader.records()] == [0, 1, 2]
+    checkpoint_id = json.loads(filename.read_text().splitlines()[-1])["curr_best_record_id"]
+    with training_log_reader(filename) as reader:
+        assert reader.get_record(checkpoint_id).config == {"n_estimators": retry_count}
 
 
 def test_append_preserves_invalid_log(tmp_path):

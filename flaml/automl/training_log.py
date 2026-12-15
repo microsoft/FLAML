@@ -127,14 +127,15 @@ class TrainingLogWriter:
             and self.current_sample_size is not None
             and sample_size > self.current_sample_size
         )
-        record.dump(self.file)
-        self.file.write("\n")
+        line = str(record) + "\n"
+        # A failed flush can leave this line buffered. Never reuse its ID on retry.
+        self.current_record_id += 1
+        self.file.write(line)
         self.file.flush()
         if is_best:
             self.current_best_loss = validation_loss
             self.current_sample_size = sample_size
-            self.current_best_loss_record_id = self.current_record_id
-        self.current_record_id += 1
+            self.current_best_loss_record_id = record.record_id
 
     def checkpoint(self):
         if self.file is None:
