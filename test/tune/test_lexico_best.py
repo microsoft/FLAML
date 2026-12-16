@@ -500,6 +500,10 @@ def test_lexico_best_decimal_with_other_tolerance_types(value, tolerance):
         ([{"score": np.int64(2**53 + 1), "time": 0.0}, {"score": np.float64(2**53), "time": 1.0}], "min", 0, 1),
         # 3/10 is above the stored 0.3, so "0%" does not keep it.
         ([{"score": 0.3, "time": 1.0}, {"score": Fraction(3, 10), "time": 0.0}], "min", "0%", 0),
+        # An integer best must not be rounded to a float by NumPy, which would drop the best trial here.
+        ([{"score": 2**60, "time": 1.0}, {"score": 2**60 + 1, "time": 0.0}], "min", 0.5, 0),
+        # float32(1.1) prints as 1.1, which is on the "10%" boundary.
+        ([{"score": np.float32(1.0), "time": 1.0}, {"score": np.float32(1.1), "time": 0.0}], "min", "10%", 1),
     ],
 )
 def test_lexico_best_numeric_types(results, mode, tolerance, best_index):

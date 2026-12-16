@@ -25,7 +25,7 @@ except (ImportError, AssertionError):
     from .suggestion import Searcher
 from flaml.config import SAMPLE_MULTIPLY_FACTOR
 
-from .._objectives import _is_valid_score, _lexico_better, _lexico_feasible, _minimized_objectives, _negate
+from .._objectives import _is_valid_score, _lexico_better, _lexico_feasible, _minimized_objectives, _negate, _plain
 from ..space import (
     complete_config,
     denormalize,
@@ -308,7 +308,7 @@ class FLOW2(Searcher):
                 flow2.best_obj[k] = (
                     _negate(v)
                     if self.lexico_objectives["modes"][self.lexico_objectives["metrics"].index(k)] == "max"
-                    else v
+                    else _plain(v)
                 )
         else:
             flow2.best_obj = obj * self.metric_op  # minimize internally

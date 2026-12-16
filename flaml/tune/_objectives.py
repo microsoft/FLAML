@@ -20,14 +20,15 @@ def _is_valid_score(value, *, finite=True):
 
 
 def _plain(value):
-    """Return a NumPy integer or a float of at most 64 bits as the Python number with the same value.
+    """Return a NumPy integer or a float of at most 64 bits as a Python number.
 
     NumPy scalars of fixed width overflow when negated, and round the other value to their own type in comparisons.
+    A float16 or float32 becomes the float it prints as, so np.float32(1.1) stays on a boundary of 1.1.
     """
     if isinstance(value, np.integer):
         return int(value)
     if isinstance(value, np.floating) and _is_float(value):
-        return float(value)
+        return float(value if isinstance(value, float) else str(value))
     return value
 
 
@@ -165,7 +166,7 @@ def _lexico_bound(best, metric, mode, objectives):
     else:
         exact_bound = float_bound = _absolute_tolerance_bound(best, tolerance)
     target = objectives["targets"][metric]
-    target = _negate(target) if mode == "max" else target
+    target = _negate(target) if mode == "max" else _plain(target)
     return max(exact_bound, target), max(float_bound, target)
 
 
@@ -196,7 +197,7 @@ def _lexico_feasible(histories, objectives):
         if not len(feasible):
             break
         values = _as_array(histories[metric]).take(feasible)
-        best[metric] = np.min(values)
+        best[metric] = _plain(np.min(values))
         bound = _lexico_bound(best[metric], metric, mode, objectives)
         feasible = feasible.take(np.flatnonzero([_within_bound(value, bound) for value in values]))
     return feasible, best
@@ -216,7 +217,7 @@ def _lexico_better(candidate, incumbent, objectives, best):
             return candidate_within
         return _plain(candidate[metric]) < _plain(incumbent[metric])
     metrics = objectives["metrics"]
-    return tuple(candidate[key] for key in metrics) < tuple(incumbent[key] for key in metrics)
+    return tuple(_plain(candidate[key]) for key in metrics) < tuple(_plain(incumbent[key]) for key in metrics)
 
 
 def _lexico_best_index(results, objectives):
