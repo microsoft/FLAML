@@ -118,7 +118,7 @@ class TimeSeriesDataset:
         return TimeSeriesDataset(train_data, self.time_col, self.target_names, self.time_idx, X)
 
     @staticmethod
-    def to_dataframe(X, y, target_names: List[str], time_col: str):
+    def to_dataframe(X, y, target_names: Union[str, List[str]], time_col: str):
         assert len(X) == len(y), "X_val and y_val must have the same length"
         validate_data_basic(X, y)
         # coerce them into a dataframe
@@ -709,6 +709,8 @@ def normalize_ts_data(X_train_all, target_names, time_col, y_train_all=None):
     if y_train_all is None:
         return X_train_all
     else:
+        if isinstance(target_names, str):
+            target_names = [target_names]
         if isinstance(y_train_all, np.ndarray):
             # TODO: will need to revisit this when doing multivariate y
             y_train_all = pd.DataFrame(
@@ -717,6 +719,8 @@ def normalize_ts_data(X_train_all, target_names, time_col, y_train_all=None):
                 index=X_train_all.index,
             )
         elif isinstance(y_train_all, pd.Series):
+            if target_names is None:
+                raise ValueError("target_names must be provided when y_train_all is a pandas Series.")
             y_train_all = pd.DataFrame(y_train_all)
             y_train_all.columns = target_names
             y_train_all.index = X_train_all.index

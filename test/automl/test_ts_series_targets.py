@@ -3,12 +3,13 @@ import pandas as pd
 import pytest
 
 from flaml import AutoML
-from flaml.automl.time_series.ts_data import TimeSeriesDataset
+from flaml.automl.time_series.ts_data import TimeSeriesDataset, normalize_ts_data
 
 
 @pytest.mark.parametrize("name", [None, "other_name", "sales"])
 @pytest.mark.parametrize("index_kind", ["default", "offset", "datetime"])
-def test_series_targets_use_requested_name_without_mutating_inputs(name, index_kind):
+@pytest.mark.parametrize("target_names", ["sales", ["sales"]])
+def test_series_targets_use_requested_name_without_mutating_inputs(name, index_kind, target_names):
     features = pd.DataFrame({"ds": pd.date_range("2024-01-01", periods=4)})
     if index_kind == "offset":
         features.index += 100
@@ -18,7 +19,7 @@ def test_series_targets_use_requested_name_without_mutating_inputs(name, index_k
     original_features = features.copy(deep=True)
     original_target = target.copy(deep=True)
 
-    combined = TimeSeriesDataset.to_dataframe(features, target, ["sales"], "ds")
+    combined = TimeSeriesDataset.to_dataframe(features, target, target_names, "ds")
 
     expected = features.copy()
     expected["sales"] = target.to_numpy()
@@ -28,6 +29,50 @@ def test_series_targets_use_requested_name_without_mutating_inputs(name, index_k
     dataset = TimeSeriesDataset(combined, "ds", "sales")
     assert dataset.y_train.tolist() == target.tolist()
     assert dataset.X_train.columns.tolist() == ["ds"]
+
+
+@pytest.mark.parametrize("name", [None, "sales"])
+@pytest.mark.parametrize("entry_point", ["to_dataframe", "normalize_ts_data"])
+def test_series_target_requires_explicit_target_names(name, entry_point):
+    features = pd.DataFrame({"ds": pd.date_range("2024-01-01", periods=4)})
+    target = pd.Series([1.0, 2.0, 3.0, 4.0], name=name)
+    original_features = features.copy(deep=True)
+    original_target = target.copy(deep=True)
+
+    with pytest.raises(ValueError, match="target_names must be provided"):
+        if entry_point == "to_dataframe":
+            TimeSeriesDataset.to_dataframe(features, target, None, "ds")
+        else:
+            normalize_ts_data(features, None, "ds", target)
+
+    pd.testing.assert_frame_equal(features, original_features)
+    pd.testing.assert_series_equal(target, original_target)
+
+
+@pytest.mark.parametrize("target_names", ["sales", ["sales"]])
+def test_array_targets_use_requested_name(target_names):
+    features = pd.DataFrame({"ds": pd.date_range("2024-01-01", periods=4)})
+    target = np.arange(4, dtype=float)
+
+    combined = TimeSeriesDataset.to_dataframe(features, target, target_names, "ds")
+
+    expected = features.copy()
+    expected["sales"] = target
+    pd.testing.assert_frame_equal(combined, expected)
+
+
+@pytest.mark.parametrize("separate_target", [False, True])
+def test_normalization_allows_existing_target_columns_without_target_names(separate_target):
+    features = pd.DataFrame({"ds": pd.date_range("2024-01-01", periods=4)})
+    target = pd.DataFrame({"sales": np.arange(4, dtype=float)})
+    expected = features.join(target)
+
+    if separate_target:
+        combined = normalize_ts_data(features, None, "ds", target)
+    else:
+        combined = normalize_ts_data(expected.copy(), None, "ds")
+
+    pd.testing.assert_frame_equal(combined, expected)
 
 
 def _fit_forecast(target):
