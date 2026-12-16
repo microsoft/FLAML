@@ -251,6 +251,31 @@ def test_satisfies_metric_constraints(result, satisfied):
         satisfies_metric_constraints(result, [("a", "==", 1)])
 
 
+@pytest.mark.parametrize("hpo_method", ["cfo", "optuna"])
+@pytest.mark.parametrize("constraint", [("val_loss", ">", 1), ("val_loss", "<=")])
+def test_invalid_metric_constraint_raises_before_training(hpo_method, constraint):
+    calls = []
+
+    def metric(X_val, y_val, estimator, labels, X_train, y_train, *args, **kwargs):
+        calls.append(1)
+        return 0.0, {}
+
+    X = np.arange(40.0).reshape(-1, 1)
+    y = np.tile([0, 1], 20)
+    with pytest.raises(ValueError, match="must be a \\(metric, sign, threshold\\) tuple"):
+        AutoML().fit(
+            X,
+            y,
+            task="classification",
+            metric=metric,
+            estimator_list=["lrl1"],
+            hpo_method=hpo_method,
+            max_iter=3,
+            metric_constraints=[("pred_time", "<=", 1), constraint],
+        )
+    assert calls == []
+
+
 if __name__ == "__main__":
     test_metric_constraints()
     test_metric_constraints_custom()

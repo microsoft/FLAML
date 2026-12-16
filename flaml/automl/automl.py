@@ -2495,6 +2495,12 @@ class AutoML(BaseEstimator):
         pred_time_limit = pred_time_limit or self._settings.get("pred_time_limit")
         train_time_limit = train_time_limit or self._settings.get("train_time_limit")
         self._metric_constraints = metric_constraints or self._settings.get("metric_constraints")
+        for constraint in self._metric_constraints or ():
+            if len(constraint) != 3 or constraint[1] not in ("<=", ">="):
+                raise ValueError(
+                    f"Each metric constraint must be a (metric, sign, threshold) tuple with sign '<=' or '>=', "
+                    f"got {constraint!r}."
+                )
         if np.isfinite(pred_time_limit):
             self._metric_constraints.append(("pred_time", "<=", pred_time_limit))
         verbose = self._settings.get("verbose") if verbose is None else verbose

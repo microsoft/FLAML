@@ -216,7 +216,7 @@ def test_each_trial_artifact_retains_its_own_model_and_pruned_requirements(
             assert "scikit-learn" in names
 
 
-def test_better_log_type_retains_the_model_that_satisfies_metric_constraints(tracking):
+def test_better_log_type_retains_the_model_that_satisfies_metric_constraints(tracking, explicit_requirements):
     X = pd.DataFrame({"value": np.arange(60.0), "squared": np.arange(60.0) ** 2})
     y = np.tile([0, 1], 30)
 
