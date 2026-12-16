@@ -19,7 +19,20 @@ def _is_valid_score(value, *, finite=True):
         return False
 
 
+def _plain(value):
+    """Return a NumPy integer or a float of at most 64 bits as the Python number with the same value.
+
+    NumPy scalars of fixed width overflow when negated, and round the other value to their own type in comparisons.
+    """
+    if isinstance(value, np.integer):
+        return int(value)
+    if isinstance(value, np.floating) and _is_float(value):
+        return float(value)
+    return value
+
+
 def _negate(value):
+    value = _plain(value)
     # Negating a Decimal rounds it to the context precision, copy_negate() keeps every digit.
     return value.copy_negate() if isinstance(value, Decimal) else -value
 
@@ -36,8 +49,11 @@ def _is_wide_float(value):
 
 def _as_fraction(value):
     """Return a finite value as an exact fraction, or None if it is not finite or has no exact fraction."""
+    if isinstance(value, numbers.Integral):
+        # A fraction of a NumPy integer keeps the NumPy type, which overflows in later arithmetic.
+        return Fraction(int(value))
     if isinstance(value, numbers.Rational):
-        return Fraction(value)
+        return Fraction(int(value.numerator), int(value.denominator))
     if isinstance(value, Decimal):
         return Fraction(value) if value.is_finite() else None
     if isinstance(value, (float, np.floating)):
@@ -55,7 +71,7 @@ def _exact_value(value):
 
 def _minimized_objectives(result, objectives):
     return {
-        metric: _negate(result[metric]) if mode == "max" else result[metric]
+        metric: _negate(result[metric]) if mode == "max" else _plain(result[metric])
         for metric, mode in zip(objectives["metrics"], objectives["modes"])
     }
 
@@ -67,7 +83,8 @@ def _absolute_tolerance_bound(best, tolerance):
     more digits, such as a negated "max" value. A finite Decimal best, or a NumPy float wider than a Python float,
     gets the exact bound instead.
     """
-    if (isinstance(best, Decimal) and isinstance(tolerance, (numbers.Integral, Decimal))) or _is_wide_float(best):
+    tolerance = _plain(tolerance)
+    if isinstance(best, Decimal) or _is_wide_float(best):
         exact_best, exact_tolerance = _as_fraction(best), _as_fraction(tolerance)
         if exact_best is not None and exact_tolerance is not None:
             return exact_best + exact_tolerance
@@ -123,6 +140,9 @@ def _percentage_tolerance_bounds(best, text):
     if not math.isfinite(percentage):
         bound = float(best) + abs(float(best)) * percentage / 100
         return bound, bound
+    if isinstance(best, float) and not ratio:
+        # "0%" adds nothing, so the printed form must not move the bound away from the stored best.
+        return Fraction(best), best
     to_fractions = (Fraction, lambda value: Fraction(repr(value)))
     if not isinstance(best, float):
         exact_bound = Fraction(best) + abs(Fraction(best)) * ratio
@@ -152,6 +172,7 @@ def _lexico_bound(best, metric, mode, objectives):
 def _within_bound(value, bound):
     """Return whether a value is within the bound returned by _lexico_bound."""
     exact_bound, float_bound = bound
+    value = _plain(value)
     if _is_float(value):
         return value <= float_bound
     if isinstance(exact_bound, Fraction):
@@ -164,7 +185,7 @@ def _as_array(values):
     array = np.asarray(values)
     if array.dtype.kind in "fc" and not all(_is_float(value) for value in values):
         array = np.empty(len(values), dtype=object)
-        array[:] = list(values)
+        array[:] = [_plain(value) for value in values]
     return array
 
 
@@ -186,9 +207,14 @@ def _lexico_better(candidate, incumbent, objectives, best):
         if metric not in best:
             return False
         bound = _lexico_bound(best[metric], metric, mode, objectives)
-        if _within_bound(candidate[metric], bound) and _within_bound(incumbent[metric], bound):
+        candidate_within = _within_bound(candidate[metric], bound)
+        incumbent_within = _within_bound(incumbent[metric], bound)
+        if candidate_within and incumbent_within:
             continue
-        return candidate[metric] < incumbent[metric]
+        if candidate_within or incumbent_within:
+            # An exact value just outside the bound can be smaller than a float inside it.
+            return candidate_within
+        return _plain(candidate[metric]) < _plain(incumbent[metric])
     metrics = objectives["metrics"]
     return tuple(candidate[key] for key in metrics) < tuple(incumbent[key] for key in metrics)
 

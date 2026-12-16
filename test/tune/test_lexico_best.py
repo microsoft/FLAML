@@ -469,7 +469,7 @@ def test_lexico_best_percentage_is_exact_for_other_numbers(mode):
     np.finfo(np.longdouble).nmant <= np.finfo(np.float64).nmant, reason="long double is not wider than float64 here"
 )
 @pytest.mark.parametrize("mode", ["min", "max"])
-@pytest.mark.parametrize("tolerance", ["0%", "10%", 0])
+@pytest.mark.parametrize("tolerance", ["0%", "10%", 0, np.int64(0)])
 def test_lexico_best_keeps_long_double_digits(mode, tolerance):
     best = np.longdouble(1) + np.longdouble(2) ** -60
     worse = best + np.longdouble(2) ** -60 if mode == "min" else best - np.longdouble(2) ** -60
@@ -478,3 +478,59 @@ def test_lexico_best_keeps_long_double_digits(mode, tolerance):
     best_index = 1 if tolerance == "10%" else 0
     analysis = _analysis(results, ["loss", "time"], [mode, "min"], {"loss": tolerance, "time": 0})
     assert analysis.best_trial is analysis.trials[best_index]
+
+
+@pytest.mark.parametrize("value", ["4.5", "4.9999999999999999999999999999"])
+@pytest.mark.parametrize("tolerance", [np.int64(0), 0.1, Fraction(1, 10)])
+def test_lexico_best_decimal_with_other_tolerance_types(value, tolerance):
+    with _decimal_context():
+        analysis = _analysis(
+            [{"acc": Decimal(value), "time": 1.0}], ["acc", "time"], ["max", "min"], {"acc": tolerance, "time": 0}
+        )
+        assert analysis.best_trial is analysis.trials[0]
+
+
+@pytest.mark.parametrize(
+    "results, mode, tolerance, best_index",
+    [
+        # Negating these NumPy integers overflows, which made the worst score the best one.
+        ([{"score": np.int8(-128), "time": 0.0}, {"score": np.int8(1), "time": 1.0}], "max", 0, 1),
+        ([{"score": np.uint8(0), "time": 0.0}, {"score": np.uint8(1), "time": 1.0}], "max", 0, 1),
+        # NumPy rounds the integer to a float when comparing these two.
+        ([{"score": np.int64(2**53 + 1), "time": 0.0}, {"score": np.float64(2**53), "time": 1.0}], "min", 0, 1),
+        # 3/10 is above the stored 0.3, so "0%" does not keep it.
+        ([{"score": 0.3, "time": 1.0}, {"score": Fraction(3, 10), "time": 0.0}], "min", "0%", 0),
+    ],
+)
+def test_lexico_best_numeric_types(results, mode, tolerance, best_index):
+    analysis = _analysis(results, ["score", "time"], [mode, "min"], {"score": tolerance, "time": 0})
+    assert analysis.best_trial is analysis.trials[best_index]
+
+
+def test_lexico_better_prefers_the_value_within_the_bound():
+    objectives = {
+        "metrics": ["loss", "time"],
+        "modes": ["min", "min"],
+        "tolerances": {"loss": "10%", "time": 0},
+        "targets": {"loss": -float("inf"), "time": -float("inf")},
+    }
+    best = {"loss": Fraction(1), "time": 0}
+    # 1.1 is within 10% of 1 as printed. The fraction is smaller than the stored 1.1 but outside the bound.
+    inside = {"loss": 1.1, "time": 0}
+    outside = {"loss": Fraction(11, 10) + Fraction(1, 10**30), "time": 0}
+    assert _lexico_better(inside, outside, objectives, best)
+    assert not _lexico_better(outside, inside, objectives, best)
+
+
+def test_lexico_better_float16_candidate():
+    # 1.0009765625 is above "0.06%" of 1.0, but not once the bound is rounded to float16.
+    objectives = {
+        "metrics": ["loss", "time"],
+        "modes": ["min", "min"],
+        "tolerances": {"loss": "0.06%", "time": 0},
+        "targets": {"loss": -float("inf"), "time": -float("inf")},
+    }
+    best = {"loss": 1.0, "time": 0}
+    candidate = {"loss": np.float16(1.0009765625), "time": 0}
+    incumbent = {"loss": 1.0, "time": 1}
+    assert not _lexico_better(candidate, incumbent, objectives, best)
