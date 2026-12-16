@@ -501,8 +501,9 @@ Each element in this list is a 3-tuple, which shall be expressed
 in the following format: the first element of the 3-tuple is the name of the
 metric, the second element is the inequality sign chosen from ">=" and "\<=",
 and the third element is the constraint value. E.g., `('val_loss', '<=', 0.1)`.
-The final model is chosen among the trials that satisfy all the constraints, or among all the trials if none does.
+The final model is chosen among the trials that satisfy all the constraints, or among all the trials (with a warning) if none does.
 A trial with a missing or NaN value for a constrained metric doesn't satisfy the constraint.
+With `ensemble=True`, the stacked model isn't checked against the constraints, and `retrain_from_log` still picks the record with the lowest validation loss.
 
 For example,
 

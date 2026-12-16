@@ -1,6 +1,7 @@
 from functools import partial
 from urllib.error import URLError
 
+import pytest
 from sklearn.datasets import fetch_openml
 from sklearn.externals._arff import ArffException
 from sklearn.model_selection import train_test_split
@@ -161,37 +162,84 @@ def test_metric_constraints_custom():
         print(analysis.trials[-1])
 
 
-def test_best_model_satisfies_metric_constraints():
+def _fit_with_metric(metric, metric_constraints, estimator_list=("lgbm",), **kwargs):
     from sklearn.datasets import make_classification
-    from sklearn.metrics import log_loss
 
-    X, y = make_classification(n_samples=600, n_features=10, random_state=0)
+    X, y = make_classification(n_samples=200, n_features=5, random_state=0)
+    automl = AutoML()
+    automl.fit(
+        X,
+        y,
+        task="classification",
+        metric=metric,
+        estimator_list=list(estimator_list),
+        eval_method="holdout",
+        n_jobs=1,
+        seed=1,
+        metric_constraints=metric_constraints,
+        **{"verbose": 0, **kwargs},
+    )
+    return automl
 
-    def metric(X_val, y_val, estimator, labels, X_train, y_train, *args):
-        loss = log_loss(y_val, estimator.predict_proba(X_val), labels=labels)
-        return loss, {"n_trees": estimator.params["n_estimators"]}
+
+def test_best_model_satisfies_metric_constraints():
+    def metric(X_val, y_val, estimator, *args):
+        n_trees = estimator.params["n_estimators"]
+        return n_trees, {"n_trees": n_trees}
 
     def best_n_trees(metric_constraints):
-        automl = AutoML()
-        automl.fit(
-            X,
-            y,
-            task="classification",
-            metric=metric,
-            estimator_list=["lgbm"],
-            max_iter=15,
-            n_jobs=1,
-            seed=1,
-            verbose=0,
-            metric_constraints=metric_constraints,
+        automl = _fit_with_metric(
+            metric, metric_constraints, max_iter=4, starting_points={"lgbm": [{"n_estimators": 4}, {"n_estimators": 8}]}
         )
         assert automl.model.estimator.n_estimators == automl.best_config["n_estimators"]
         return automl.best_config["n_estimators"]
 
-    # the lowest loss is found with 4 trees
-    assert best_n_trees([]) < 5
-    # with the constraint, the best model is one that satisfies it
+    assert best_n_trees([]) == 4
     assert best_n_trees([("n_trees", ">=", 5)]) >= 5
+
+
+def test_best_estimator_satisfies_metric_constraints():
+    def metric(X_val, y_val, estimator, *args):
+        is_lgbm = type(estimator).__name__ == "LGBMEstimator"
+        return (0.0, {"ok": 0}) if is_lgbm else (1.0, {"ok": 1})
+
+    assert _fit_with_metric(metric, [], ["lgbm", "rf"], max_iter=6).best_estimator == "lgbm"
+    assert _fit_with_metric(metric, [("ok", ">=", 1)], ["lgbm", "rf"], max_iter=6).best_estimator == "rf"
+
+
+def test_non_finite_loss_is_never_the_best(caplog, monkeypatch):
+    from flaml.automl.logger import logger
+
+    monkeypatch.setattr(logger, "propagate", True)
+    losses = iter([float("nan"), float("inf")])
+
+    def metric(X_val, y_val, estimator, *args):
+        # the first trial has a NaN loss, the second one an infinite loss and is the only one that satisfies "ok"
+        loss = next(losses, None)
+        return (loss, {"ok": int(loss == float("inf"))}) if loss is not None else (1.0, {"ok": 0})
+
+    # verbose=2 shows warnings
+    automl = _fit_with_metric(metric, [("ok", ">=", 1)], max_iter=4, verbose=2)
+    assert automl.best_loss == 1.0
+    assert "No trial satisfied metric_constraints" in caplog.text
+
+
+@pytest.mark.parametrize(
+    "result, satisfied",
+    [
+        ({"a": 1, "b": 2}, True),
+        ({"a": 1.5, "b": 2}, False),
+        ({"a": 1, "b": 1}, False),
+        ({"metric_for_logging": {"a": 0, "b": 3}}, True),
+        ({"b": 2}, False),
+        ({"a": None, "b": 2}, False),
+        ({"a": float("nan"), "b": 2}, False),
+    ],
+)
+def test_satisfies_metric_constraints(result, satisfied):
+    from flaml.automl.state import satisfies_metric_constraints
+
+    assert satisfies_metric_constraints(result, [("a", "<=", 1), ("b", ">=", 2)]) == satisfied
 
 
 if __name__ == "__main__":

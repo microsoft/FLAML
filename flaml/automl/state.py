@@ -259,7 +259,7 @@ class SearchState:
             self.base_eci = time_used
         # prefer results that satisfy the metric constraints, then a lower loss
         feasible = bool(result) and satisfies_metric_constraints(result, self.metric_constraints)
-        if (obj is not None) and (feasible, -obj) > (self.best_feasible, -self.best_loss):
+        if obj is not None and np.isfinite(obj) and (feasible, -obj) > (self.best_feasible, -self.best_loss):
             first = self.best_loss == np.inf or feasible != self.best_feasible
             self.best_loss_old = 2 * obj if first else self.best_loss
             self.best_feasible = feasible

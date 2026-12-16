@@ -28,7 +28,7 @@ from flaml.automl.ml import (
 )
 from flaml.automl.pipeline import make_automl_feature_transformer, make_automl_pipeline
 from flaml.automl.spark import DataFrame, Series, pd, psDataFrame, psSeries
-from flaml.automl.state import AutoMLState, SearchState
+from flaml.automl.state import AutoMLState, SearchState, satisfies_metric_constraints
 from flaml.automl.task.factory import task_factory
 
 # TODO check to see when we can remove these
@@ -3588,6 +3588,8 @@ class AutoML(BaseEstimator):
             self._search_sequential()
         else:
             self._search_parallel()
+        if self._metric_constraints and np.isfinite(self._state.best_loss) and not self._state.best_feasible:
+            logger.warning("No trial satisfied metric_constraints; the best model is chosen among all the trials.")
         # Add a checkpoint for the current best config to the log.
         if self._training_log:
             self._training_log.checkpoint()
@@ -3610,7 +3612,7 @@ class AutoML(BaseEstimator):
                 "regression",
             ):
                 search_states = list(x for x in self._search_states.items() if x[1].best_config)
-                search_states.sort(key=lambda x: x[1].best_loss)
+                search_states.sort(key=lambda x: (not x[1].best_feasible, x[1].best_loss))
                 estimators = [
                     (
                         x[0],
@@ -3772,7 +3774,11 @@ class AutoML(BaseEstimator):
             and integration._do_log_model
             and self._state.model_history
             and np.isfinite(result["val_loss"])
-            and (self._log_type == "all" or result["val_loss"] < self._state.best_loss)
+            and (
+                self._log_type == "all"
+                or (satisfies_metric_constraints(result, search_state.metric_constraints), -result["val_loss"])
+                > (self._state.best_feasible, -self._state.best_loss)
+            )
         )
         if retain_model:
             integration.wait_model_futures()
