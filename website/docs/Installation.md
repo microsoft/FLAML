@@ -2,7 +2,7 @@
 
 ## Python
 
-FLAML supports **Python 3.10 through 3.14**. It can be installed from pip:
+FLAML supports **Python 3.10 through 3.15**. It can be installed from pip:
 
 ```bash
 pip install flaml
@@ -33,11 +33,15 @@ installed, trial-history collection. Explicit `model_history=False` and
 `mlflow_logging=False` opt out of those features. Set `FLAML_FABRIC_RUNTIME=false`
 before importing FLAML to select public runtime defaults instead.
 
-Python 3.10 through 3.14 is supported. For Python 3.14+ Spark environments,
+For Python 3.14+ Spark environments,
 follow the [Spark backend migration instructions](#distributed-tuning) below
 before upgrading an existing `joblibspark` installation.
 
 ### Optional Dependencies
+
+CatBoost and torchvision do not yet provide Python 3.15 wheels. If you need
+either package, use Python 3.14. On Python 3.15, the `test`, `synapse`, and
+`fabric_python` extras omit CatBoost, and `test` also omits torchvision.
 
 #### [Task-oriented AutoML](Use-Cases/Task-Oriented-AutoML)
 
@@ -125,7 +129,19 @@ pip install "flaml[ray]"
 pip install "flaml[spark]>=1.1.0"
 ```
 
-The distributed test matrix covers Spark 4.2 and 4.3 on Python 3.14.
+FLAML 3.1.0 adds Python 3.15 support. The distributed tests cover PySpark 4.3
+on Python 3.15 and PySpark 4.2 and 4.3 on Python 3.14.
+To install the tested Python 3.15 combination, run:
+
+```bash
+python -m pip install "flaml[spark]>=3.1.0" "pyspark==4.3.0" pyarrow
+```
+
+On Python 3.15, the Spark extra selects `joblibspark-fabric>=0.7.2` and
+`pandas>=3.0.6,<3.1`. PySpark 4.3 cannot import its pandas API with pandas 3.1.
+PySpark does not yet fully support pandas 3. For workloads that require
+pandas 2, use Python 3.14 with the Spark extra.
+
 On Python 3.14 and newer, the Spark extra installs `joblibspark-fabric` instead
 of `joblibspark`. Do not install both distributions in the same environment:
 they provide the same `joblibspark` Python module.

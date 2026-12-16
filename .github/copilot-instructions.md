@@ -66,7 +66,7 @@ ruff check . --fix
 - **Formatter:** Black (v23.3.0+)
 - **Linter:** Ruff with Pyflakes and pycodestyle rules
 - **Import sorting:** Use isort (via Ruff)
-- **Python version:** Supports Python 3.10 through 3.14
+- **Python version:** Supports Python 3.10 through 3.15
 
 ### Code Quality Rules
 
@@ -104,7 +104,7 @@ The repository uses pre-commit hooks for:
 ### Test Requirements
 
 - Write tests for new functionality
-- Ensure tests pass on Python 3.10 through 3.14
+- Ensure tests pass on Python 3.10 through 3.15
 - Tests should work on both Ubuntu and Windows
 - Use pytest markers for platform-specific tests (e.g., `@pytest.mark.spark`)
 - Tests should be idempotent and not depend on external state
@@ -165,7 +165,7 @@ website/            # Documentation website
 ### Core Dependencies
 
 - NumPy >= 1.17
-- Python 3.10 through 3.14
+- Python 3.10 through 3.15
 
 ### Optional Dependencies
 
