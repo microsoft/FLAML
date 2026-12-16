@@ -48,6 +48,9 @@ def test_logistic_regression_params_follow_sklearn_release(monkeypatch, version,
         assert l1["l1_ratio"] == 1.0
     else:
         assert (l1["penalty"], l2["penalty"]) == ("l1", "l2")
+    for classifier in (LRL1Classifier, LRL2Classifier):
+        ratio = classifier(l1_ratio=None).params["l1_ratio"]
+        assert ratio == (0.0 if model_module._SKLEARN_RELEASE >= (1, 10) else None)
 
 
 @pytest.mark.parametrize(
