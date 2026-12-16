@@ -253,8 +253,8 @@ class _RayExperimentAnalysis(EA):
         return _constrained_best_trial(
             self.trials,
             getattr(self, "metric_constraints", None),
-            lambda trials: LocalExperimentAnalysis._best_trial_among(
-                self, trials, metric, mode, scope, filter_nan_and_inf
+            lambda trials, warn=True: LocalExperimentAnalysis._best_trial_among(
+                self, trials, metric, mode, scope, filter_nan_and_inf, warn
             ),
         )
 
@@ -269,11 +269,12 @@ def _constrained_best_trial(trials, metric_constraints, select):
     """Select the best trial with ``select``, preferring trials that satisfy the metric constraints.
 
     Trials that don't report a constrained metric, or report NaN for it, count as infeasible.
-    If no trial is feasible, fall back to the best trial overall.
+    If no trial is feasible, or none of them has a valid objective value, fall back to the best
+    trial overall. ``select(trials, warn)`` warns only if ``warn`` and no trial is selected.
     """
     if metric_constraints:
         feasible = [trial for trial in trials if _satisfies_metric_constraints(trial.last_result, metric_constraints)]
-        best_trial = select(feasible) if feasible else None
+        best_trial = select(feasible, warn=False) if feasible else None
         if best_trial is not None:
             return best_trial
     return select(trials)
@@ -330,10 +331,12 @@ class ExperimentAnalysis(EA):
         scope: str = "last",
         filter_nan_and_inf: bool = True,
     ) -> Optional[Trial]:
-        def select(trials):
+        def select(trials, warn=True):
             if self.lexico_objectives is not None:
                 return self.lexico_best(trials, filter_nan_and_inf)
-            return LocalExperimentAnalysis._best_trial_among(self, trials, metric, mode, scope, filter_nan_and_inf)
+            return LocalExperimentAnalysis._best_trial_among(
+                self, trials, metric, mode, scope, filter_nan_and_inf, warn
+            )
 
         return _constrained_best_trial(self.trials, self.metric_constraints, select)
 
@@ -745,8 +748,9 @@ def run(
             A trial that reports NaN for a constrained metric, or no numeric value for it,
             doesn't satisfy the constraint, so a metric that is never reported makes every
             trial infeasible. The best trial is chosen among the trials that satisfy all
-            the constraints, or among all trials if none does. If `search_alg` has its own
-            metric_constraints, these must be the same constraints, in any order.
+            the constraints, or among all trials if none does or none of them has a valid
+            objective value. If `search_alg` is a CFO or BlendSearch, these must be the same
+            constraints as its own metric_constraints, in any order, or None to use those.
         max_failure: int | the maximal consecutive number of failures to sample
             a trial before the tuning is terminated.
         use_ray: A boolean of whether to use ray as the backend.
@@ -820,15 +824,19 @@ def run(
     global is_log_telemetry_tune
     configured_searcher = _unwrap_searcher(search_alg)
     searcher_constraints = getattr(configured_searcher, "_metric_constraints", None)
+    _check_metric_constraints(metric_constraints)
+    _check_metric_constraints(searcher_constraints)
     if metric_constraints is None:
         # Constraints configured on a supplied CFO/BlendSearch instance also apply to the analysis.
         metric_constraints = searcher_constraints
-    elif searcher_constraints and sorted(map(tuple, metric_constraints)) != sorted(map(tuple, searcher_constraints)):
+    elif hasattr(configured_searcher, "_metric_constraints") and sorted(map(tuple, metric_constraints)) != sorted(
+        map(tuple, searcher_constraints or ())
+    ):
+        # the searcher penalizes only its own constraints, so explicit ones must be the same
         raise ValueError(
             f"metric_constraints {metric_constraints} differs from the metric_constraints "
-            f"{searcher_constraints} of search_alg."
+            f"{searcher_constraints} of search_alg; pass them to the search_alg instead."
         )
-    _check_metric_constraints(metric_constraints)
     primary_metric = (
         (lexico_objectives["metrics"][0] if lexico_objectives else None)
         or metric

@@ -24,7 +24,7 @@ except (ImportError, AssertionError):
 import logging
 
 from .. import INCUMBENT_RESULT
-from .._objectives import _lexico_best_index, _metric_constraint_violations
+from .._objectives import _check_metric_constraints, _lexico_best_index, _metric_constraint_violations
 from ..result import TIME_TOTAL_S
 from ..space import add_cost_to_space, define_by_run_func, indexof, normalize
 from ..trial import flatten_dict, unflatten_dict
@@ -204,8 +204,8 @@ class BlendSearch(Searcher):
             self._evaluated_rewards = evaluated_rewards or []
         self._config_constraints = config_constraints
         self._metric_constraints = metric_constraints
+        _check_metric_constraints(metric_constraints)
         if metric_constraints:
-            assert all(x[1] in ["<=", ">="] for x in metric_constraints), "sign of metric constraints must be <= or >=."
             # metric modified by lagrange
             metric += self.lagrange
         self._cat_hp_cost = cat_hp_cost or {}
@@ -536,8 +536,10 @@ class BlendSearch(Searcher):
                     violation = np.inf
                 if violation > 0:
                     if np.isfinite(violation):
-                        # add penalty term to the metric
-                        objective += self._metric_constraint_penalty[i] * violation * self._ls.metric_op
+                        # add penalty term to the metric, at most the term for a missing or infinite value
+                        objective += (
+                            min(self._metric_constraint_penalty[i] * violation, self.penalty**2) * self._ls.metric_op
+                        )
                         if self._metric_constraint_penalty[i] < self.penalty:
                             self._metric_constraint_penalty[i] += violation
                     else:
