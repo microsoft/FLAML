@@ -36,7 +36,7 @@ from flaml.tune.spark.utils import PySparkOvertimeMonitor, check_spark
 
 from ._objectives import _is_valid_score, _lexico_best_index
 from .analysis import ExperimentAnalysis as LocalExperimentAnalysis
-from .logger import logger, logger_formatter
+from .logger import _logging_scope, logger, logger_formatter
 from .result import (
     AUTO_RESULT_KEYS,
     CONFIG_PREFIX,
@@ -481,24 +481,13 @@ def _primary_objective(searcher):
 def _tuning_runtime():
     global _use_ray, _verbose, _runner, _running_trial, _training_iteration
 
-    previous = (
-        _use_ray,
-        _verbose,
-        _runner,
-        _running_trial,
-        _training_iteration,
-        logger.handlers,
-        logger.level,
-    )
-    outer_run = _run_context.get()
+    previous = (_use_ray, _verbose, _runner, _running_trial, _training_iteration)
     state = {"handlers": [], "cleanup": None, "runner": None, "release_model_payload": False}
     token = _run_context.set(state)
     primary_error = None
     try:
-        # Keep caller handlers active, and give each nested search its own log destination.
-        logger.handlers = [
-            handler for handler in logger.handlers if outer_run is None or handler not in outer_run["handlers"]
-        ]
+        # Worker threads may have no outer ContextVar, even though they share the logger.
+        logger.handlers = [handler for handler in logger.handlers if not getattr(handler, "_flaml_run_handler", False)]
         yield
     except BaseException as error:
         primary_error = error
@@ -521,9 +510,7 @@ def _tuning_runtime():
                     if primary_error is not None:
                         module_logger.exception("Tuning cleanup failed while handling an earlier error.")
         finally:
-            _use_ray, _verbose, _runner, _running_trial, _training_iteration = previous[:5]
-            logger.handlers = previous[-2]
-            logger.setLevel(previous[-1])
+            _use_ray, _verbose, _runner, _running_trial, _training_iteration = previous
             _run_context.reset(token)
             for handler in state["handlers"]:
                 try:
@@ -536,6 +523,7 @@ def _tuning_runtime():
 
 
 @_isolate_nested_reporting
+@_logging_scope(logger)
 @_tuning_runtime()
 def run(
     evaluation_function,
@@ -823,38 +811,37 @@ def run(
     if is_log_telemetry_tune and not automl_info and is_fabric_runtime():
         log_telemetry(activity_name="flaml-tune")
         is_log_telemetry_tune = False
+    if verbose is None and not use_ray:
+        verbose = 2
     if log_file_name:
         dir_name = os.path.dirname(log_file_name)
         if dir_name:
             os.makedirs(dir_name, exist_ok=True)
-    elif local_dir and verbose > 0:
+    elif local_dir and verbose is not None and verbose > 0:
         os.makedirs(local_dir, exist_ok=True)
         log_file_name = os.path.join(local_dir, "tune_" + str(datetime.datetime.now()).replace(":", "-") + ".log")
     if use_ray and use_spark:
         raise ValueError("use_ray and use_spark cannot be both True.")
-    if verbose <= 0:
-        logger.setLevel(logging.CRITICAL)
-    elif verbose <= 2:
-        logger.setLevel(logging.INFO)
-    else:
-        logger.setLevel(logging.DEBUG)
+    if verbose is not None:
+        if verbose <= 0:
+            logger.setLevel(logging.CRITICAL)
+        elif verbose <= 2:
+            logger.setLevel(logging.INFO)
+        else:
+            logger.setLevel(logging.DEBUG)
     if not use_ray:
         _use_ray = False
         _verbose = verbose
         global _runner
         old_runner = _runner
         assert not ray_args, "ray_args is only valid when use_ray=True"
-        if verbose > 0:
-            if log_file_name:
-                handler = logging.FileHandler(log_file_name)
-                _run_context.get()["handlers"].append(handler)
-                logger.addHandler(handler)
-            elif not logger.hasHandlers():
-                # Add the console handler.
-                _ch = logging.StreamHandler(stream=sys.stdout)
-                _ch.setFormatter(logger_formatter)
-                _run_context.get()["handlers"].append(_ch)
-                logger.addHandler(_ch)
+        if verbose > 0 and (log_file_name or not logger.hasHandlers()):
+            handler = logging.FileHandler(log_file_name) if log_file_name else logging.StreamHandler(stream=sys.stdout)
+            if not log_file_name:
+                handler.setFormatter(logger_formatter)
+            handler._flaml_run_handler = True
+            _run_context.get()["handlers"].append(handler)
+            logger.addHandler(handler)
 
     _internal_mlflow = False
     if internal_mlflow and mlflow_logging and not automl_info:

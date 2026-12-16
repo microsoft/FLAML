@@ -1,5 +1,38 @@
 import logging
 import os
+from contextlib import contextmanager
+from dataclasses import dataclass
+from threading import Lock
+
+
+@dataclass
+class _LogState:
+    handlers: list
+    level: int
+    finished: bool = False
+
+
+_log_lock = Lock()
+_log_scopes = {}
+
+
+@contextmanager
+def _logging_scope(target):
+    """Restore shared package logging even when overlapping calls exit out of order."""
+    with _log_lock:
+        states = _log_scopes.setdefault(target, [])
+        state = _LogState(target.handlers, target.level)
+        states.append(state)
+    try:
+        yield
+    finally:
+        with _log_lock:
+            state.finished = True
+            # A later call still owns the logger until it finishes.
+            while states and states[-1].finished:
+                previous = states.pop()
+                target.handlers = previous.handlers
+                target.setLevel(previous.level)
 
 
 class ColoredFormatter(logging.Formatter):
