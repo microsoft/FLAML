@@ -166,7 +166,7 @@ def test_pred_time_limit_does_not_change_metric_constraints():
 
     X, y = make_classification(n_samples=200, n_features=5, random_state=0)
     constraints = [("val_loss", "<=", 1.0)]
-    automl = AutoML(pred_time_limit=1e-3)
+    automl = AutoML(pred_time_limit=1e-3, eval_method="holdout", n_jobs=1)
     for pred_time_limit in [1e-3, 1.0]:
         automl.fit(
             X,
