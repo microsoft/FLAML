@@ -118,7 +118,7 @@ class BlendSearch(Searcher):
             metric_constraints: A list of metric constraints to be satisfied.
                 E.g., `['precision', '>=', 0.9]`. The sign can be ">=" or "<=".
                 A nested metric is named by its keys joined with "/", e.g., "val/precision".
-                A trial that reports NaN for a constrained metric, or doesn't report it,
+                A trial that reports NaN for a constrained metric, or no numeric value for it,
                 is treated as violating the constraint.
             seed: An integer of the random seed.
             cost_attr: None or str to specify the attribute to evaluate the cost of different trials.
@@ -528,14 +528,20 @@ class BlendSearch(Searcher):
                         continue
                     name = self._metric_constraints[i][0]
                     if name not in self._unreported_metric_constraints:
-                        logger.warning(f"Trial result has no {name!r} for metric constraints; treating it as violated.")
+                        logger.warning(
+                            f"Trial result has no numeric value for {name!r} in metric constraints; "
+                            "treating it as violated."
+                        )
                         self._unreported_metric_constraints |= {name}
                     violation = np.inf
                 if violation > 0:
-                    # add penalty term to the metric, an infinite violation gives the worst value
+                    # a missing, NaN or infinite violation counts as self.penalty, which keeps the
+                    # penalized objective finite, so the global search still learns from the trial
+                    violation = min(violation, self.penalty)
+                    # add penalty term to the metric
                     objective += self._metric_constraint_penalty[i] * violation * self._ls.metric_op
                     metric_constraint_satisfied = False
-                    if self._metric_constraint_penalty[i] < self.penalty and np.isfinite(violation):
+                    if self._metric_constraint_penalty[i] < self.penalty and violation < self.penalty:
                         self._metric_constraint_penalty[i] += violation
             result[self._metric + self.lagrange] = objective
             # a reward alone doesn't show that the constraints hold

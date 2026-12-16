@@ -502,7 +502,8 @@ in the following format: the first element of the 3-tuple is the name of the
 metric, the second element is the inequality sign chosen from ">=" and "\<=",
 and the third element is the constraint value. E.g., `('val_loss', '<=', 0.1)`.
 
-For example,
+A constrained metric must be reported for every trial: a trial without it, or with a NaN value, doesn't satisfy the constraint.
+For example, `train_loss` is only reported with `log_training_metric=True` (or by a custom metric function):
 
 ```python
 metric_constraints = [("train_loss", "<=", 0.1), ("val_loss", "<=", 0.1)]
@@ -511,6 +512,7 @@ automl.fit(
     y_train,
     max_iter=100,
     train_time_limit=1,
+    log_training_metric=True,
     metric_constraints=metric_constraints,
 )
 ```

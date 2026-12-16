@@ -6,6 +6,7 @@ import os
 import sys
 import time
 
+import numpy as np
 import pytest
 import sklearn.datasets
 import sklearn.metrics
@@ -513,6 +514,8 @@ def test_searcher_checks_metric_constraints(name, report, satisfied):
     searcher.on_trial_complete("t1", result)
     # a violated constraint is penalized, so the trial can't outrank a feasible one
     assert (result["loss_lagrange"] == -10.0) == satisfied
+    # the penalized objective stays finite, so the global search can learn from it
+    assert math.isfinite(result["loss_lagrange"])
     assert searcher._metric_constraint_satisfied == satisfied
 
 
@@ -545,6 +548,28 @@ def test_nni_tuner_reads_reported_metric_constraints():
     config = tuner.suggest("1")
     tuner.receive_trial_result(1, config, {"default": 0.5, "c": 0.2})
     assert tuner._metric_constraint_satisfied
+
+
+def test_metric_constraint_violations_of_special_values():
+    from flaml.tune._objectives import _metric_constraint_violations
+
+    assert _metric_constraint_violations({"p": float("inf")}, [("p", ">=", float("inf"))]) == [0]
+    assert _metric_constraint_violations({"p": np.array(0.25)}, [("p", "<=", 0.5)]) == [-0.25]
+
+
+def test_metric_constraints_must_match_search_alg():
+    from flaml import tune
+
+    with pytest.raises(ValueError, match="differs from the metric_constraints of search_alg"):
+        tune.run(
+            lambda config: {"loss": config["x"], "margin": config["x"]},
+            config={"x": tune.uniform(0, 1)},
+            search_alg=CFO(metric="loss", mode="min", metric_constraints=[("margin", ">=", 0)]),
+            metric="loss",
+            mode="min",
+            num_samples=1,
+            metric_constraints=[],
+        )
 
 
 def test_metric_constraint_sign_is_checked():

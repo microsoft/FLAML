@@ -31,17 +31,23 @@ def _metric_constraint_violations(result, metric_constraints):
     Nested results are looked up by their flattened ``a/b`` metric names. A name that
     isn't in the result is also looked up under ``metric_for_logging``, where AutoML
     reports the metrics of a custom metric function. NaN can't satisfy a constraint,
-    so its violation is ``inf``. The entry is None when the result doesn't report the metric.
+    so its violation is ``inf``. The entry is None when the result has no numeric value
+    for the metric. A 0-d array value is read with ``.item()``.
     """
     _check_metric_constraints(metric_constraints)
     result = flatten_dict(result or {})
     violations = []
     for name, sign, threshold in metric_constraints:
         value = result.get(name, result.get(f"metric_for_logging/{name}"))
+        if getattr(value, "shape", None) == () and hasattr(value, "item"):
+            value = value.item()
         if not _is_valid_score(value, finite=False):
             violations.append(None)
         elif math.isnan(value):
             violations.append(math.inf)
+        elif value == threshold:
+            # also for an infinite threshold, where value - threshold is NaN
+            violations.append(0)
         else:
             violations.append((value - threshold) * (1 if sign == "<=" else -1))
     return violations

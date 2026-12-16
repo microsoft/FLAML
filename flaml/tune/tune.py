@@ -273,9 +273,8 @@ def _constrained_best_trial(trials, metric_constraints, select):
     """
     if metric_constraints:
         feasible = [trial for trial in trials if _satisfies_metric_constraints(trial.last_result, metric_constraints)]
-        best_trial = select(feasible) if feasible else None
-        if best_trial is not None:
-            return best_trial
+        if feasible:
+            return select(feasible)
     return select(trials)
 
 
@@ -742,9 +741,10 @@ def run(
         metric_constraints: A list of metric constraints to be satisfied.
             e.g., `['precision', '>=', 0.9]`. The sign can be ">=" or "<=".
             A nested metric is named by its keys joined with "/", e.g., "val/precision".
-            A trial that reports NaN for a constrained metric, or doesn't report it,
-            doesn't satisfy the constraint. The best trial is chosen among the trials
-            that satisfy all the constraints, or among all trials if none does.
+            A trial that reports NaN for a constrained metric, or no numeric value for it,
+            doesn't satisfy the constraint, so a metric that is never reported makes every
+            trial infeasible. The best trial is chosen among the trials that satisfy all
+            the constraints, or among all trials if none does.
         max_failure: int | the maximal consecutive number of failures to sample
             a trial before the tuning is terminated.
         use_ray: A boolean of whether to use ray as the backend.
@@ -817,9 +817,12 @@ def run(
     global internal_mlflow
     global is_log_telemetry_tune
     configured_searcher = _unwrap_searcher(search_alg)
+    searcher_constraints = getattr(configured_searcher, "_metric_constraints", None)
     if metric_constraints is None:
         # Constraints configured on a supplied CFO/BlendSearch instance also apply to the analysis.
-        metric_constraints = getattr(configured_searcher, "_metric_constraints", None)
+        metric_constraints = searcher_constraints
+    elif searcher_constraints and [tuple(c) for c in metric_constraints] != [tuple(c) for c in searcher_constraints]:
+        raise ValueError("metric_constraints differs from the metric_constraints of search_alg.")
     _check_metric_constraints(metric_constraints)
     primary_metric = (
         (lexico_objectives["metrics"][0] if lexico_objectives else None)
