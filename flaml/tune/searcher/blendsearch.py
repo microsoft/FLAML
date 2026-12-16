@@ -24,7 +24,7 @@ except (ImportError, AssertionError):
 import logging
 
 from .. import INCUMBENT_RESULT
-from .._objectives import _lexico_best_index
+from .._objectives import _lexico_best_index, _with_lexico_defaults
 from ..result import TIME_TOTAL_S
 from ..space import add_cost_to_space, define_by_run_func, indexof, normalize
 from ..trial import flatten_dict, unflatten_dict
@@ -164,7 +164,7 @@ class BlendSearch(Searcher):
         self.penalty = PENALTY  # penalty term for constraints
         self._metric, self._mode = metric, mode
         self._use_incumbent_result_in_evaluation = use_incumbent_result_in_evaluation
-        self.lexico_objectives = lexico_objectives
+        self.lexico_objectives = _with_lexico_defaults(lexico_objectives)
         init_config = low_cost_partial_config or {}
         if not init_config:
             logger.info(

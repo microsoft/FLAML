@@ -505,6 +505,7 @@ def _test_xgboost_bohb():
 
 def test_lexico_objectives_given_to_tune_run_reach_the_searcher():
     from flaml import BlendSearch, tune
+    from flaml.tune.searcher.suggestion import ConcurrencyLimiter
 
     def lexico(modes=("min", "min")):
         return {"metrics": ["f1", "f2"], "modes": list(modes), "tolerances": {"f1": 0}, "targets": {"f1": 0}}
@@ -527,7 +528,15 @@ def test_lexico_objectives_given_to_tune_run_reach_the_searcher():
     # f1 is constant, so only f2 can guide the search
     expected = f2_values(run(CFO(low_cost_partial_config={"x": -10.0}, lexico_objectives=lexico()), lexico()))
     assert f2_values(run(CFO(low_cost_partial_config={"x": -10.0}), lexico())) == expected
-    assert f2_values(run(CFO(space=space, low_cost_partial_config={"x": -10.0}), lexico())) == expected
+    # a searcher with its space already set gets the objectives too
+    late = CFO(space=space, low_cost_partial_config={"x": -10.0})
+    assert f2_values(run(late, lexico())) == expected
+    assert late._ls.lexico_objectives["metrics"] == ["f1", "f2"]
+    # so does a wrapped searcher, and the metric and mode come from the first objective
+    wrapped = CFO(low_cost_partial_config={"x": -10.0})
+    run(ConcurrencyLimiter(wrapped, max_concurrent=1), lexico(("max", "min")), metric="f2", mode="min")
+    assert (wrapped.metric, wrapped.mode) == ("f1", "max")
+    assert wrapped._ls.lexico_objectives["modes"] == ["max", "min"]
     # without lexico_objectives in tune.run, those of the searcher rank the trials
     analysis = run(CFO(low_cost_partial_config={"x": -10.0}, lexico_objectives=lexico()), None)
     assert f2_values(analysis) == expected and analysis.best_result["f2"] == min(expected)
@@ -538,6 +547,7 @@ def test_lexico_objectives_given_to_tune_run_reach_the_searcher():
         (used, lexico(), "has already run trials"),
         (CFO(lexico_objectives=lexico()), lexico(("min", "max")), "differs from"),
         (BlendSearch(), lexico(), "must be CFO"),
+        (BlendSearch(lexico_objectives=lexico()), None, "must be CFO"),
     ]:
         with pytest.raises(ValueError, match=message):
             run(searcher, objectives)

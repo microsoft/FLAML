@@ -25,7 +25,7 @@ except (ImportError, AssertionError):
     from .suggestion import Searcher
 from flaml.config import SAMPLE_MULTIPLY_FACTOR
 
-from .._objectives import _is_valid_score, _lexico_better, _lexico_feasible
+from .._objectives import _is_valid_score, _lexico_better, _lexico_feasible, _with_lexico_defaults
 from ..space import (
     complete_config,
     denormalize,
@@ -125,7 +125,7 @@ class FLOW2(Searcher):
         self.best_config = flatten_dict(init_config)
         self.resource_attr = resource_attr
         self.min_resource = min_resource
-        self._set_lexico_objectives(lexico_objectives)
+        self.lexico_objectives = _with_lexico_defaults(lexico_objectives)
         self.resource_multiple_factor = resource_multiple_factor or SAMPLE_MULTIPLY_FACTOR
         self.cost_attr = cost_attr
         self.max_resource = max_resource
@@ -381,18 +381,6 @@ class FLOW2(Searcher):
         self,
     ):
         _, self._f_best = _lexico_feasible(self._histories, self.lexico_objectives)
-
-    def _set_lexico_objectives(self, lexico_objectives):
-        """Set lexico_objectives, filling in the default modes, tolerances and targets."""
-        self.lexico_objectives = lexico_objectives
-        if self.lexico_objectives is not None:
-            if "modes" not in self.lexico_objectives.keys():
-                self.lexico_objectives["modes"] = ["min"] * len(self.lexico_objectives["metrics"])
-            for t_metric, t_mode in zip(self.lexico_objectives["metrics"], self.lexico_objectives["modes"]):
-                if t_metric not in self.lexico_objectives["tolerances"].keys():
-                    self.lexico_objectives["tolerances"][t_metric] = 0
-                if t_metric not in self.lexico_objectives["targets"].keys():
-                    self.lexico_objectives["targets"][t_metric] = -float("inf") if t_mode == "min" else float("inf")
 
     def lexico_compare(self, result) -> bool:
         if self._histories is None:

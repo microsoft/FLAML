@@ -34,7 +34,7 @@ from flaml.fabric.logger import init_kusto_logger
 from flaml.fabric.telemetry import log_telemetry
 from flaml.tune.spark.utils import PySparkOvertimeMonitor, check_spark
 
-from ._objectives import _is_valid_score, _lexico_best_index
+from ._objectives import _is_valid_score, _lexico_best_index, _with_lexico_defaults
 from .analysis import ExperimentAnalysis as LocalExperimentAnalysis
 from .logger import logger, logger_formatter
 from .result import (
@@ -470,17 +470,6 @@ def _finish_batches(runner):
         raise first_error
 
 
-def _with_lexico_defaults(lexico_objectives):
-    """A copy of lexico_objectives with the default modes, tolerances and targets filled in."""
-    metrics = list(lexico_objectives["metrics"])
-    modes = list(lexico_objectives.get("modes") or ["min"] * len(metrics))
-    tolerances = {metric: 0 for metric in metrics}
-    tolerances.update(lexico_objectives.get("tolerances") or {})
-    targets = {metric: -float("inf") if mode == "min" else float("inf") for metric, mode in zip(metrics, modes)}
-    targets.update(lexico_objectives.get("targets") or {})
-    return metrics, modes, tolerances, targets
-
-
 def _primary_objective(searcher):
     objectives = getattr(searcher, "lexico_objectives", None)
     metric = objectives["metrics"] if objectives else getattr(searcher, "metric", None)
@@ -802,13 +791,17 @@ def run(
         primary_metric = primary_metric[0] if primary_metric else None
     if primary_metric == "training_iteration":
         raise ValueError("training_iteration is reserved for framework progress; choose a different objective name.")
+    lexico_objectives = _with_lexico_defaults(lexico_objectives)
+    inherited_objectives = False
     if configured_searcher is not None and not isinstance(configured_searcher, str):
-        configured_objectives = getattr(configured_searcher, "lexico_objectives", None)
-        if lexico_objectives is None:
-            lexico_objectives = configured_objectives
-        elif configured_searcher.__class__.__name__ != "CFO":
+        configured_objectives = _with_lexico_defaults(getattr(configured_searcher, "lexico_objectives", None))
+        if lexico_objectives is None and configured_objectives is not None:
+            lexico_objectives, inherited_objectives = configured_objectives, True
+        if lexico_objectives is not None and configured_searcher.__class__.__name__ != "CFO":
             # TODO: Modify after supporting BlendSearch in lexicographic optimization
             raise ValueError("If lexico_objectives is not None, the search_alg must be CFO for now.")
+        elif lexico_objectives is None or inherited_objectives:
+            pass
         elif configured_objectives is None:
             if getattr(configured_searcher, "_result", None) or getattr(
                 configured_searcher, "_trial_proposed_by", None
@@ -817,7 +810,7 @@ def run(
                     "lexico_objectives can't be added to a search_alg that has already run trials; "
                     "create it with CFO(lexico_objectives=...)."
                 )
-        elif _with_lexico_defaults(configured_objectives) != _with_lexico_defaults(lexico_objectives):
+        elif configured_objectives != lexico_objectives:
             raise ValueError("lexico_objectives differs from the lexico_objectives of search_alg.")
     old_use_ray = _use_ray
     old_verbose = _verbose
@@ -910,14 +903,6 @@ def run(
 
     from .searcher.blendsearch import CFO, BlendSearch, RandomSearch
 
-    if lexico_objectives is not None:
-        if "modes" not in lexico_objectives.keys():
-            lexico_objectives["modes"] = ["min"] * len(lexico_objectives["metrics"])
-        for t_metric, t_mode in zip(lexico_objectives["metrics"], lexico_objectives["modes"]):
-            if t_metric not in lexico_objectives["tolerances"].keys():
-                lexico_objectives["tolerances"][t_metric] = 0
-            if t_metric not in lexico_objectives["targets"].keys():
-                lexico_objectives["targets"][t_metric] = -float("inf") if t_mode == "min" else float("inf")
     if search_alg is None or isinstance(search_alg, str):
         if isinstance(search_alg, str):
             assert search_alg in [
@@ -986,12 +971,14 @@ def run(
             cost_budget=cost_budget,
         )
     else:
-        if lexico_objectives:
+        if lexico_objectives and not inherited_objectives:
             metric = lexico_objectives["metrics"][0] or metric or configured_searcher.metric or DEFAULT_METRIC
             mode = lexico_objectives["modes"][0] or mode or configured_searcher.mode
         elif metric is None or mode is None:
-            metric = metric or configured_searcher.metric or DEFAULT_METRIC
-            mode = mode or configured_searcher.mode
+            # objectives inherited from a searcher keep its own metric and mode, if it has a metric
+            first = lexico_objectives if configured_searcher.metric is None else None
+            metric = metric or configured_searcher.metric or (first["metrics"][0] if first else DEFAULT_METRIC)
+            mode = mode or configured_searcher.mode or (first["modes"][0] if first else None)
         if (
             search_alg.__class__.__name__
             in [
@@ -1004,8 +991,7 @@ def run(
             search_alg.use_incumbent_result_in_evaluation = use_incumbent_result_in_evaluation
         searcher = configured_searcher
         if lexico_objectives and searcher.lexico_objectives is None:
-            searcher.lexico_objectives = lexico_objectives
-            searcher._ls._set_lexico_objectives(lexico_objectives)
+            searcher.lexico_objectives = searcher._ls.lexico_objectives = lexico_objectives
 
         if isinstance(searcher, BlendSearch):
             setting = {}
