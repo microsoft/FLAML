@@ -504,36 +504,43 @@ def _test_xgboost_bohb():
 
 
 def test_lexico_objectives_given_to_tune_run_reach_the_searcher():
-    from flaml import tune
+    from flaml import BlendSearch, tune
 
-    def lexico():
-        return {"metrics": ["f1", "f2"], "modes": ["min", "min"], "tolerances": {"f1": 0}, "targets": {"f1": 0}}
+    def lexico(modes=("min", "min")):
+        return {"metrics": ["f1", "f2"], "modes": list(modes), "tolerances": {"f1": 0}, "targets": {"f1": 0}}
 
     space = {"x": tune.uniform(-10, 10)}
 
-    def f2_values(searcher):
-        analysis = tune.run(
+    def run(searcher, lexico_objectives, **kwargs):
+        return tune.run(
             lambda config: {"f1": 0.0, "f2": (config["x"] - 7) ** 2},
             config=space,
             search_alg=searcher,
-            lexico_objectives=lexico(),
+            lexico_objectives=lexico_objectives,
             num_samples=20,
+            **kwargs,
         )
+
+    def f2_values(analysis):
         return [trial.last_result["f2"] for trial in analysis.trials]
 
     # f1 is constant, so only f2 can guide the search
-    expected = f2_values(CFO(low_cost_partial_config={"x": -10.0}, lexico_objectives=lexico()))
-    assert f2_values(CFO(low_cost_partial_config={"x": -10.0})) == expected
+    expected = f2_values(run(CFO(low_cost_partial_config={"x": -10.0}, lexico_objectives=lexico()), lexico()))
+    assert f2_values(run(CFO(low_cost_partial_config={"x": -10.0}), lexico())) == expected
+    assert f2_values(run(CFO(space=space, low_cost_partial_config={"x": -10.0}), lexico())) == expected
+    # without lexico_objectives in tune.run, those of the searcher rank the trials
+    analysis = run(CFO(low_cost_partial_config={"x": -10.0}, lexico_objectives=lexico()), None)
+    assert f2_values(analysis) == expected and analysis.best_result["f2"] == min(expected)
 
-    # a searcher created with its space can't take lexico_objectives later
-    with pytest.raises(ValueError, match="lexico_objectives must also be given to a search_alg"):
-        tune.run(
-            lambda config: {"f1": 0.0, "f2": config["x"] ** 2},
-            config=space,
-            search_alg=CFO(space=space),
-            lexico_objectives=lexico(),
-            num_samples=2,
-        )
+    used = CFO(low_cost_partial_config={"x": -10.0})
+    run(used, None, metric="f2", mode="min")
+    for searcher, objectives, message in [
+        (used, lexico(), "has already run trials"),
+        (CFO(lexico_objectives=lexico()), lexico(("min", "max")), "differs from"),
+        (BlendSearch(), lexico(), "must be CFO"),
+    ]:
+        with pytest.raises(ValueError, match=message):
+            run(searcher, objectives)
 
 
 if __name__ == "__main__":

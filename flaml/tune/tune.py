@@ -470,6 +470,17 @@ def _finish_batches(runner):
         raise first_error
 
 
+def _with_lexico_defaults(lexico_objectives):
+    """A copy of lexico_objectives with the default modes, tolerances and targets filled in."""
+    metrics = list(lexico_objectives["metrics"])
+    modes = list(lexico_objectives.get("modes") or ["min"] * len(metrics))
+    tolerances = {metric: 0 for metric in metrics}
+    tolerances.update(lexico_objectives.get("tolerances") or {})
+    targets = {metric: -float("inf") if mode == "min" else float("inf") for metric, mode in zip(metrics, modes)}
+    targets.update(lexico_objectives.get("targets") or {})
+    return metrics, modes, tolerances, targets
+
+
 def _primary_objective(searcher):
     objectives = getattr(searcher, "lexico_objectives", None)
     metric = objectives["metrics"] if objectives else getattr(searcher, "metric", None)
@@ -719,8 +730,10 @@ def run(
             Only valid when verbose > 0 or use_ray is True.
         lexico_objectives: dict, default=None | It specifics information needed to perform multi-objective
             optimization with lexicographic preferences. When lexico_objectives is not None, the arguments metric,
-            mode, will be invalid, and flaml's tune uses CFO
-            as the `search_alg`, which makes the input (if provided) `search_alg' invalid.
+            mode, will be invalid, and flaml's tune uses CFO as the `search_alg`. A given `search_alg` object
+            must be a CFO: the lexico_objectives are passed to a CFO that has none and has not run trials yet,
+            and must match the lexico_objectives of a CFO that has them. When lexico_objectives is None, those of
+            a given CFO are used.
             This dictionary shall contain the following fields of key-value pairs:
             - "metrics":  a list of optimization objectives with the orders reflecting the priorities/preferences of the
             objectives.
@@ -789,19 +802,23 @@ def run(
         primary_metric = primary_metric[0] if primary_metric else None
     if primary_metric == "training_iteration":
         raise ValueError("training_iteration is reserved for framework progress; choose a different objective name.")
-    if lexico_objectives and configured_searcher is not None:
-        from .searcher.blendsearch import BlendSearch
-
-        # lexico_objectives can only be added to a searcher before its search space is set
-        if (
-            isinstance(configured_searcher, BlendSearch)
-            and configured_searcher.lexico_objectives is None
-            and configured_searcher._ls.space
-        ):
-            raise ValueError(
-                "lexico_objectives must also be given to a search_alg created with a space, "
-                "e.g., CFO(space=..., lexico_objectives=...)."
-            )
+    if configured_searcher is not None and not isinstance(configured_searcher, str):
+        configured_objectives = getattr(configured_searcher, "lexico_objectives", None)
+        if lexico_objectives is None:
+            lexico_objectives = configured_objectives
+        elif configured_searcher.__class__.__name__ != "CFO":
+            # TODO: Modify after supporting BlendSearch in lexicographic optimization
+            raise ValueError("If lexico_objectives is not None, the search_alg must be CFO for now.")
+        elif configured_objectives is None:
+            if getattr(configured_searcher, "_result", None) or getattr(
+                configured_searcher, "_trial_proposed_by", None
+            ):
+                raise ValueError(
+                    "lexico_objectives can't be added to a search_alg that has already run trials; "
+                    "create it with CFO(lexico_objectives=...)."
+                )
+        elif _with_lexico_defaults(configured_objectives) != _with_lexico_defaults(lexico_objectives):
+            raise ValueError("lexico_objectives differs from the lexico_objectives of search_alg.")
     old_use_ray = _use_ray
     old_verbose = _verbose
     old_running_trial = _running_trial
@@ -969,13 +986,12 @@ def run(
             cost_budget=cost_budget,
         )
     else:
-        if metric is None or mode is None:
-            if lexico_objectives:
-                metric = lexico_objectives["metrics"][0] or metric or configured_searcher.metric or DEFAULT_METRIC
-                mode = lexico_objectives["modes"][0] or mode or configured_searcher.mode
-            else:
-                metric = metric or configured_searcher.metric or DEFAULT_METRIC
-                mode = mode or configured_searcher.mode
+        if lexico_objectives:
+            metric = lexico_objectives["metrics"][0] or metric or configured_searcher.metric or DEFAULT_METRIC
+            mode = lexico_objectives["modes"][0] or mode or configured_searcher.mode
+        elif metric is None or mode is None:
+            metric = metric or configured_searcher.metric or DEFAULT_METRIC
+            mode = mode or configured_searcher.mode
         if (
             search_alg.__class__.__name__
             in [
@@ -987,14 +1003,9 @@ def run(
         ):
             search_alg.use_incumbent_result_in_evaluation = use_incumbent_result_in_evaluation
         searcher = configured_searcher
-        if lexico_objectives:
-            # TODO: Modify after supporting BlendSearch in lexicographic optimization
-            assert search_alg.__class__.__name__ in [
-                "CFO",
-            ], "If lexico_objectives is not None, the search_alg must be CFO for now."
-            if search_alg.lexico_objectives is None:
-                search_alg.lexico_objectives = lexico_objectives
-                search_alg._ls._set_lexico_objectives(lexico_objectives)
+        if lexico_objectives and searcher.lexico_objectives is None:
+            searcher.lexico_objectives = lexico_objectives
+            searcher._ls._set_lexico_objectives(lexico_objectives)
 
         if isinstance(searcher, BlendSearch):
             setting = {}
