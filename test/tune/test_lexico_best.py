@@ -504,6 +504,15 @@ def test_lexico_best_decimal_with_other_tolerance_types(value, tolerance):
         ([{"score": 2**60, "time": 1.0}, {"score": 2**60 + 1, "time": 0.0}], "min", 0.5, 0),
         # float32(1.1) prints as 1.1, which is on the "10%" boundary.
         ([{"score": np.float32(1.0), "time": 1.0}, {"score": np.float32(1.1), "time": 0.0}], "min", "10%", 1),
+        ([{"score": np.float32(-1.0), "time": 1.0}, {"score": np.float32(-0.9), "time": 0.0}], "min", "10%", 1),
+        # A float sum rounds to below these integer and fraction bests.
+        ([{"score": 2**60 + 1, "time": 0.0}], "min", 0.0, 0),
+        ([{"score": 2**60 + 1, "time": 1.0}, {"score": 2**60 + 2, "time": 0.0}], "min", 1.5, 1),
+        ([{"score": Fraction(1, 3), "time": 0.0}], "min", 0.0, 0),
+        # float32 values are compared as stored: equal to the same float, and worse than the float they print as.
+        ([{"score": float(np.float32(0.7)), "time": 1.0}, {"score": np.float32(0.7), "time": 0.0}], "min", 0, 1),
+        ([{"score": np.float32(1.1), "time": 0.0}, {"score": 1.1, "time": 1.0}], "min", 0, 1),
+        ([{"score": np.float32(1.1), "time": 0.0}, {"score": 1.1, "time": 1.0}], "min", "0%", 1),
     ],
 )
 def test_lexico_best_numeric_types(results, mode, tolerance, best_index):
@@ -538,3 +547,38 @@ def test_lexico_better_float16_candidate():
     candidate = {"loss": np.float16(1.0009765625), "time": 0}
     incumbent = {"loss": 1.0, "time": 1}
     assert not _lexico_better(candidate, incumbent, objectives, best)
+
+
+def test_lexico_best_does_not_depend_on_numpy_print_options():
+    # With the legacy print options, both values print with the same 6 digits.
+    results = [{"score": np.float32(1234570), "time": 0.0}, {"score": np.float32(1234567), "time": 1.0}]
+    with np.printoptions(legacy="1.13"):
+        analysis = _analysis(results, ["score", "time"], ["min", "min"], {"score": "0.0001%", "time": 0})
+        assert analysis.best_trial is analysis.trials[1]
+
+
+def test_lexico_best_integer_above_a_float_target():
+    objectives = {
+        "metrics": ["score", "time"],
+        "modes": ["min", "min"],
+        "tolerances": {"score": 0, "time": 0},
+        "targets": {"score": np.float64(2**60), "time": -float("inf")},
+    }
+    # 2**60 + 1 is above the target, although NumPy rounds it onto the target.
+    best = {"score": 2**60 - 1024, "time": 0}
+    incumbent = {"score": 2**60 - 1024, "time": 1}
+    candidate = {"score": 2**60 + 1, "time": 0}
+    assert not _lexico_better(candidate, incumbent, objectives, best)
+
+
+def test_lexico_better_all_within_keeps_integer_digits():
+    objectives = {
+        "metrics": ["loss", "time"],
+        "modes": ["min", "min"],
+        "tolerances": {"loss": 10, "time": 10},
+        "targets": {"loss": -float("inf"), "time": -float("inf")},
+    }
+    best = {"loss": 2**53, "time": 0}
+    candidate = {"loss": np.float64(2**53), "time": 1}
+    incumbent = {"loss": np.int64(2**53 + 1), "time": 0}
+    assert _lexico_better(candidate, incumbent, objectives, best)

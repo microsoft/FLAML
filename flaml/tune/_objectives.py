@@ -19,16 +19,34 @@ def _is_valid_score(value, *, finite=True):
         return False
 
 
+class _NarrowFloat(float):
+    """The stored value of a float16 or float32, which also remembers the number it prints as.
+
+    It orders and compares as the stored value. The printed number only lets a value on a percentage boundary,
+    such as np.float32(1.1) for "10%" of 1.0, count as within the bound.
+    """
+
+    def __new__(cls, value, printed=None):
+        self = super().__new__(cls, value)
+        self.printed = float(value) if printed is None else printed
+        return self
+
+    def __neg__(self):
+        return _NarrowFloat(-float(self), -self.printed)
+
+
 def _plain(value):
     """Return a NumPy integer or a float of at most 64 bits as a Python number.
 
     NumPy scalars of fixed width overflow when negated, and round the other value to their own type in comparisons.
-    A float16 or float32 becomes the float it prints as, so np.float32(1.1) stays on a boundary of 1.1.
     """
     if isinstance(value, np.integer):
         return int(value)
     if isinstance(value, np.floating) and _is_float(value):
-        return float(value if isinstance(value, float) else str(value))
+        if isinstance(value, float):
+            return float(value)
+        # Unlike str(), this does not depend on the NumPy print options.
+        return _NarrowFloat(value, float(np.format_float_positional(value, unique=True)))
     return value
 
 
@@ -77,19 +95,23 @@ def _minimized_objectives(result, objectives):
     }
 
 
-def _absolute_tolerance_bound(best, tolerance):
-    """Return best + tolerance for a minimized objective.
+def _absolute_tolerance_bounds(best, tolerance):
+    """Return the bounds of best + tolerance for a minimized objective, for exact values and for float values.
 
-    Adding to a Decimal rounds the sum to the context precision, which can put the bound below a best value with
-    more digits, such as a negated "max" value. A finite Decimal best, or a NumPy float wider than a Python float,
-    gets the exact bound instead.
+    A float sum can round to below an integer or fraction best, and adding to a Decimal rounds to the context
+    precision, which can do the same. Integer, fraction, decimal and long double bests get the exact bound.
     """
     tolerance = _plain(tolerance)
-    if isinstance(best, Decimal) or _is_wide_float(best):
+    if isinstance(best, (numbers.Rational, Decimal)) or _is_wide_float(best):
         exact_best, exact_tolerance = _as_fraction(best), _as_fraction(tolerance)
         if exact_best is not None and exact_tolerance is not None:
-            return exact_best + exact_tolerance
-    return best + tolerance
+            exact_bound = exact_best + exact_tolerance
+            if isinstance(best, numbers.Rational) and isinstance(tolerance, float):
+                # Float values are also kept if they are within the rounded sum.
+                return exact_bound, max(exact_bound, best + tolerance)
+            return exact_bound, exact_bound
+    bound = best + tolerance
+    return bound, bound
 
 
 def _largest_float_within(exact_bound, to_fraction):
@@ -157,24 +179,32 @@ def _percentage_tolerance_bounds(best, text):
 
 
 def _lexico_bound(best, metric, mode, objectives):
-    """Return the bounds for exact values and for float values of a minimized objective."""
+    """Return the bounds for exact, float and printed float values of a minimized objective.
+
+    The bound for printed values is None unless the tolerance is a nonzero percentage.
+    """
     tolerance = objectives["tolerances"][metric]
     if isinstance(tolerance, str):
         if not tolerance.endswith("%"):
             raise ValueError(f"String tolerance of {metric} should use % as the suffix.")
         exact_bound, float_bound = _percentage_tolerance_bounds(best, tolerance[:-1])
+        printed = float(tolerance[:-1]) != 0
     else:
-        exact_bound = float_bound = _absolute_tolerance_bound(best, tolerance)
+        exact_bound, float_bound = _absolute_tolerance_bounds(best, tolerance)
+        printed = False
     target = objectives["targets"][metric]
     target = _negate(target) if mode == "max" else _plain(target)
-    return max(exact_bound, target), max(float_bound, target)
+    float_bound = max(float_bound, target)
+    return max(exact_bound, target), float_bound, float_bound if printed else None
 
 
 def _within_bound(value, bound):
     """Return whether a value is within the bound returned by _lexico_bound."""
-    exact_bound, float_bound = bound
+    exact_bound, float_bound, printed_bound = bound
     value = _plain(value)
     if _is_float(value):
+        if printed_bound is not None and isinstance(value, _NarrowFloat) and value.printed <= printed_bound:
+            return True
         return value <= float_bound
     if isinstance(exact_bound, Fraction):
         return _exact_value(value) <= exact_bound
@@ -199,7 +229,8 @@ def _lexico_feasible(histories, objectives):
         values = _as_array(histories[metric]).take(feasible)
         best[metric] = _plain(np.min(values))
         bound = _lexico_bound(best[metric], metric, mode, objectives)
-        feasible = feasible.take(np.flatnonzero([_within_bound(value, bound) for value in values]))
+        # The array holds plain floats, so check the values themselves to keep their printed numbers.
+        feasible = feasible.take(np.flatnonzero([_within_bound(histories[metric][i], bound) for i in feasible]))
     return feasible, best
 
 
