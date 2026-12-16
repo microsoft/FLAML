@@ -2041,6 +2041,34 @@ class ExtraTreesEstimator(RandomForestEstimator):
             self.estimator_class = ExtraTreesClassifier
 
 
+def _logistic_regression_params(params, default_penalty):
+    if _SKLEARN_RELEASE < (1, 8):
+        params.setdefault("penalty", default_penalty)
+        return params
+
+    params.pop("n_jobs", None)
+    # scikit-learn 1.8 and 1.9 use "deprecated" for an unspecified penalty.
+    penalty = params.pop("penalty", "deprecated")
+    if penalty == "deprecated":
+        if default_penalty == "l1":
+            params.setdefault("l1_ratio", 1.0)
+    elif penalty in ("l1", "l2"):
+        params["l1_ratio"] = 1.0 if penalty == "l1" else 0.0
+    elif penalty == "elasticnet":
+        if params.get("l1_ratio") is None:
+            raise ValueError("l1_ratio must be specified when penalty is elasticnet.")
+    elif penalty is None:
+        params["l1_ratio"] = 0.0
+        if _SKLEARN_RELEASE >= (1, 10):
+            params.pop("C", None)
+            params["alpha"] = 0.0
+        else:
+            params["C"] = np.inf
+    else:
+        raise ValueError(f"Unsupported logistic regression penalty: {penalty!r}")
+    return params
+
+
 class LRL1Classifier(SKLearnEstimator):
     """The class for tuning Logistic Regression with L1 regularization."""
 
@@ -2061,12 +2089,7 @@ class LRL1Classifier(SKLearnEstimator):
         params = super().config2params(config)
         params["tol"] = params.get("tol", 0.0001)
         params["solver"] = params.get("solver", "saga")
-        if _SKLEARN_RELEASE >= (1, 8):
-            params["l1_ratio"] = params.get("l1_ratio", 1.0)
-            params.pop("n_jobs", None)
-        else:
-            params["penalty"] = params.get("penalty", "l1")
-        return params
+        return _logistic_regression_params(params, "l1")
 
     def __init__(self, task="binary", **config):
         super().__init__(task, **config)
@@ -2094,11 +2117,7 @@ class LRL2Classifier(SKLearnEstimator):
         params = super().config2params(config)
         params["tol"] = params.get("tol", 0.0001)
         params["solver"] = params.get("solver", "lbfgs")
-        if _SKLEARN_RELEASE >= (1, 8):
-            params.pop("n_jobs", None)
-        else:
-            params["penalty"] = params.get("penalty", "l2")
-        return params
+        return _logistic_regression_params(params, "l2")
 
     def __init__(self, task="binary", **config):
         super().__init__(task, **config)

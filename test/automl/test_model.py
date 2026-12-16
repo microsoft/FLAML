@@ -50,6 +50,44 @@ def test_logistic_regression_params_follow_sklearn_release(monkeypatch, version,
         assert (l1["penalty"], l2["penalty"]) == ("l1", "l2")
 
 
+@pytest.mark.parametrize(
+    "classifier, penalty, options, ratio",
+    [
+        (LRL1Classifier, "l1", {}, 1.0),
+        (LRL2Classifier, "l2", {}, 0.0),
+        (LRL1Classifier, "l2", {}, 0.0),
+        (LRL2Classifier, "elasticnet", {"solver": "saga", "l1_ratio": 0.3}, 0.3),
+        (LRL2Classifier, None, {"C": 2.0}, 0.0),
+    ],
+)
+def test_explicit_logistic_regression_penalty(classifier, penalty, options, ratio):
+    import flaml.automl.model as model_module
+
+    lr = classifier(penalty=penalty, **options)
+    if model_module._SKLEARN_RELEASE < (1, 8):
+        assert lr.params["penalty"] == penalty
+        return
+    assert "penalty" not in lr.params
+    assert lr.params["l1_ratio"] == ratio
+    if penalty is None:
+        if model_module._SKLEARN_RELEASE >= (1, 10):
+            assert lr.params["alpha"] == 0 and "C" not in lr.params
+        else:
+            assert lr.params["C"] == np.inf
+    X, y = make_classification(n_samples=80, n_features=5, random_state=7)
+    lr.fit(X, y)
+    assert isinstance(lr.estimator, lr.estimator_class)
+
+
+@pytest.mark.parametrize("penalty", ["elasticnet", "invalid"])
+def test_invalid_logistic_regression_penalty(monkeypatch, penalty):
+    import flaml.automl.model as model_module
+
+    monkeypatch.setattr(model_module, "_SKLEARN_RELEASE", (1, 10))
+    with pytest.raises(ValueError, match="penalty"):
+        LRL1Classifier(penalty=penalty)
+
+
 @pytest.mark.parametrize("error_type", [MemoryError, TimeoutError])
 def test_lrl2_resource_failure_uses_fitted_fallback(monkeypatch, error_type):
     import flaml.automl.model as model_module
