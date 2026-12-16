@@ -1,6 +1,7 @@
 from functools import partial
 from urllib.error import URLError
 
+import numpy as np
 import pytest
 from sklearn.datasets import fetch_openml
 from sklearn.externals._arff import ArffException
@@ -214,14 +215,18 @@ def test_non_finite_loss_is_never_the_best(caplog, monkeypatch):
     losses = iter([float("nan"), float("inf")])
 
     def metric(X_val, y_val, estimator, *args):
-        # the first trial has a NaN loss, the second one an infinite loss and is the only one that satisfies "ok"
+        # the first two trials, with NaN and infinite losses, are the only ones that satisfy "ok"
         loss = next(losses, None)
-        return (loss, {"ok": int(loss == float("inf"))}) if loss is not None else (1.0, {"ok": 0})
+        return (loss, {"ok": 1}) if loss is not None else (1.0, {"ok": 0})
 
     # verbose=2 shows warnings
     automl = _fit_with_metric(metric, [("ok", ">=", 1)], max_iter=4, verbose=2)
     assert automl.best_loss == 1.0
     assert "No trial satisfied metric_constraints" in caplog.text
+
+    # without a search, the constraints aren't checked
+    _fit_with_metric(metric, [("ok", ">=", 1)], max_iter=1, verbose=2)
+    assert "metric_constraints are not checked when max_iter < 2" in caplog.text
 
 
 @pytest.mark.parametrize(
@@ -234,12 +239,16 @@ def test_non_finite_loss_is_never_the_best(caplog, monkeypatch):
         ({"b": 2}, False),
         ({"a": None, "b": 2}, False),
         ({"a": float("nan"), "b": 2}, False),
+        # an unsigned value doesn't wrap around
+        ({"a": np.uint8(0), "b": np.uint8(2)}, True),
     ],
 )
 def test_satisfies_metric_constraints(result, satisfied):
     from flaml.automl.state import satisfies_metric_constraints
 
     assert satisfies_metric_constraints(result, [("a", "<=", 1), ("b", ">=", 2)]) == satisfied
+    with pytest.raises(ValueError, match="must be '<=' or '>='"):
+        satisfies_metric_constraints(result, [("a", "==", 1)])
 
 
 if __name__ == "__main__":

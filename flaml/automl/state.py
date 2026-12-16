@@ -25,12 +25,15 @@ def satisfies_metric_constraints(result, metric_constraints) -> bool:
     doesn't satisfy the constraint.
     """
     for name, sign, threshold in metric_constraints or ():
+        if sign not in ("<=", ">="):
+            raise ValueError(f"The sign of metric constraint {(name, sign, threshold)} must be '<=' or '>='.")
         value = result.get(name) if name in result else (result.get("metric_for_logging") or {}).get(name)
         try:
-            violation = (value - threshold) * (1 if sign == "<=" else -1)
-        except TypeError:
+            # compare directly, as subtracting unsigned integers can wrap around
+            satisfied = bool(value <= threshold if sign == "<=" else value >= threshold)
+        except (TypeError, ValueError):
             return False
-        if not violation <= 0:
+        if not satisfied:
             return False
     return True
 
@@ -259,7 +262,7 @@ class SearchState:
             self.base_eci = time_used
         # prefer results that satisfy the metric constraints, then a lower loss
         feasible = bool(result) and satisfies_metric_constraints(result, self.metric_constraints)
-        if obj is not None and np.isfinite(obj) and (feasible, -obj) > (self.best_feasible, -self.best_loss):
+        if obj is not None and np.isfinite(obj) and (not feasible, obj) < (not self.best_feasible, self.best_loss):
             first = self.best_loss == np.inf or feasible != self.best_feasible
             self.best_loss_old = 2 * obj if first else self.best_loss
             self.best_feasible = feasible

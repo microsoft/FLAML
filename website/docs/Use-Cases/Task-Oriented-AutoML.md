@@ -503,7 +503,7 @@ metric, the second element is the inequality sign chosen from ">=" and "\<=",
 and the third element is the constraint value. E.g., `('val_loss', '<=', 0.1)`.
 The final model is chosen among the trials that satisfy all the constraints, or among all the trials (with a warning) if none does.
 A trial with a missing or NaN value for a constrained metric doesn't satisfy the constraint.
-With `ensemble=True`, the stacked model isn't checked against the constraints, and `retrain_from_log` still picks the record with the lowest validation loss.
+The constraints are only checked on the search trials. With `ensemble=True`, the stacked model isn't checked against them, nor is the model retrained on the full data (`retrain_full=True`, the default), and `retrain_from_log` still picks the record with the lowest validation loss. With `max_iter` < 2, no search is run and the constraints aren't checked.
 
 For example,
 
@@ -514,6 +514,7 @@ automl.fit(
     y_train,
     max_iter=100,
     train_time_limit=1,
+    log_training_metric=True,
     metric_constraints=metric_constraints,
 )
 ```

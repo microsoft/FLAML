@@ -3563,6 +3563,8 @@ class AutoML(BaseEstimator):
         self.modelcount = 0
         if self._max_iter < 2 and self.estimator_list and self._state.retrain_final:
             # when max_iter is 1, no need to search
+            if self._metric_constraints:
+                logger.warning("metric_constraints are not checked when max_iter < 2, as no search is run.")
             self.modelcount = self._max_iter
             self._max_iter = 0
             self._best_estimator = estimator = self.estimator_list[0]
@@ -3760,9 +3762,9 @@ class AutoML(BaseEstimator):
     def _improves_best(self, search_state) -> bool:
         """Whether the best of search_state beats the best so far: one that satisfies
         the metric constraints beats one that doesn't, then the lower loss wins."""
-        return (search_state.best_feasible, -search_state.best_loss) > (
-            self._state.best_feasible,
-            -self._state.best_loss,
+        return (not search_state.best_feasible, search_state.best_loss) < (
+            not self._state.best_feasible,
+            self._state.best_loss,
         )
 
     def _update_search_state(self, search_state, result, time_used):
@@ -3776,8 +3778,8 @@ class AutoML(BaseEstimator):
             and np.isfinite(result["val_loss"])
             and (
                 self._log_type == "all"
-                or (satisfies_metric_constraints(result, search_state.metric_constraints), -result["val_loss"])
-                > (self._state.best_feasible, -self._state.best_loss)
+                or (not satisfies_metric_constraints(result, search_state.metric_constraints), result["val_loss"])
+                < (not self._state.best_feasible, self._state.best_loss)
             )
         )
         if retain_model:
