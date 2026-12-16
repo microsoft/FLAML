@@ -15,6 +15,7 @@ from flaml.automl.model import (
     CatBoostEstimator,
     KNeighborsEstimator,
     LGBMEstimator,
+    LRL1Classifier,
     LRL2Classifier,
     RandomForestEstimator,
     XGBoostEstimator,
@@ -29,6 +30,24 @@ def test_lrl2():
     lr.predict(X)
     lr.fit(X, y)
     assert np.mean(lr.predict(X) == y) > 0.8
+
+
+@pytest.mark.parametrize(
+    "version, new_api",
+    [("1.7.2", False), ("1.8.0", True), ("1.10.0", True), ("1.10.0rc1", True), ("2.0.dev0", True)],
+)
+def test_logistic_regression_params_follow_sklearn_release(monkeypatch, version, new_api):
+    import flaml.automl.model as model_module
+
+    monkeypatch.setattr(model_module, "_SKLEARN_RELEASE", model_module._release(version))
+    l1 = LRL1Classifier(n_jobs=1).params
+    l2 = LRL2Classifier(n_jobs=1).params
+    if new_api:
+        assert "n_jobs" not in l1 and "n_jobs" not in l2
+        assert "penalty" not in l1 and "penalty" not in l2
+        assert l1["l1_ratio"] == 1.0
+    else:
+        assert (l1["penalty"], l2["penalty"]) == ("l1", "l2")
 
 
 @pytest.mark.parametrize("error_type", [MemoryError, TimeoutError])

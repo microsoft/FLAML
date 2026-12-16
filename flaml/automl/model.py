@@ -6,6 +6,7 @@ import inspect
 import logging
 import math
 import os
+import re
 import shutil
 import signal
 import sys
@@ -47,6 +48,15 @@ from flaml.automl.task.factory import task_factory
 from flaml.automl.task.task import NLG_TASKS, SEQCLASSIFICATION, SEQREGRESSION, SUMMARIZATION, TOKENCLASSIFICATION, Task
 
 SKLEARN_VERSION = sklearn.__version__
+
+
+def _release(version):
+    """Return the (major, minor) release of a version string such as "1.10.0rc1"."""
+    return tuple(int(part) for part in re.match(r"(\d+)\.(\d+)", version).groups())
+
+
+# Compare releases as numbers: as strings, "1.10" sorts before "1.8".
+_SKLEARN_RELEASE = _release(SKLEARN_VERSION)
 
 warnings.filterwarnings("ignore", category=ConvergenceWarning)
 
@@ -2051,7 +2061,7 @@ class LRL1Classifier(SKLearnEstimator):
         params = super().config2params(config)
         params["tol"] = params.get("tol", 0.0001)
         params["solver"] = params.get("solver", "saga")
-        if SKLEARN_VERSION >= "1.8":
+        if _SKLEARN_RELEASE >= (1, 8):
             params["l1_ratio"] = params.get("l1_ratio", 1.0)
             params.pop("n_jobs", None)
         else:
@@ -2084,7 +2094,7 @@ class LRL2Classifier(SKLearnEstimator):
         params = super().config2params(config)
         params["tol"] = params.get("tol", 0.0001)
         params["solver"] = params.get("solver", "lbfgs")
-        if SKLEARN_VERSION >= "1.8":
+        if _SKLEARN_RELEASE >= (1, 8):
             params.pop("n_jobs", None)
         else:
             params["penalty"] = params.get("penalty", "l2")
@@ -2402,7 +2412,7 @@ class SGDEstimator(SKLearnEstimator):
     def search_space(cls, task, **params):
         if task.is_classification():
             loss_func_space = [
-                "log_loss" if SKLEARN_VERSION >= "1.1" else "log",
+                "log_loss" if _SKLEARN_RELEASE >= (1, 1) else "log",
                 "modified_huber",
             ]
             eps_init = 0.1
@@ -2456,7 +2466,7 @@ class SGDEstimator(SKLearnEstimator):
         params["loss"] = params.get("loss", None)
         if params["loss"] is None:
             if self._task.is_classification():
-                params["loss"] = "log_loss" if SKLEARN_VERSION >= "1.1" else "log"
+                params["loss"] = "log_loss" if _SKLEARN_RELEASE >= (1, 1) else "log"
             else:
                 params["loss"] = "squared_error"
         if not self._task.is_classification() and "n_jobs" in params:
