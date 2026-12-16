@@ -215,6 +215,8 @@ class BlendSearch(Searcher):
             seed,
             self.lexico_objectives,
         )
+        # the local search shares the objectives, so later changes to them reach it too
+        self._ls.lexico_objectives = self.lexico_objectives
         if global_search_alg is not None:
             self._gs = global_search_alg
         elif getattr(self, "__name__", None) != "CFO":
@@ -1136,6 +1138,7 @@ class BlendSearchTuner(BlendSearch, NNITuner):
             seed=self._ls.seed,
             lexico_objectives=self.lexico_objectives,
         )
+        self._ls.lexico_objectives = self.lexico_objectives
         if self._gs is not None:
             self._gs = GlobalSearch(
                 space=config,

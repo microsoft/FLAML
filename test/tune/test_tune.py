@@ -505,6 +505,7 @@ def _test_xgboost_bohb():
 
 def test_lexico_objectives_given_to_tune_run_reach_the_searcher():
     from flaml import BlendSearch, tune
+    from flaml.tune.searcher.cfo_cat import CFOCat
     from flaml.tune.searcher.suggestion import ConcurrencyLimiter
 
     def lexico(modes=("min", "min")):
@@ -540,6 +541,29 @@ def test_lexico_objectives_given_to_tune_run_reach_the_searcher():
     # without lexico_objectives in tune.run, those of the searcher rank the trials
     analysis = run(CFO(low_cost_partial_config={"x": -10.0}, lexico_objectives=lexico()), None)
     assert f2_values(analysis) == expected and analysis.best_result["f2"] == min(expected)
+    # also those of a CFO subclass
+    cat = CFOCat(low_cost_partial_config={"x": -10.0}, lexico_objectives=lexico())
+    analysis = run(cat, None)
+    assert analysis.best_result["f2"] == min(f2_values(analysis))
+    # a metric given to tune.run takes its mode from the searcher's objectives
+    inherited = CFO(low_cost_partial_config={"x": -10.0}, lexico_objectives=lexico(("max", "min")))
+    run(inherited, None, metric="f2")
+    assert (inherited.metric, inherited.mode) == ("f2", "min")
+
+    # the caller's dict is not changed, and the searcher and its local search share the filled-in copy
+    objectives = {"metrics": ["f1", "f2"]}
+    bare = CFO(low_cost_partial_config={"x": -10.0})
+    run(bare, objectives)
+    assert objectives == {"metrics": ["f1", "f2"]}
+    assert bare._ls.lexico_objectives == {
+        "metrics": ["f1", "f2"],
+        "modes": ["min", "min"],
+        "tolerances": {"f1": 0, "f2": 0},
+        "targets": {"f1": -float("inf"), "f2": -float("inf")},
+    }
+    created = CFO(space=space, lexico_objectives=objectives)
+    created.lexico_objectives["tolerances"]["f1"] = 0.5
+    assert created._ls.lexico_objectives["tolerances"]["f1"] == 0.5
 
     used = CFO(low_cost_partial_config={"x": -10.0})
     run(used, None, metric="f2", mode="min")
@@ -547,10 +571,16 @@ def test_lexico_objectives_given_to_tune_run_reach_the_searcher():
         (used, lexico(), "has already run trials"),
         (CFO(lexico_objectives=lexico()), lexico(("min", "max")), "differs from"),
         (BlendSearch(), lexico(), "must be CFO"),
-        (BlendSearch(lexico_objectives=lexico()), None, "must be CFO"),
+        (BlendSearch(lexico_objectives=lexico()), None, "only CFO and its subclasses"),
     ]:
         with pytest.raises(ValueError, match=message):
             run(searcher, objectives)
+    for kwargs, message in [
+        ({"metric": "other"}, "is not one of the lexico_objectives"),
+        ({"metric": "f2", "mode": "max"}, "differs from the mode"),
+    ]:
+        with pytest.raises(ValueError, match=message):
+            run(CFO(lexico_objectives=lexico()), None, **kwargs)
 
 
 if __name__ == "__main__":
