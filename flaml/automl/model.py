@@ -6,6 +6,7 @@ import inspect
 import logging
 import math
 import os
+import re
 import shutil
 import signal
 import sys
@@ -18,7 +19,6 @@ from typing import Callable, List, Union
 
 import numpy as np
 import sklearn
-from packaging import version
 from sklearn.dummy import DummyClassifier, DummyRegressor
 from sklearn.ensemble import ExtraTreesClassifier, ExtraTreesRegressor, RandomForestClassifier, RandomForestRegressor
 from sklearn.exceptions import ConvergenceWarning
@@ -47,7 +47,13 @@ from flaml.automl.spark.utils import len_labels, to_pandas_on_spark
 from flaml.automl.task.factory import task_factory
 from flaml.automl.task.task import NLG_TASKS, SEQCLASSIFICATION, SEQREGRESSION, SUMMARIZATION, TOKENCLASSIFICATION, Task
 
-SKLEARN_VERSION = version.parse(sklearn.__version__).release
+
+def _sklearn_release(version):
+    return tuple(map(int, re.match(r"(\d+)\.(\d+)", version).groups()))
+
+
+SKLEARN_VERSION = sklearn.__version__
+_SKLEARN_RELEASE = _sklearn_release(SKLEARN_VERSION)
 
 warnings.filterwarnings("ignore", category=ConvergenceWarning)
 
@@ -1224,6 +1230,7 @@ class TransformersEstimator(BaseEstimator):
         # Check if processing_class parameter is supported (transformers >= 4.44.0)
         try:
             import transformers
+            from packaging import version
 
             if version.parse(transformers.__version__) >= version.parse("4.44.0"):
                 trainer_kwargs["processing_class"] = self.tokenizer
@@ -2051,7 +2058,7 @@ class LRL1Classifier(SKLearnEstimator):
         params = super().config2params(config)
         params["tol"] = params.get("tol", 0.0001)
         params["solver"] = params.get("solver", "saga")
-        if SKLEARN_VERSION >= (1, 8):
+        if _SKLEARN_RELEASE >= (1, 8):
             params["l1_ratio"] = params.get("l1_ratio", 1.0)
             params.pop("n_jobs", None)
         else:
@@ -2084,7 +2091,7 @@ class LRL2Classifier(SKLearnEstimator):
         params = super().config2params(config)
         params["tol"] = params.get("tol", 0.0001)
         params["solver"] = params.get("solver", "lbfgs")
-        if SKLEARN_VERSION >= (1, 8):
+        if _SKLEARN_RELEASE >= (1, 8):
             params.pop("n_jobs", None)
         else:
             params["penalty"] = params.get("penalty", "l2")
@@ -2402,7 +2409,7 @@ class SGDEstimator(SKLearnEstimator):
     def search_space(cls, task, **params):
         if task.is_classification():
             loss_func_space = [
-                "log_loss" if SKLEARN_VERSION >= (1, 1) else "log",
+                "log_loss" if _SKLEARN_RELEASE >= (1, 1) else "log",
                 "modified_huber",
             ]
             eps_init = 0.1
@@ -2456,7 +2463,7 @@ class SGDEstimator(SKLearnEstimator):
         params["loss"] = params.get("loss", None)
         if params["loss"] is None:
             if self._task.is_classification():
-                params["loss"] = "log_loss" if SKLEARN_VERSION >= (1, 1) else "log"
+                params["loss"] = "log_loss" if _SKLEARN_RELEASE >= (1, 1) else "log"
             else:
                 params["loss"] = "squared_error"
         if not self._task.is_classification() and "n_jobs" in params:

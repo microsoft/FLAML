@@ -5,6 +5,7 @@ from datetime import datetime
 
 import numpy as np
 import pytest
+import sklearn
 from pandas import DataFrame
 from sklearn.datasets import make_classification
 from sklearn.dummy import DummyClassifier
@@ -20,6 +21,39 @@ from flaml.automl.model import (
     XGBoostEstimator,
 )
 from flaml.automl.time_series import ARIMA, LGBM_TS, Prophet, TimeSeriesDataset
+
+
+@pytest.mark.parametrize(
+    "version, modern_lr, loss",
+    [
+        ("1.0.2", False, "log"),
+        ("1.1.0", False, "log_loss"),
+        ("1.7.2", False, "log_loss"),
+        ("1.8.0", True, "log_loss"),
+        ("1.10.0", True, "log_loss"),
+        ("1.10.0rc1", True, "log_loss"),
+    ],
+)
+def test_sklearn_version_gates(monkeypatch, version, modern_lr, loss):
+    import flaml.automl.model as model
+
+    assert model.SKLEARN_VERSION == sklearn.__version__
+    monkeypatch.setattr(model, "_SKLEARN_RELEASE", model._sklearn_release(version))
+    l1 = model.LRL1Classifier(n_jobs=1).params
+    l2 = model.LRL2Classifier(n_jobs=1).params
+    if modern_lr:
+        assert l1["l1_ratio"] == 1.0
+        for params in (l1, l2):
+            assert "penalty" not in params
+            assert "n_jobs" not in params
+    else:
+        assert l1["penalty"] == "l1"
+        assert l2["penalty"] == "l2"
+        assert l1["n_jobs"] == l2["n_jobs"] == 1
+
+    sgd = model.SGDEstimator(task="binary")
+    assert sgd.params["loss"] == loss
+    assert sgd.search_space(sgd._task)["loss"]["domain"].categories[0] == loss
 
 
 def test_lrl2():
