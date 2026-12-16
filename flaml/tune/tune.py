@@ -273,8 +273,9 @@ def _constrained_best_trial(trials, metric_constraints, select):
     """
     if metric_constraints:
         feasible = [trial for trial in trials if _satisfies_metric_constraints(trial.last_result, metric_constraints)]
-        if feasible:
-            return select(feasible)
+        best_trial = select(feasible) if feasible else None
+        if best_trial is not None:
+            return best_trial
     return select(trials)
 
 
@@ -744,7 +745,8 @@ def run(
             A trial that reports NaN for a constrained metric, or no numeric value for it,
             doesn't satisfy the constraint, so a metric that is never reported makes every
             trial infeasible. The best trial is chosen among the trials that satisfy all
-            the constraints, or among all trials if none does.
+            the constraints, or among all trials if none does. If `search_alg` has its own
+            metric_constraints, these must be the same constraints, in any order.
         max_failure: int | the maximal consecutive number of failures to sample
             a trial before the tuning is terminated.
         use_ray: A boolean of whether to use ray as the backend.
@@ -821,8 +823,11 @@ def run(
     if metric_constraints is None:
         # Constraints configured on a supplied CFO/BlendSearch instance also apply to the analysis.
         metric_constraints = searcher_constraints
-    elif searcher_constraints and [tuple(c) for c in metric_constraints] != [tuple(c) for c in searcher_constraints]:
-        raise ValueError("metric_constraints differs from the metric_constraints of search_alg.")
+    elif searcher_constraints and sorted(map(tuple, metric_constraints)) != sorted(map(tuple, searcher_constraints)):
+        raise ValueError(
+            f"metric_constraints {metric_constraints} differs from the metric_constraints "
+            f"{searcher_constraints} of search_alg."
+        )
     _check_metric_constraints(metric_constraints)
     primary_metric = (
         (lexico_objectives["metrics"][0] if lexico_objectives else None)

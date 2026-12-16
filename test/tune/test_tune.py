@@ -423,6 +423,18 @@ def test_best_result_respects_metric_constraints():
     )
     assert analysis.best_config["x"] == -3.0
 
+    # nor when no feasible trial has a valid objective
+    analysis = tune.run(
+        lambda config: {"loss": config["x"] if config["x"] < 0 else float("inf"), "margin": config["x"]},
+        config={"x": tune.uniform(-5, 5)},
+        metric="loss",
+        mode="min",
+        points_to_evaluate=[{"x": -3.0}, {"x": 2.0}],
+        num_samples=2,
+        metric_constraints=[("margin", ">=", 0)],
+    )
+    assert analysis.best_config["x"] == -3.0
+
 
 @pytest.mark.parametrize("margin", [float("nan"), None])
 def test_unknown_constraint_value_is_infeasible(margin):
@@ -560,29 +572,44 @@ def test_metric_constraint_violations_of_special_values():
 def test_metric_constraints_must_match_search_alg():
     from flaml import tune
 
-    with pytest.raises(ValueError, match="differs from the metric_constraints of search_alg"):
-        tune.run(
+    constraints = [("margin", ">=", 0), ("loss", "<=", 1)]
+
+    def run(metric_constraints):
+        return tune.run(
             lambda config: {"loss": config["x"], "margin": config["x"]},
             config={"x": tune.uniform(0, 1)},
-            search_alg=CFO(metric="loss", mode="min", metric_constraints=[("margin", ">=", 0)]),
+            search_alg=CFO(metric="loss", mode="min", metric_constraints=constraints),
             metric="loss",
             mode="min",
             num_samples=1,
-            metric_constraints=[],
+            metric_constraints=metric_constraints,
         )
 
+    # the order doesn't matter
+    run(constraints[::-1])
+    with pytest.raises(ValueError, match="differs from the metric_constraints"):
+        run([])
 
-def test_metric_constraint_sign_is_checked():
+
+@pytest.mark.parametrize(
+    "constraint, message",
+    [
+        (("loss", "=>", 0), "must be '<=' or '>='"),
+        (("loss", "<=", float("nan")), "must be a number other than NaN"),
+        (("loss", "<=", "1"), "must be a number other than NaN"),
+    ],
+)
+def test_metric_constraint_sign_is_checked(constraint, message):
     from flaml import tune
 
-    with pytest.raises(ValueError, match="must be '<=' or '>='"):
+    with pytest.raises(ValueError, match=message):
         tune.run(
             lambda config: {"loss": config["x"]},
             config={"x": tune.uniform(0, 1)},
             metric="loss",
             mode="min",
             num_samples=1,
-            metric_constraints=[("loss", "=>", 0)],
+            metric_constraints=[constraint],
         )
 
 

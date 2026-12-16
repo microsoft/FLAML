@@ -18,10 +18,13 @@ def _is_valid_score(value, *, finite=True):
 
 
 def _check_metric_constraints(metric_constraints):
-    """Raise ValueError for a ``(metric, sign, threshold)`` constraint whose sign isn't "<=" or ">="."""
+    """Raise ValueError for a ``(metric, sign, threshold)`` constraint whose sign isn't "<=" or ">="
+    or whose threshold isn't a number (``inf`` and ``-inf`` are allowed, NaN isn't)."""
     for constraint in metric_constraints or ():
         if constraint[1] not in ("<=", ">="):
             raise ValueError(f"The sign of metric constraint {tuple(constraint)} must be '<=' or '>='.")
+        if not _is_valid_score(constraint[2], finite=False) or math.isnan(constraint[2]):
+            raise ValueError(f"The threshold of metric constraint {tuple(constraint)} must be a number other than NaN.")
 
 
 def _metric_constraint_violations(result, metric_constraints):

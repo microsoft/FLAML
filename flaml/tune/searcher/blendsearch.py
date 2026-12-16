@@ -535,14 +535,16 @@ class BlendSearch(Searcher):
                         self._unreported_metric_constraints |= {name}
                     violation = np.inf
                 if violation > 0:
-                    # a missing, NaN or infinite violation counts as self.penalty, which keeps the
-                    # penalized objective finite, so the global search still learns from the trial
-                    violation = min(violation, self.penalty)
-                    # add penalty term to the metric
-                    objective += self._metric_constraint_penalty[i] * violation * self._ls.metric_op
+                    if np.isfinite(violation):
+                        # add penalty term to the metric
+                        objective += self._metric_constraint_penalty[i] * violation * self._ls.metric_op
+                        if self._metric_constraint_penalty[i] < self.penalty:
+                            self._metric_constraint_penalty[i] += violation
+                    else:
+                        # a missing, NaN or infinite value adds a fixed large term, which keeps the
+                        # penalized objective finite, so the global search still learns from the trial
+                        objective += self.penalty**2 * self._ls.metric_op
                     metric_constraint_satisfied = False
-                    if self._metric_constraint_penalty[i] < self.penalty and violation < self.penalty:
-                        self._metric_constraint_penalty[i] += violation
             result[self._metric + self.lagrange] = objective
             # a reward alone doesn't show that the constraints hold
             if metric_constraint_satisfied and not reward_only:
