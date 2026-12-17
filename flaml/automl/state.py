@@ -100,14 +100,14 @@ class SearchState:
         if custom_hp is not None:
             search_space.update(custom_hp)
         logistic_alpha = False
-        if "C" in search_space and search_space.get("alpha", {}).get("domain") is not None:
+        if search_space.get("alpha", {}).get("domain") is not None:
             from flaml.automl.model import _SKLEARN_RELEASE, LRL1Classifier, LRL2Classifier
             from flaml.config import RANDOM_SEED
             from flaml.tune.space import sample
 
-            logistic_alpha = _SKLEARN_RELEASE >= (1, 10) and learner_class in (LRL1Classifier, LRL2Classifier)
+            logistic_alpha = _SKLEARN_RELEASE >= (1, 10) and issubclass(learner_class, (LRL1Classifier, LRL2Classifier))
             if logistic_alpha:
-                del search_space["C"]
+                search_space.pop("C", None)
                 # Replace C's initial point so search and retraining never start with an empty config.
                 alpha = search_space["alpha"].copy()
                 domain = alpha["domain"]

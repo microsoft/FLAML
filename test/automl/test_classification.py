@@ -447,15 +447,21 @@ def unlimited_lrl2(estimator, monkeypatch):
 
 
 @pytest.mark.usefixtures("unlimited_lrl2")
-@pytest.mark.parametrize("estimator", ["lrl1", "lrl2"])
+@pytest.mark.parametrize("estimator", ["lrl1", "lrl2", "custom_lr"])
 @pytest.mark.parametrize("tune_alpha", [False, True])
 def test_logistic_regression_custom_alpha(estimator, tune_alpha):
-    from flaml.automl.model import _SKLEARN_RELEASE
+    from flaml.automl.model import _SKLEARN_RELEASE, LRL1Classifier
 
     if _SKLEARN_RELEASE < (1, 10):
         pytest.skip("LogisticRegression added alpha in scikit-learn 1.10")
     X, y = load_breast_cancer(return_X_y=True)
     automl = AutoML()
+    if estimator == "custom_lr":
+
+        class CustomLR(LRL1Classifier):
+            pass
+
+        automl.add_learner(estimator, CustomLR)
     alpha = tune.uniform(0.1, 0.5) if tune_alpha else 0.25
     automl.fit(
         X_train=X,
