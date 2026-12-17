@@ -112,12 +112,26 @@ class SearchState:
             fixed_penalty = logistic and _SKLEARN_RELEASE >= (1, 8) and penalty in ("l1", "l2")
             if fixed_penalty:
                 search_space["penalty"] = {**search_space["penalty"], "init_value": penalty}
-            logistic_alpha = (
-                logistic and _SKLEARN_RELEASE >= (1, 10) and search_space.get("alpha", {}).get("domain") is not None
-            )
-            logistic_c = (
-                logistic and _SKLEARN_RELEASE >= (1, 10) and search_space.get("C", {}).get("domain") is not None
-            )
+            supports_alpha = logistic and _SKLEARN_RELEASE >= (1, 10)
+            c_domain = search_space.get("C", {}).get("domain")
+            logistic_c = supports_alpha and c_domain is not None
+            if (
+                logistic_c
+                and starting_point
+                and max_iter > 1
+                and isinstance(c_domain, sample.Float)
+                and c_domain.lower > 0
+                and "alpha" not in search_space
+                and "C" not in (custom_hp or {})
+            ):
+                # Zero strength has no finite reciprocal in the default log-uniform C domain.
+                points = starting_point if isinstance(starting_point, list) else [starting_point]
+                if any(AutoMLState.sanitize(point).get("alpha") == 0 for point in points):
+                    search_space["alpha"] = {
+                        "domain": tune.uniform(0.0, 1.0 / c_domain.lower),
+                        "init_value": 1.0,
+                    }
+            logistic_alpha = supports_alpha and search_space.get("alpha", {}).get("domain") is not None
             if logistic_alpha:
                 search_space.pop("C", None)
                 # Replace C's initial point so search and retraining never start with an empty config.

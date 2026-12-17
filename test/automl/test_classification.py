@@ -521,8 +521,8 @@ def test_logistic_regression_alpha_starting_point(monkeypatch, point, max_iter, 
 
 
 @pytest.mark.parametrize("as_list", [False, True])
-@pytest.mark.parametrize("alpha", [0.25, 0.0])
-def test_logistic_regression_replay_alpha_in_default_search(as_list, alpha):
+@pytest.mark.parametrize("alpha, max_iter", [(0.25, 1), (0.0, 1), (0.0, 2)])
+def test_logistic_regression_replay_alpha_in_default_search(as_list, alpha, max_iter):
     import warnings
 
     from flaml.automl.model import _SKLEARN_RELEASE
@@ -540,11 +540,16 @@ def test_logistic_regression_replay_alpha_in_default_search(as_list, alpha):
             task="classification",
             estimator_list=["lrl1"],
             starting_points={"lrl1": [point] if as_list else point},
-            max_iter=1,
+            max_iter=max_iter,
             mlflow_logging=False,
         )
-    assert automl.best_config["C"] == (1 / alpha if alpha else np.inf)
-    assert automl.model.estimator.alpha == alpha
+    if max_iter == 1:
+        assert automl.best_config["C"] == (1 / alpha if alpha else np.inf)
+        assert automl.model.estimator.alpha == alpha
+    else:
+        assert automl.config_history[0][1]["alpha"] == 0.0
+        assert automl.model.estimator.alpha == automl.best_config["alpha"]
+        assert automl.modelcount == max_iter
     assert point == {"alpha": alpha}
 
 
