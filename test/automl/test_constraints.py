@@ -1,4 +1,5 @@
 import re
+import sys
 from fractions import Fraction
 from functools import partial
 from urllib.error import URLError
@@ -307,17 +308,61 @@ def test_metric_constraint_accepts_any_real_threshold(name, threshold):
     assert automl.best_estimator == "lrl1"
 
 
-def test_search_handles_violated_huge_integer_threshold():
+@pytest.mark.parametrize(
+    "loss, constraint",
+    [
+        # the violation 10**400 - 0.5 can't be a float
+        (0.5, ("loss", ">=", 10**400)),
+        # an integer subtraction works, but the float penalty would overflow
+        (1, ("loss", ">=", 10**400)),
+        # a zero value is compared too
+        (0.0, ("loss", ">=", 10**400)),
+        (0.0, ("loss", ">=", 1)),
+        # the difference rounds to zero as a float
+        (float(2**60), ("loss", ">=", 2**60 + 1)),
+        (float(2**60), ("loss", "<=", 2**60 - 1)),
+        # a float value with a violation too large for a float
+        (-sys.float_info.max, ("loss", ">=", sys.float_info.max)),
+    ],
+    ids=[
+        "float-huge-int",
+        "int-huge-int",
+        "zero-huge-int",
+        "zero-one",
+        "rounds-to-zero-ge",
+        "rounds-to-zero-le",
+        "float-overflow",
+    ],
+)
+def test_search_handles_violated_extreme_threshold(loss, constraint):
     from flaml import tune
     from flaml.tune.searcher.blendsearch import CFO
 
-    searcher = CFO(
-        metric="loss", mode="min", space={"x": tune.uniform(-5, 5)}, metric_constraints=[("loss", ">=", 10**400)]
-    )
+    searcher = CFO(metric="loss", mode="min", space={"x": tune.uniform(-5, 5)}, metric_constraints=[constraint])
     config = searcher.suggest("t0")
-    # the violation 10**400 - 0.5 can't be a float; the trial counts as infeasible
-    searcher.on_trial_complete("t0", {"loss": 0.5, "config": config})
+    result = {"loss": loss, "config": config}
+    searcher.on_trial_complete("t0", result)
+    # the trial counts as infeasible, with a finite penalized objective, so it is still a valid result
     assert not searcher._metric_constraint_satisfied
+    assert np.isfinite(result["loss_lagrange"])
+    assert result["loss_lagrange"] >= loss
+    assert searcher._valid_result(result)
+
+
+@pytest.mark.parametrize(
+    "loss, constraint",
+    [(0.0, ("loss", "<=", 0)), (float(2**60), ("loss", "<=", 2**60)), (1, ("loss", "<=", 10**400))],
+)
+def test_search_satisfied_extreme_threshold(loss, constraint):
+    from flaml import tune
+    from flaml.tune.searcher.blendsearch import CFO
+
+    searcher = CFO(metric="loss", mode="min", space={"x": tune.uniform(-5, 5)}, metric_constraints=[constraint])
+    config = searcher.suggest("t0")
+    result = {"loss": loss, "config": config}
+    searcher.on_trial_complete("t0", result)
+    assert searcher._metric_constraint_satisfied
+    assert result["loss_lagrange"] == loss
 
 
 if __name__ == "__main__":

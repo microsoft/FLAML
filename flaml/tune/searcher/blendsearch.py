@@ -3,6 +3,7 @@
 #  * Licensed under the MIT License. See LICENSE file in the
 #  * project root for license information.
 import pickle
+import sys
 import time
 from typing import Callable, Dict, List, Optional, Tuple, Union
 
@@ -501,6 +502,25 @@ class BlendSearch(Searcher):
             return eligible[best][0] if best is not None else None
         return min(eligible, key=lambda item: item[1][self._ls.metric] * self._ls.metric_op)[0]
 
+    def _constraint_violation(self, value, sign, threshold):
+        """Return the violation of ``value sign threshold`` as a positive float, or None if it holds.
+
+        The bound is checked by comparing ``value`` with ``threshold`` directly, which is exact
+        for any mix of int, float and other real numbers. The size of a violation is only used
+        for the penalty: when it can't be represented as a finite float (an overflow, or a NaN
+        value) it is ``self.penalty``, and when it rounds to zero it is the smallest positive float.
+        """
+        if value <= threshold if sign == "<=" else value >= threshold:
+            return None
+        try:
+            violation = float((value - threshold) * (1 if sign == "<=" else -1))
+        except (OverflowError, TypeError, ValueError):
+            return float(self.penalty)
+        if not np.isfinite(violation):
+            return float(self.penalty)
+        # e.g. float(2**60) against 2**60 + 1, whose difference rounds to zero
+        return max(violation, sys.float_info.min)
+
     def on_trial_complete(self, trial_id: str, result: Optional[Dict] = None, error: bool = False):
         """search thread updater and cleaner."""
         reserved_signature = self._trial_signatures.pop(trial_id, None)
@@ -513,22 +533,17 @@ class BlendSearch(Searcher):
             for i, constraint in enumerate(self._metric_constraints):
                 metric_constraint, sign, threshold = constraint
                 value = result.get(metric_constraint)
-                if value:
-                    # compare first: a bound that holds needs no subtraction, which
-                    # overflows for a float value and a very large integer threshold
-                    if value <= threshold if sign == "<=" else value >= threshold:
-                        continue
-                    sign_op = 1 if sign == "<=" else -1
-                    try:
-                        violation = (value - threshold) * sign_op
-                    except OverflowError:
-                        violation = np.inf
-                    if violation > 0:
-                        # add penalty term to the metric
-                        objective += self._metric_constraint_penalty[i] * violation * self._ls.metric_op
-                        metric_constraint_satisfied = False
-                        if self._metric_constraint_penalty[i] < self.penalty:
-                            self._metric_constraint_penalty[i] += violation
+                if value is None:
+                    continue
+                violation = self._constraint_violation(value, sign, threshold)
+                if violation is None:
+                    continue
+                # the comparison failed, so the trial is infeasible whatever the size of the penalty
+                metric_constraint_satisfied = False
+                # add penalty term to the metric
+                objective += self._metric_constraint_penalty[i] * violation * self._ls.metric_op
+                if self._metric_constraint_penalty[i] < self.penalty:
+                    self._metric_constraint_penalty[i] += violation
             result[self._metric + self.lagrange] = objective
             if metric_constraint_satisfied and not self._metric_constraint_satisfied:
                 # found a feasible point
