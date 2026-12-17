@@ -2062,12 +2062,14 @@ def _logistic_regression_params(params, default_penalty):
     elif penalty is None:
         params["l1_ratio"] = 0.0
         if _SKLEARN_RELEASE >= (1, 10):
-            params.pop("C", None)
             params["alpha"] = 0.0
         else:
             params["C"] = np.inf
     else:
         raise ValueError(f"Unsupported logistic regression penalty: {penalty!r}")
+    # AutoML adds the built-in C even when custom_hp specifies alpha.
+    if _SKLEARN_RELEASE >= (1, 10) and "alpha" in params:
+        params.pop("C", None)
     return params
 
 

@@ -447,6 +447,30 @@ def unlimited_lrl2(estimator, monkeypatch):
 
 
 @pytest.mark.usefixtures("unlimited_lrl2")
+@pytest.mark.parametrize("estimator", ["lrl1", "lrl2"])
+def test_logistic_regression_custom_alpha(estimator):
+    from flaml.automl.model import _SKLEARN_RELEASE
+
+    if _SKLEARN_RELEASE < (1, 10):
+        pytest.skip("LogisticRegression added alpha in scikit-learn 1.10")
+    X, y = load_breast_cancer(return_X_y=True)
+    automl = AutoML()
+    automl.fit(
+        X_train=X,
+        y_train=y,
+        task="classification",
+        estimator_list=[estimator],
+        custom_hp={estimator: {"alpha": {"domain": 0.25}}},
+        max_iter=2,
+        eval_method="holdout",
+        mlflow_logging=False,
+        n_jobs=1,
+    )
+    assert automl.model.estimator.alpha == 0.25
+    assert "C" not in automl.model.params
+
+
+@pytest.mark.usefixtures("unlimited_lrl2")
 @pytest.mark.parametrize(
     "estimator",
     [
