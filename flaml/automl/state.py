@@ -102,7 +102,8 @@ class SearchState:
         logistic_alpha = False
         logistic_c = False
         fixed_penalty = False
-        self.replay_points = []
+        self.replay_points = {}
+        self.search_attempts = 0
         if "alpha" in search_space or "penalty" in search_space or "C" in search_space:
             from flaml.automl.model import _SKLEARN_RELEASE, LRL1Classifier, LRL2Classifier
             from flaml.config import RANDOM_SEED
@@ -172,7 +173,7 @@ class SearchState:
                     raise ValueError(f"AutoFE starting choices are incompatible with force mode: {invalid}")
             return point
 
-        def valid_or_replay(point):
+        def valid_or_replay(point, index):
             if self.valid_starting_point(point, search_space):
                 return True
             # Replay zero or very weak regularization without widening the optimizer's C domain.
@@ -186,12 +187,12 @@ class SearchState:
                 if isinstance(c, (int, float, np.integer, np.floating)) and c > c_domain.upper:
                     other = {k: v for k, v in point.items() if k != "C"}
                     if self.valid_starting_point(other, search_space):
-                        self.replay_points.append(point)
+                        self.replay_points[index] = point
             return False
 
         if isinstance(starting_point, dict):
             starting_point = normalize_starting_point(starting_point)
-            if max_iter > 1 and not valid_or_replay(starting_point):
+            if max_iter > 1 and not valid_or_replay(starting_point, 0):
                 # If the number of iterations is larger than 1, remove invalid point
                 if not self.replay_points:
                     logger.warning(f"Starting point {starting_point} removed because it is outside of the search space")
@@ -201,7 +202,11 @@ class SearchState:
             if max_iter > len(starting_point):
                 # If the number of starting points is no smaller than max iter, avoid the checking
                 starting_point_len = len(starting_point)
-                starting_point = [x for x in starting_point if valid_or_replay(x)]
+                accepted = []
+                for point in starting_point:
+                    if valid_or_replay(point, len(accepted) + len(self.replay_points)):
+                        accepted.append(point)
+                starting_point = accepted
                 if starting_point_len > len(starting_point) + len(self.replay_points):
                     logger.warning(
                         "Starting points outside of the search space are removed. "

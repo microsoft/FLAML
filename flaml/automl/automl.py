@@ -4,6 +4,7 @@
 #  * project root for license information.
 from __future__ import annotations
 
+import copy
 import inspect
 import json
 import logging
@@ -592,8 +593,6 @@ class AutoML(BaseEstimator):
         # strip non-picklable runtime-only members (thread futures, clients).
         mlflow_integration = state.get("mlflow_integration", None)
         if mlflow_integration is not None:
-            import copy
-
             mi = copy.copy(mlflow_integration)
             # These are runtime-only and often contain locks / threads.
             if hasattr(mi, "futures"):
@@ -3298,14 +3297,19 @@ class AutoML(BaseEstimator):
                 or self._search_states[self.best_estimator].sample_size < self._state.data_size[0]
                 else time_left - est_retrain_time
             )
-            replay = search_state.replay_points.pop(0) if search_state.replay_points else None
-            if not search_state.search_alg:
+            replay = search_state.replay_points.pop(search_state.search_attempts, None)
+            search_state.search_attempts += 1
+            normal_search = search_state.search_alg
+            if not normal_search or replay is not None:
                 search_state.training_function = partial(
                     AutoMLState._compute_with_config_base,
                     state=self._state,
                     estimator=estimator,
                 )
                 search_space = search_state.search_space
+                if replay is not None or search_state.replay_points:
+                    # Searchers sort categorical domains in place when they apply choice costs.
+                    search_space = copy.deepcopy(search_space)
                 if self._sample:
                     resource_attr = "FLAML_sample_size"
                     min_resource = (
@@ -3409,7 +3413,7 @@ class AutoML(BaseEstimator):
                 **({"max_failure": 1} if replay is not None else {}),
             )
             if replay is not None:
-                search_state.search_alg = None
+                search_state.search_alg = normal_search
             time_used = time.time() - start_run_time
             better = False
             (

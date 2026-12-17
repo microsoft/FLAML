@@ -571,7 +571,7 @@ def test_logistic_regression_replay_alpha_in_default_search(as_list, point, max_
     assert point == original
 
 
-@pytest.mark.parametrize("outcome", ["success", "rejected", "error"])
+@pytest.mark.parametrize("outcome", ["success", "rejected", "error", "mixed"])
 def test_logistic_replay_respects_trial_settings(monkeypatch, outcome):
     from flaml.automl.model import _SKLEARN_RELEASE, LRL1Classifier
 
@@ -588,6 +588,9 @@ def test_logistic_replay_respects_trial_settings(monkeypatch, outcome):
 
     def record_trial(*args, **kwargs):
         analysis = run(*args, **kwargs)
+        if outcome == "mixed":
+            domain = kwargs["search_alg"].searcher._ls.space["fit_intercept"]
+            assert dict(zip(domain.categories, domain.choice_cost)) == {True: 2, False: 1}
         if analysis.trials:
             trial = analysis.trials[-1]
             trials.append(trial.config)
@@ -599,20 +602,28 @@ def test_logistic_replay_respects_trial_settings(monkeypatch, outcome):
     automl = AutoML()
     automl.add_learner("custom_lr", CustomLR)
     X, y = load_breast_cancer(return_X_y=True)
+    hp = {"class_weight": {"domain": "balanced"}}
+    points = {"alpha": 0.0, "FLAML_sample_size": 50}
+    if outcome == "mixed":
+        hp["fit_intercept"] = {"domain": tune.choice([True, False]), "cat_hp_cost": [2, 1]}
+        points = [{"C": 2.0}, points, {"C": 3.0}]
     automl.fit(
         X_train=X,
         y_train=y,
         task="classification",
         estimator_list=["custom_lr"],
-        custom_hp={"custom_lr": {"class_weight": {"domain": "balanced"}}},
-        starting_points={"custom_lr": {"alpha": 0.0, "FLAML_sample_size": 50}},
-        max_iter=2,
+        custom_hp={"custom_lr": hp},
+        starting_points={"custom_lr": points},
+        max_iter=4 if outcome == "mixed" else 2,
         eval_method="holdout",
         mem_thres=10,
         mlflow_logging=False,
     )
-    assert [trial["C"] for trial in trials] == ([1.0] if outcome == "rejected" else [np.inf, 1.0])
-    assert all(trial["class_weight"] == "balanced" and trial["FLAML_sample_size"] == 50 for trial in trials)
+    if outcome == "mixed":
+        assert [trial["C"] for trial in trials[:3]] == pytest.approx([2.0, np.inf, 3.0])
+    else:
+        assert [trial["C"] for trial in trials] == ([1.0] if outcome == "rejected" else [np.inf, 1.0])
+    assert all(trial["class_weight"] == "balanced" and trial["FLAML_sample_size"] == 50 for trial in trials[:2])
     assert all(np.isfinite(point["C"]) for point in automl.points_to_evaluate)
 
 
