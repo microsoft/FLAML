@@ -520,6 +520,28 @@ def test_logistic_regression_alpha_starting_point(monkeypatch, point, max_iter, 
     assert state.init_config == [{"alpha": expected}]
 
 
+@pytest.mark.parametrize("as_list", [False, True])
+def test_logistic_regression_single_fit_penalty_override(as_list):
+    from flaml.automl.model import _SKLEARN_RELEASE
+
+    if _SKLEARN_RELEASE < (1, 8):
+        pytest.skip("The ratio replaces penalty on scikit-learn 1.8+")
+    point = {"penalty": "elasticnet", "l1_ratio": 0.3}
+    X, y = load_breast_cancer(return_X_y=True)
+    automl = AutoML()
+    automl.fit(
+        X_train=X,
+        y_train=y,
+        task="classification",
+        estimator_list=["lrl1"],
+        custom_hp={"lrl1": {"penalty": {"domain": "l2"}, "l1_ratio": {"domain": tune.uniform(0.0, 1.0)}}},
+        starting_points={"lrl1": [point] if as_list else point},
+        max_iter=1,
+        mlflow_logging=False,
+    )
+    assert automl.model.estimator.l1_ratio == automl.best_config["l1_ratio"] == 0.3
+
+
 @pytest.mark.usefixtures("unlimited_lrl2")
 @pytest.mark.parametrize(
     "estimator",

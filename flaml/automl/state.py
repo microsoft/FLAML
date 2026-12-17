@@ -110,8 +110,6 @@ class SearchState:
             penalty = search_space.get("penalty", {}).get("domain")
             fixed_penalty = logistic and _SKLEARN_RELEASE >= (1, 8) and penalty in ("l1", "l2")
             if fixed_penalty:
-                # The penalty determines the ratio, but not the regularization strength.
-                search_space.pop("l1_ratio", None)
                 search_space["penalty"] = {**search_space["penalty"], "init_value": penalty}
             logistic_alpha = (
                 logistic and _SKLEARN_RELEASE >= (1, 10) and search_space.get("alpha", {}).get("domain") is not None
@@ -184,6 +182,12 @@ class SearchState:
                         f"Remaining starting points for {learner_class}: {starting_point}"
                     )
                 starting_point = starting_point or None
+
+        if fixed_penalty:
+            # One-shot starting points can override a fixed penalty with elastic net.
+            points = starting_point if isinstance(starting_point, list) else [starting_point or {}]
+            if all(point.get("penalty", penalty) in ("l1", "l2") for point in points):
+                search_space.pop("l1_ratio", None)
 
         for name, space in search_space.items():
             assert "domain" in space, f"{name}'s domain is missing in the search space spec {space}"
