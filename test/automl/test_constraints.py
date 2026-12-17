@@ -283,10 +283,14 @@ def test_invalid_metric_constraint_raises_before_training(hpo_method, constraint
     assert calls == []
 
 
-@pytest.mark.parametrize("threshold", [Fraction(9, 10), 10**20, np.float32(2.0)])
-def test_metric_constraint_accepts_any_real_threshold(threshold):
+@pytest.mark.parametrize(
+    "threshold", [Fraction(9, 10), 10**20, 10**400, np.float32(2.0)], ids=["fraction", "1e20", "1e400", "float32"]
+)
+@pytest.mark.parametrize("name", ["m", "val_loss"])
+def test_metric_constraint_accepts_any_real_threshold(name, threshold):
     def metric(X_val, y_val, estimator, labels, X_train, y_train, *args, **kwargs):
-        return 0.0, {"m": 0.5}
+        # a nonzero loss, so that the search checks the val_loss constraint
+        return 0.5, {"m": 0.5}
 
     X = np.arange(40.0).reshape(-1, 1)
     y = np.tile([0, 1], 20)
@@ -298,9 +302,22 @@ def test_metric_constraint_accepts_any_real_threshold(threshold):
         metric=metric,
         estimator_list=["lrl1"],
         max_iter=2,
-        metric_constraints=[("m", "<=", threshold)],
+        metric_constraints=[(name, "<=", threshold)],
     )
     assert automl.best_estimator == "lrl1"
+
+
+def test_search_handles_violated_huge_integer_threshold():
+    from flaml import tune
+    from flaml.tune.searcher.blendsearch import CFO
+
+    searcher = CFO(
+        metric="loss", mode="min", space={"x": tune.uniform(-5, 5)}, metric_constraints=[("loss", ">=", 10**400)]
+    )
+    config = searcher.suggest("t0")
+    # the violation 10**400 - 0.5 can't be a float; the trial counts as infeasible
+    searcher.on_trial_complete("t0", {"loss": 0.5, "config": config})
+    assert not searcher._metric_constraint_satisfied
 
 
 if __name__ == "__main__":

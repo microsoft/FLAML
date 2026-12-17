@@ -514,8 +514,15 @@ class BlendSearch(Searcher):
                 metric_constraint, sign, threshold = constraint
                 value = result.get(metric_constraint)
                 if value:
+                    # compare first: a bound that holds needs no subtraction, which
+                    # overflows for a float value and a very large integer threshold
+                    if value <= threshold if sign == "<=" else value >= threshold:
+                        continue
                     sign_op = 1 if sign == "<=" else -1
-                    violation = (value - threshold) * sign_op
+                    try:
+                        violation = (value - threshold) * sign_op
+                    except OverflowError:
+                        violation = np.inf
                     if violation > 0:
                         # add penalty term to the metric
                         objective += self._metric_constraint_penalty[i] * violation * self._ls.metric_op
