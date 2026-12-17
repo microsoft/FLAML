@@ -521,6 +521,34 @@ def test_logistic_regression_alpha_starting_point(monkeypatch, point, max_iter, 
 
 
 @pytest.mark.parametrize("as_list", [False, True])
+@pytest.mark.parametrize("alpha", [0.25, 0.0])
+def test_logistic_regression_replay_alpha_in_default_search(as_list, alpha):
+    import warnings
+
+    from flaml.automl.model import _SKLEARN_RELEASE
+
+    if _SKLEARN_RELEASE < (1, 10):
+        pytest.skip("LogisticRegression added alpha in scikit-learn 1.10")
+    point = {"alpha": alpha}
+    X, y = load_breast_cancer(return_X_y=True)
+    automl = AutoML()
+    with warnings.catch_warnings():
+        warnings.filterwarnings("error", message="'C' was deprecated", category=FutureWarning)
+        automl.fit(
+            X_train=X,
+            y_train=y,
+            task="classification",
+            estimator_list=["lrl1"],
+            starting_points={"lrl1": [point] if as_list else point},
+            max_iter=1,
+            mlflow_logging=False,
+        )
+    assert automl.best_config["C"] == (1 / alpha if alpha else np.inf)
+    assert automl.model.estimator.alpha == alpha
+    assert point == {"alpha": alpha}
+
+
+@pytest.mark.parametrize("as_list", [False, True])
 def test_logistic_regression_single_fit_penalty_override(as_list):
     from flaml.automl.model import _SKLEARN_RELEASE
 

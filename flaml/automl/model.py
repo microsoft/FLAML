@@ -2067,9 +2067,13 @@ def _logistic_regression_params(params, default_penalty):
             params["C"] = np.inf
     else:
         raise ValueError(f"Unsupported logistic regression penalty: {penalty!r}")
-    # AutoML adds the built-in C even when custom_hp specifies alpha.
-    if _SKLEARN_RELEASE >= (1, 10) and "alpha" in params:
-        params.pop("C", None)
+    # Keep C in FLAML's search space, but pass the equivalent strength to scikit-learn.
+    if _SKLEARN_RELEASE >= (1, 10) and "C" in params:
+        c = params.pop("C")
+        if "alpha" not in params and c != "deprecated":
+            if not isinstance(c, (int, float, np.integer, np.floating)) or not c > 0:
+                raise ValueError("C must be positive.")
+            params["alpha"] = 1.0 / c
     return params
 
 

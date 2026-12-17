@@ -100,8 +100,9 @@ class SearchState:
         if custom_hp is not None:
             search_space.update(custom_hp)
         logistic_alpha = False
+        logistic_c = False
         fixed_penalty = False
-        if "alpha" in search_space or "penalty" in search_space:
+        if "alpha" in search_space or "penalty" in search_space or "C" in search_space:
             from flaml.automl.model import _SKLEARN_RELEASE, LRL1Classifier, LRL2Classifier
             from flaml.config import RANDOM_SEED
             from flaml.tune.space import sample
@@ -113,6 +114,9 @@ class SearchState:
                 search_space["penalty"] = {**search_space["penalty"], "init_value": penalty}
             logistic_alpha = (
                 logistic and _SKLEARN_RELEASE >= (1, 10) and search_space.get("alpha", {}).get("domain") is not None
+            )
+            logistic_c = (
+                logistic and _SKLEARN_RELEASE >= (1, 10) and search_space.get("C", {}).get("domain") is not None
             )
             if logistic_alpha:
                 search_space.pop("C", None)
@@ -146,6 +150,11 @@ class SearchState:
                 if "alpha" not in point and isinstance(c, (int, float, np.integer, np.floating)) and c > 0:
                     point["alpha"] = 1.0 / c
                 point.setdefault("alpha", alpha["init_value"])
+            elif logistic_c and "alpha" in point:
+                strength = point.pop("alpha")
+                if not isinstance(strength, (int, float, np.integer, np.floating)) or not 0 <= strength < np.inf:
+                    raise ValueError("alpha must be finite and nonnegative.")
+                point["C"] = 1.0 / strength if strength else np.inf
             disabled = [name for name in point if name.startswith("fe.") and name not in search_space]
             if disabled:
                 logger.warning(
