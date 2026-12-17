@@ -102,6 +102,7 @@ class SearchState:
         logistic_alpha = False
         logistic_c = False
         fixed_penalty = False
+        self.replay_points = []
         if "alpha" in search_space or "penalty" in search_space or "C" in search_space:
             from flaml.automl.model import _SKLEARN_RELEASE, LRL1Classifier, LRL2Classifier
             from flaml.config import RANDOM_SEED
@@ -115,22 +116,6 @@ class SearchState:
             supports_alpha = logistic and _SKLEARN_RELEASE >= (1, 10)
             c_domain = search_space.get("C", {}).get("domain")
             logistic_c = supports_alpha and c_domain is not None
-            if (
-                logistic_c
-                and starting_point
-                and max_iter > 1
-                and isinstance(c_domain, sample.Float)
-                and c_domain.lower > 0
-                and "alpha" not in search_space
-                and "C" not in (custom_hp or {})
-            ):
-                # Zero strength has no finite reciprocal in the default log-uniform C domain.
-                points = starting_point if isinstance(starting_point, list) else [starting_point]
-                if any(AutoMLState.sanitize(point).get("alpha") == 0 for point in points):
-                    search_space["alpha"] = {
-                        "domain": tune.uniform(0.0, 1.0 / c_domain.lower),
-                        "init_value": 1.0,
-                    }
             logistic_alpha = supports_alpha and search_space.get("alpha", {}).get("domain") is not None
             if logistic_alpha:
                 search_space.pop("C", None)
@@ -187,19 +172,37 @@ class SearchState:
                     raise ValueError(f"AutoFE starting choices are incompatible with force mode: {invalid}")
             return point
 
+        def valid_or_replay(point):
+            if self.valid_starting_point(point, search_space):
+                return True
+            # Replay zero or very weak regularization without widening the optimizer's C domain.
+            if (
+                logistic_c
+                and not logistic_alpha
+                and "C" not in (custom_hp or {})
+                and isinstance(c_domain, sample.Float)
+            ):
+                c = point.get("C")
+                if isinstance(c, (int, float, np.integer, np.floating)) and c > c_domain.upper:
+                    other = {k: v for k, v in point.items() if k != "C"}
+                    if self.valid_starting_point(other, search_space):
+                        self.replay_points.append(point)
+            return False
+
         if isinstance(starting_point, dict):
             starting_point = normalize_starting_point(starting_point)
-            if max_iter > 1 and not self.valid_starting_point(starting_point, search_space):
+            if max_iter > 1 and not valid_or_replay(starting_point):
                 # If the number of iterations is larger than 1, remove invalid point
-                logger.warning(f"Starting point {starting_point} removed because it is outside of the search space")
+                if not self.replay_points:
+                    logger.warning(f"Starting point {starting_point} removed because it is outside of the search space")
                 starting_point = None
         elif isinstance(starting_point, list):
             starting_point = [normalize_starting_point(x) for x in starting_point]
             if max_iter > len(starting_point):
                 # If the number of starting points is no smaller than max iter, avoid the checking
                 starting_point_len = len(starting_point)
-                starting_point = [x for x in starting_point if self.valid_starting_point(x, search_space)]
-                if starting_point_len > len(starting_point):
+                starting_point = [x for x in starting_point if valid_or_replay(x)]
+                if starting_point_len > len(starting_point) + len(self.replay_points):
                     logger.warning(
                         "Starting points outside of the search space are removed. "
                         f"Remaining starting points for {learner_class}: {starting_point}"

@@ -1560,8 +1560,9 @@ class AutoML(BaseEstimator):
         """
         points = []
         for estimator in self.estimator_list:
-            configs = self._search_states[estimator].init_config
-            for config in configs:
+            state = self._search_states[estimator]
+            for point in state.replay_points + state.init_config:
+                config = point.copy()
                 config["learner"] = estimator
                 if len(self.estimator_list) > 1:
                     points.append({"ml": config})
@@ -3379,9 +3380,20 @@ class AutoML(BaseEstimator):
                         metric_target=self._state.best_loss,
                     )
             start_run_time = time.time()
+            # Do not initialize local search at a replay point outside the learner's bounds.
+            trial = {"search_alg": search_state.search_alg}
+            if search_state.total_iter < len(search_state.replay_points):
+                trial = {
+                    "search_alg": "CFO",
+                    "config": search_state.replay_points[search_state.total_iter].copy(),
+                    "metric": "val_loss",
+                    "mode": "min",
+                    "config_constraints": [(search_state.learner_class.size, "<=", self._mem_thres)],
+                    "metric_constraints": self.metric_constraints,
+                }
             analysis = tune.run(
                 search_state.training_function,
-                search_alg=search_state.search_alg,
+                **trial,
                 time_budget_s=time_budget_s,
                 verbose=max(self.verbose - 3, 0),
                 use_ray=False,

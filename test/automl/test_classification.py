@@ -521,36 +521,54 @@ def test_logistic_regression_alpha_starting_point(monkeypatch, point, max_iter, 
 
 
 @pytest.mark.parametrize("as_list", [False, True])
-@pytest.mark.parametrize("alpha, max_iter", [(0.25, 1), (0.0, 1), (0.0, 2)])
-def test_logistic_regression_replay_alpha_in_default_search(as_list, alpha, max_iter):
+@pytest.mark.parametrize(
+    "point, max_iter, expected_c",
+    [
+        ({"alpha": 0.25}, 1, 4.0),
+        ({"alpha": 0.0}, 1, np.inf),
+        ({"alpha": 0.0}, 4, np.inf),
+        ({"C": np.inf}, 4, np.inf),
+        ({"alpha": 1e-6}, 4, 1e6),
+    ],
+)
+def test_logistic_regression_replay_alpha_in_default_search(as_list, point, max_iter, expected_c):
     import warnings
 
-    from flaml.automl.model import _SKLEARN_RELEASE
+    from flaml.automl.model import _SKLEARN_RELEASE, LRL1Classifier
 
     if _SKLEARN_RELEASE < (1, 10):
         pytest.skip("LogisticRegression added alpha in scikit-learn 1.10")
-    point = {"alpha": alpha}
+
+    class BoundedLR(LRL1Classifier):
+        @classmethod
+        def search_space(cls, **kwargs):
+            return {"C": {"domain": tune.loguniform(1.0, 2.0), "init_value": 1.5}}
+
+    original = point.copy()
     X, y = load_breast_cancer(return_X_y=True)
     automl = AutoML()
+    learner = "bounded" if as_list else "lrl1"
+    automl.add_learner("bounded", BoundedLR)
     with warnings.catch_warnings():
         warnings.filterwarnings("error", message="'C' was deprecated", category=FutureWarning)
         automl.fit(
             X_train=X,
             y_train=y,
             task="classification",
-            estimator_list=["lrl1"],
-            starting_points={"lrl1": [point] if as_list else point},
+            estimator_list=[learner],
+            starting_points={learner: [point] if as_list else point},
             max_iter=max_iter,
             mlflow_logging=False,
         )
-    if max_iter == 1:
-        assert automl.best_config["C"] == (1 / alpha if alpha else np.inf)
-        assert automl.model.estimator.alpha == alpha
-    else:
-        assert automl.config_history[0][1]["alpha"] == 0.0
-        assert automl.model.estimator.alpha == automl.best_config["alpha"]
+    assert automl.config_history[0][1]["C"] == expected_c
+    assert automl.model.estimator.alpha == pytest.approx(1 / automl.best_config["C"])
+    if max_iter > 1:
+        domain = automl.search_space["C"]
+        assert str(domain.get_sampler()) == "LogUniform"
+        if as_list:
+            assert (domain.lower, domain.upper) == (1.0, 2.0)
         assert automl.modelcount == max_iter
-    assert point == {"alpha": alpha}
+    assert point == original
 
 
 @pytest.mark.parametrize("as_list", [False, True])
