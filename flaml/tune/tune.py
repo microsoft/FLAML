@@ -447,18 +447,23 @@ def _searcher_chain(searcher):
         searcher = searcher.searcher
 
 
-def _lexico_metric_and_mode(metric, mode, searcher, lexico_objectives):
+def _lexico_metric_and_mode(metric, mode, searcher, lexico_objectives, attached=False):
     """Return the metric and mode tune.run uses with the lexico_objectives of ``searcher``.
 
     The metric is the given one, else the searcher's, else the first objective. It must be an objective
     or the searcher's own metric. For an objective, the mode is the objective's mode, and a given mode or
     the searcher's own mode for that metric must match it. For the searcher's own metric that is not an
     objective, the mode is the given one, else the searcher's.
+
+    With ``attached``, tune.run attaches its lexico_objectives to a searcher created without them. The
+    metric must then be an objective: the searcher's own metric is only used if it is one, otherwise the
+    first objective is.
     """
     metrics = lexico_objectives["metrics"]
-    if metric is not None and metric not in metrics and metric != searcher.metric:
+    own_metric = searcher.metric if not attached or searcher.metric in metrics else None
+    if metric is not None and metric not in metrics and metric != own_metric:
         raise ValueError(f"metric {metric!r} is not one of the lexico_objectives {metrics} of search_alg.")
-    used_metric = metric or searcher.metric or metrics[0]
+    used_metric = metric or own_metric or metrics[0]
     if used_metric not in metrics:
         return used_metric, mode or searcher.mode
     objective_mode = lexico_objectives["modes"][metrics.index(used_metric)]
@@ -749,11 +754,14 @@ def run(
             lexico_objectives of one that has them. When lexico_objectives is None, those of a given CFO or CFO
             subclass are used. With a given CFO, the metric is the given `metric`, else the searcher's metric,
             else the first objective, on the first and on every later call; it must be an objective or the
-            searcher's own metric, and not "training_iteration". The mode of an objective is the objective's
+            searcher's own metric, and not "training_iteration". When tune.run passes its lexico_objectives
+            to the searcher, the metric must be an objective: a searcher's own metric that is not one is
+            replaced by the first objective. The mode of an objective is the objective's
             mode, and a given `mode` or a searcher's own mode that differs from it raises ValueError. For the
             searcher's own metric that is not an objective, the mode is the given `mode`, else the searcher's
             mode. A searcher that has already run trials raises ValueError, instead of restarting its search,
-            when this metric or mode differs from its own.
+            when this metric or mode differs from its own. Configs rejected by `config_constraints` don't
+            count as trials.
             This dictionary shall contain the following fields of key-value pairs:
             - "metrics":  a list of optimization objectives with the orders reflecting the priorities/preferences of the
             objectives.
@@ -848,14 +856,14 @@ def run(
         elif lexico_objectives is None:
             pass
         elif configured_objectives is None:
-            if getattr(configured_searcher, "_result", None) or getattr(
-                configured_searcher, "_trial_proposed_by", None
-            ):
+            if configured_searcher._has_run_trials():
                 raise ValueError(
                     "lexico_objectives can't be added to a search_alg that has already run trials; "
                     "create it with CFO(lexico_objectives=...)."
                 )
-            lexico_metric_and_mode = _lexico_metric_and_mode(metric, mode, configured_searcher, lexico_objectives)
+            lexico_metric_and_mode = _lexico_metric_and_mode(
+                metric, mode, configured_searcher, lexico_objectives, attached=True
+            )
         elif configured_objectives != lexico_objectives:
             raise ValueError("lexico_objectives differs from the lexico_objectives of search_alg.")
         if lexico_metric_and_mode is not None:
@@ -865,10 +873,9 @@ def run(
                     "training_iteration is reserved for framework progress; choose a different objective name."
                 )
             current_mode = configured_searcher.mode or configured_searcher._ls.mode
-            if (
-                getattr(configured_searcher, "_result", None)
-                or getattr(configured_searcher, "_trial_proposed_by", None)
-            ) and (used_metric != configured_searcher.metric or used_mode not in (None, current_mode)):
+            if configured_searcher._has_run_trials() and (
+                used_metric != configured_searcher.metric or used_mode not in (None, current_mode)
+            ):
                 # set_search_properties would restart the search and drop the results it has
                 raise ValueError(
                     f"search_alg has already run trials with metric {configured_searcher.metric!r} and mode "

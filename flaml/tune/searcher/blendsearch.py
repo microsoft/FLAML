@@ -879,6 +879,13 @@ class BlendSearch(Searcher):
                 config[INCUMBENT_RESULT] = choice_thread.best_result
         return config
 
+    def _has_run_trials(self):
+        """Whether a trial is pending or has a result, not counting configs rejected by config_constraints."""
+        if getattr(self, "_trial_proposed_by", None):
+            return True
+        rejected = getattr(self, "_config_constraint_signatures", ())
+        return any(result and signature not in rejected for signature, result in getattr(self, "_result", {}).items())
+
     def _violate_config_constriants(self, config, config_signature):
         """check if config violates config constraints.
         If so, set the result to worst and return True.
@@ -902,6 +909,8 @@ class BlendSearch(Searcher):
                     self._metric: np.inf * self._ls.metric_op,
                     "time_total_s": 1,
                 }
+                # these entries are not evaluations, see _has_run_trials
+                self.__dict__.setdefault("_config_constraint_signatures", set()).add(config_signature)
                 return True
         return False
 

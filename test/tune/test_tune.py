@@ -503,6 +503,35 @@ def _test_xgboost_bohb():
     _test_xgboost("BOHB")
 
 
+def test_config_rejected_by_config_constraints_is_not_a_trial():
+    from flaml import tune
+
+    space = {"x": tune.uniform(-10, 10)}
+    lexico = {"metrics": ["f1", "f2"], "modes": ["min", "min"], "tolerances": {"f1": 0}, "targets": {"f1": 0}}
+    for kwargs in [{}, {"metric": "f2"}]:
+        searcher = CFO(
+            metric="f1",
+            mode="min",
+            space=space,
+            low_cost_partial_config={"x": -10.0},
+            config_constraints=[(lambda config: config["x"], ">=", 0)],
+        )
+        # the low-cost start point x=-10 violates the config constraint, so it is rejected without a trial
+        assert searcher.suggest("t0") is None
+        assert searcher._result and not searcher._trial_proposed_by
+        tune.run(
+            lambda config: {"f1": 0.0, "f2": (config["x"] - 7) ** 2},
+            config=space,
+            search_alg=searcher,
+            lexico_objectives=lexico,
+            num_samples=3,
+            use_ray=False,
+            **kwargs,
+        )
+        assert searcher.lexico_objectives is not None
+        assert searcher.metric == kwargs.get("metric", "f1")
+
+
 def test_lexico_objectives_given_to_tune_run_reach_the_searcher():
     from flaml import BlendSearch, tune
     from flaml.tune.searcher.cfo_cat import CFOCat
@@ -612,6 +641,14 @@ def test_lexico_objectives_given_to_tune_run_reach_the_searcher():
             **kwargs,
         )
         assert (own.metric, own.mode) == ("loss", expected_mode)
+    # when tune.run attaches its objectives, a searcher metric that isn't an objective is replaced by the
+    # first objective, so the evaluation only needs to report the objectives; an objective is kept
+    for metric, expected in [("loss", ("f1", "min")), ("f2", ("f2", "min"))]:
+        attached = CFO(metric=metric, mode="min", low_cost_partial_config={"x": -10.0})
+        run(attached, lexico())
+        assert (attached.metric, attached.mode) == expected
+    with pytest.raises(ValueError, match="metric 'loss' is not one of the lexico_objectives"):
+        run(CFO(metric="loss", mode="min", low_cost_partial_config={"x": -10.0}), lexico(), metric="loss")
 
     # running a used searcher again, with the same objectives or none, doesn't reset it
     for objectives, metric in [(lexico(), "f2"), (None, "f1"), (lexico(), None)]:
