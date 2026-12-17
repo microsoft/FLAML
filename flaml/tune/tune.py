@@ -738,8 +738,8 @@ def run(
             mode, will be invalid, and flaml's tune uses CFO as the `search_alg`. A given `search_alg` object
             must be a CFO or a CFO subclass: the lexico_objectives are passed to one that has none and has not
             run trials yet, and must match the lexico_objectives of one that has them. When lexico_objectives
-            is None, those of a given CFO or CFO subclass are used. A searcher with its own metric keeps its metric and mode
-            when neither is given. A given `metric` must be one of the objectives or the searcher's own
+            is None, those of a given CFO or CFO subclass are used. A searcher with its own metric keeps its
+            metric and mode when neither is given. A given `metric` must be one of the objectives or the searcher's own
             metric, and its mode is taken from the objectives; a `mode` that differs from the objective's
             mode of the metric used raises ValueError.
             This dictionary shall contain the following fields of key-value pairs:
