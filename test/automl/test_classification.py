@@ -463,12 +463,15 @@ def test_logistic_regression_custom_alpha(estimator, tune_alpha):
 
         automl.add_learner(estimator, CustomLR)
     alpha = tune.uniform(0.1, 0.5) if tune_alpha else 0.25
+    custom_hp = {"alpha": {"domain": alpha}}
+    if estimator == "custom_lr":
+        custom_hp.update(penalty={"domain": "l2"}, l1_ratio={"domain": tune.uniform(0.0, 1.0)})
     automl.fit(
         X_train=X,
         y_train=y,
         task="classification",
         estimator_list=[estimator],
-        custom_hp={estimator: {"alpha": {"domain": alpha}}},
+        custom_hp={estimator: custom_hp},
         max_iter=2,
         eval_method="holdout",
         mlflow_logging=False,
@@ -477,6 +480,10 @@ def test_logistic_regression_custom_alpha(estimator, tune_alpha):
     assert "C" not in automl.search_space
     assert "C" not in automl.best_config
     assert automl.model.estimator.alpha == automl.best_config["alpha"]
+    if estimator == "custom_lr":
+        assert "l1_ratio" not in automl.search_space
+        assert "l1_ratio" not in automl.best_config
+        assert automl.model.estimator.l1_ratio == 0.0
     if tune_alpha:
         assert 0.1 <= automl.best_config["alpha"] <= 0.5
         assert automl.modelcount == 2

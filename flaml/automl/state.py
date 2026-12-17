@@ -100,12 +100,22 @@ class SearchState:
         if custom_hp is not None:
             search_space.update(custom_hp)
         logistic_alpha = False
-        if search_space.get("alpha", {}).get("domain") is not None:
+        fixed_penalty = False
+        if "alpha" in search_space or "penalty" in search_space:
             from flaml.automl.model import _SKLEARN_RELEASE, LRL1Classifier, LRL2Classifier
             from flaml.config import RANDOM_SEED
             from flaml.tune.space import sample
 
-            logistic_alpha = _SKLEARN_RELEASE >= (1, 10) and issubclass(learner_class, (LRL1Classifier, LRL2Classifier))
+            logistic = issubclass(learner_class, (LRL1Classifier, LRL2Classifier))
+            penalty = search_space.get("penalty", {}).get("domain")
+            fixed_penalty = logistic and _SKLEARN_RELEASE >= (1, 8) and penalty in ("l1", "l2")
+            if fixed_penalty:
+                # The penalty determines the ratio, but not the regularization strength.
+                search_space.pop("l1_ratio", None)
+                search_space["penalty"] = {**search_space["penalty"], "init_value": penalty}
+            logistic_alpha = (
+                logistic and _SKLEARN_RELEASE >= (1, 10) and search_space.get("alpha", {}).get("domain") is not None
+            )
             if logistic_alpha:
                 search_space.pop("C", None)
                 # Replace C's initial point so search and retraining never start with an empty config.
@@ -129,6 +139,10 @@ class SearchState:
 
         def normalize_starting_point(point):
             point = AutoMLState.sanitize(point)
+            if fixed_penalty:
+                point.setdefault("penalty", penalty)
+                if point["penalty"] in ("l1", "l2"):
+                    point.pop("l1_ratio", None)
             if logistic_alpha:
                 c = point.pop("C", None)
                 if "alpha" not in point and isinstance(c, (int, float, np.integer, np.floating)) and c > 0:
