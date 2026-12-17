@@ -146,9 +146,11 @@ class SearchState:
                 if point["penalty"] in ("l1", "l2"):
                     point.pop("l1_ratio", None)
             if logistic_alpha:
-                c = point.pop("C", None)
-                if "alpha" not in point and isinstance(c, (int, float, np.integer, np.floating)) and c > 0:
-                    point["alpha"] = 1.0 / c
+                if "C" in point:
+                    c = point.pop("C")
+                    if not isinstance(c, (int, float, np.integer, np.floating)) or not c > 0:
+                        raise ValueError("C must be positive.")
+                    point.setdefault("alpha", 1.0 / c)
                 point.setdefault("alpha", alpha["init_value"])
             elif logistic_c and "alpha" in point:
                 strength = point.pop("alpha")
@@ -173,9 +175,7 @@ class SearchState:
                     raise ValueError(f"AutoFE starting choices are incompatible with force mode: {invalid}")
             return point
 
-        def valid_or_replay(point, index):
-            if self.valid_starting_point(point, search_space):
-                return True
+        def valid_or_replay(point, index, validate=True):
             # Replay zero or very weak regularization without widening the optimizer's C domain.
             if (
                 logistic_c
@@ -186,9 +186,10 @@ class SearchState:
                 c = point.get("C")
                 if isinstance(c, (int, float, np.integer, np.floating)) and c > c_domain.upper:
                     other = {k: v for k, v in point.items() if k != "C"}
-                    if self.valid_starting_point(other, search_space):
+                    if not validate or self.valid_starting_point(other, search_space):
                         self.replay_points[index] = point
-            return False
+                    return False
+            return not validate or self.valid_starting_point(point, search_space)
 
         if isinstance(starting_point, dict):
             starting_point = normalize_starting_point(starting_point)
@@ -199,12 +200,12 @@ class SearchState:
                 starting_point = None
         elif isinstance(starting_point, list):
             starting_point = [normalize_starting_point(x) for x in starting_point]
-            if max_iter > len(starting_point):
-                # If the number of starting points is no smaller than max iter, avoid the checking
+            if max_iter > len(starting_point) or (logistic_c and max_iter > 1):
+                # Even when no tuning remains, exceptional points must not seed the parallel optimizer.
                 starting_point_len = len(starting_point)
                 accepted = []
                 for point in starting_point:
-                    if valid_or_replay(point, len(accepted) + len(self.replay_points)):
+                    if valid_or_replay(point, len(accepted) + len(self.replay_points), max_iter > starting_point_len):
                         accepted.append(point)
                 starting_point = accepted
                 if starting_point_len > len(starting_point) + len(self.replay_points):
