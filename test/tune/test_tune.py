@@ -575,6 +575,7 @@ def test_metric_constraint_violations_of_special_values():
 
 def test_large_constraint_violation_is_not_penalized_more_than_a_missing_value():
     from flaml import tune
+    from flaml.tune.searcher.blendsearch import PENALTY
 
     def lagrange(*reports, constraint=("model_bytes", "<=", 1e9)):
         searcher = CFO(
@@ -597,10 +598,14 @@ def test_large_constraint_violation_is_not_penalized_more_than_a_missing_value()
     # the product of the coefficient and the violation overflows to inf for these
     huge = lagrange({"model_bytes": sys.float_info.max})
     huge_ge = lagrange({"score": -sys.float_info.max}, constraint=("score", ">=", 1.0))
-    after_huge = lagrange({"model_bytes": sys.float_info.max}, {"model_bytes": 2e9})
+    # a feasible result first resets the coefficient to 1, so that it grows with the huge violation
+    after_huge = lagrange({"model_bytes": 0.0}, {"model_bytes": sys.float_info.max}, {"model_bytes": 2e9})
     for value in (huge, huge_ge, after_huge):
         assert np.isfinite(value)
         assert 0 < value <= missing
+    # a tiny violation keeps its tiny penalty: the initial coefficient times the violation
+    tiny = lagrange({"c": 1e-300}, constraint=("c", "<=", 0.0))
+    assert math.isclose(tiny, PENALTY * 1e-300, rel_tol=1e-9, abs_tol=0)
 
 
 def test_metric_constraints_must_match_search_alg():

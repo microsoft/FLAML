@@ -539,7 +539,12 @@ class BlendSearch(Searcher):
                         # add penalty term to the metric; it grows with the violation but never
                         # exceeds the term for a missing or infinite value, also when the product overflows
                         term = self._metric_constraint_penalty[i] * violation
-                        objective += self.penalty**2 / (1 + self.penalty**2 / term) * self._ls.metric_op
+                        cap = self.penalty**2
+                        if term <= cap:
+                            # this form keeps a tiny term, for which cap / term would overflow
+                            objective += term / (1 + term / cap) * self._ls.metric_op
+                        else:
+                            objective += cap / (1 + cap / term) * self._ls.metric_op
                         if self._metric_constraint_penalty[i] < self.penalty:
                             self._metric_constraint_penalty[i] += violation
                     else:
