@@ -133,8 +133,7 @@ class SearchState:
                 c = point.pop("C", None)
                 if "alpha" not in point and isinstance(c, (int, float, np.integer, np.floating)) and c > 0:
                     point["alpha"] = 1.0 / c
-                if "alpha" not in point or not self.valid_starting_point_one_dim(point["alpha"], alpha["domain"]):
-                    point["alpha"] = alpha["init_value"]
+                point.setdefault("alpha", alpha["init_value"])
             disabled = [name for name in point if name.startswith("fe.") and name not in search_space]
             if disabled:
                 logger.warning(
