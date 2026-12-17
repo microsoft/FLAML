@@ -571,6 +571,51 @@ def test_logistic_regression_replay_alpha_in_default_search(as_list, point, max_
     assert point == original
 
 
+@pytest.mark.parametrize("outcome", ["success", "rejected", "error"])
+def test_logistic_replay_respects_trial_settings(monkeypatch, outcome):
+    from flaml.automl.model import _SKLEARN_RELEASE, LRL1Classifier
+
+    if _SKLEARN_RELEASE < (1, 10):
+        pytest.skip("LogisticRegression added alpha in scikit-learn 1.10")
+
+    class CustomLR(LRL1Classifier):
+        @classmethod
+        def size(cls, config):
+            return 100 if outcome == "rejected" and config["C"] == np.inf else 1
+
+    trials = []
+    run = tune.run
+
+    def record_trial(*args, **kwargs):
+        analysis = run(*args, **kwargs)
+        if analysis.trials:
+            trial = analysis.trials[-1]
+            trials.append(trial.config)
+            if outcome == "error" and len(trials) == 1:
+                trial.set_status("ERROR")
+        return analysis
+
+    monkeypatch.setattr(tune, "run", record_trial)
+    automl = AutoML()
+    automl.add_learner("custom_lr", CustomLR)
+    X, y = load_breast_cancer(return_X_y=True)
+    automl.fit(
+        X_train=X,
+        y_train=y,
+        task="classification",
+        estimator_list=["custom_lr"],
+        custom_hp={"custom_lr": {"class_weight": {"domain": "balanced"}}},
+        starting_points={"custom_lr": {"alpha": 0.0, "FLAML_sample_size": 50}},
+        max_iter=2,
+        eval_method="holdout",
+        mem_thres=10,
+        mlflow_logging=False,
+    )
+    assert [trial["C"] for trial in trials] == ([1.0] if outcome == "rejected" else [np.inf, 1.0])
+    assert all(trial["class_weight"] == "balanced" and trial["FLAML_sample_size"] == 50 for trial in trials)
+    assert all(np.isfinite(point["C"]) for point in automl.points_to_evaluate)
+
+
 @pytest.mark.parametrize("as_list", [False, True])
 def test_logistic_regression_single_fit_penalty_override(as_list):
     from flaml.automl.model import _SKLEARN_RELEASE

@@ -1560,9 +1560,8 @@ class AutoML(BaseEstimator):
         """
         points = []
         for estimator in self.estimator_list:
-            state = self._search_states[estimator]
-            for point in state.replay_points + state.init_config:
-                config = point.copy()
+            configs = self._search_states[estimator].init_config
+            for config in configs:
                 config["learner"] = estimator
                 if len(self.estimator_list) > 1:
                     points.append({"ml": config})
@@ -3292,6 +3291,7 @@ class AutoML(BaseEstimator):
                 or self._search_states[self.best_estimator].sample_size < self._state.data_size[0]
                 else time_left - est_retrain_time
             )
+            replay = search_state.replay_points.pop(0) if search_state.replay_points else None
             if not search_state.search_alg:
                 search_state.training_function = partial(
                     AutoMLState._compute_with_config_base,
@@ -3332,8 +3332,16 @@ class AutoML(BaseEstimator):
                 time_budget_s = (
                     min(budget_left, self._state.train_time_limit or np.inf) if self._state.time_budget >= 0 else None
                 )
-                if self._hpo_method in ("bs", "cfo", "grid", "cfocat", "random"):
-                    algo = SearchAlgo(
+                if replay is not None or self._hpo_method in ("bs", "cfo", "grid", "cfocat", "random"):
+                    # Fix only the exceptional strength. Use the learner's normal sampling and constraints.
+                    search_cls = SearchAlgo
+                    if replay is not None:
+                        from flaml import CFO
+
+                        search_cls = CFO
+                        search_space = {**search_space, "C": replay["C"]}
+                        points_to_evaluate = [replay]
+                    algo = search_cls(
                         metric="val_loss",
                         mode="min",
                         space=search_space,
@@ -3346,7 +3354,7 @@ class AutoML(BaseEstimator):
                         config_constraints=[(learner_class.size, "<=", self._mem_thres)],
                         metric_constraints=self.metric_constraints,
                         seed=self._seed,
-                        allow_empty_config=True,
+                        allow_empty_config=replay is None,
                         time_budget_s=time_budget_s,
                         num_samples=self._max_iter,
                     )
@@ -3380,20 +3388,9 @@ class AutoML(BaseEstimator):
                         metric_target=self._state.best_loss,
                     )
             start_run_time = time.time()
-            # Do not initialize local search at a replay point outside the learner's bounds.
-            trial = {"search_alg": search_state.search_alg}
-            if search_state.total_iter < len(search_state.replay_points):
-                trial = {
-                    "search_alg": "CFO",
-                    "config": search_state.replay_points[search_state.total_iter].copy(),
-                    "metric": "val_loss",
-                    "mode": "min",
-                    "config_constraints": [(search_state.learner_class.size, "<=", self._mem_thres)],
-                    "metric_constraints": self.metric_constraints,
-                }
             analysis = tune.run(
                 search_state.training_function,
-                **trial,
+                search_alg=search_state.search_alg,
                 time_budget_s=time_budget_s,
                 verbose=max(self.verbose - 3, 0),
                 use_ray=False,
@@ -3402,7 +3399,10 @@ class AutoML(BaseEstimator):
                 mlflow_exp_name=self._mlflow_exp_name,
                 automl_info=(0,),  # pass automl info to tune.run
                 extra_tag=self.autolog_extra_tag,
+                **({"max_failure": 1} if replay is not None else {}),
             )
+            if replay is not None:
+                search_state.search_alg = None
             time_used = time.time() - start_run_time
             better = False
             (
@@ -3512,7 +3512,7 @@ class AutoML(BaseEstimator):
                         logger.warning("Stopping search as early_stop is set to True.")
                         break
                     self._warn_threshold *= 10
-            elif analysis.trials and getattr(analysis.trials[-1], "status", None) == "ERROR":
+            elif replay is not None or (analysis.trials and getattr(analysis.trials[-1], "status", None) == "ERROR"):
                 logger.info(f"Trial failed for learner {estimator}; continuing its remaining configurations.")
             else:
                 logger.info(f"stop trying learner {estimator}")
