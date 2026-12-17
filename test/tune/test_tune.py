@@ -571,6 +571,10 @@ def test_metric_constraint_violations_of_special_values():
     assert _metric_constraint_violations({"p": np.array(0.25)}, [("p", "<=", 0.5)]) == [-0.25]
     # a 0-d array threshold is read like a 0-d array value
     assert _metric_constraint_violations({"p": 0.25}, [("p", "<=", np.array(0.5))]) == [-0.25]
+    # a violation that rounds to zero as a float still counts
+    assert _metric_constraint_violations({"p": float(2**60)}, [("p", ">=", 2**60 + 1)])[0] > 0
+    assert _metric_constraint_violations({"p": float(2**60)}, [("p", "<=", 2**60 - 1)])[0] > 0
+    assert _metric_constraint_violations({"p": float(2**60)}, [("p", "<=", 2**60 + 1)])[0] <= 0
 
 
 def test_large_constraint_violation_is_not_penalized_more_than_a_missing_value():

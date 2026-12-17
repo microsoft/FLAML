@@ -1,6 +1,7 @@
 """Shared score eligibility and lexicographic comparison rules."""
 
 import math
+import sys
 from numbers import Number
 
 import numpy as np
@@ -65,7 +66,15 @@ def _metric_constraint_violations(result, metric_constraints):
             # also for an infinite threshold, where value - threshold is NaN
             violations.append(0)
         else:
-            violations.append((value - threshold) * (1 if sign == "<=" else -1))
+            # whether the constraint holds comes from the exact comparison, the difference only
+            # gives the size, which can round to zero as a float
+            holds = value <= threshold if sign == "<=" else value >= threshold
+            violation = float((value - threshold) * (1 if sign == "<=" else -1))
+            if holds:
+                violations.append(min(violation, 0))
+            else:
+                # e.g. float(2**60) against 2**60 + 1
+                violations.append(max(violation, sys.float_info.min))
     return violations
 
 
