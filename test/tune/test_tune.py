@@ -533,14 +533,21 @@ def test_lexico_objectives_given_to_tune_run_reach_the_searcher():
     late = CFO(space=space, low_cost_partial_config={"x": -10.0})
     assert f2_values(run(late, lexico())) == expected
     assert late._ls.lexico_objectives["metrics"] == ["f1", "f2"]
-    # so does a wrapped searcher, and the metric and mode come from the first objective
+    # so does a wrapped searcher; a given metric is used, with the mode of that objective
     wrapped = CFO(low_cost_partial_config={"x": -10.0})
-    run(ConcurrencyLimiter(wrapped, max_concurrent=1), lexico(("max", "min")), metric="f2", mode="min")
+    run(ConcurrencyLimiter(wrapped, max_concurrent=1), lexico(("max", "min")), metric="f2")
+    assert (wrapped.metric, wrapped.mode) == ("f2", "min")
+    # without a metric, the first objective and its mode
+    wrapped = CFO(low_cost_partial_config={"x": -10.0})
+    run(ConcurrencyLimiter(wrapped, max_concurrent=1), lexico(("max", "min")))
     assert (wrapped.metric, wrapped.mode) == ("f1", "max")
     assert wrapped._ls.lexico_objectives["modes"] == ["max", "min"]
     # without lexico_objectives in tune.run, those of the searcher rank the trials
-    analysis = run(CFO(low_cost_partial_config={"x": -10.0}, lexico_objectives=lexico()), None)
+    ranking = CFO(low_cost_partial_config={"x": -10.0}, lexico_objectives=lexico())
+    analysis = run(ranking, None)
     assert f2_values(analysis) == expected and analysis.best_result["f2"] == min(expected)
+    # the analysis reads the searcher's own dict, so it sees tolerances the search sees
+    assert analysis.lexico_objectives is ranking.lexico_objectives
     # also those of a CFO subclass
     cat = CFOCat(low_cost_partial_config={"x": -10.0}, lexico_objectives=lexico())
     analysis = run(cat, None)
@@ -614,6 +621,28 @@ def test_lexico_objectives_given_to_tune_run_reach_the_searcher():
         run(used, objectives, **({"metric": metric} if metric else {}))
         assert used._search_thread_pool is pool
         assert used.metric == (metric or "f1")
+    # also when tune.run gives the objectives and the same non-first metric on both calls
+    for kwargs in [{"metric": "f2", "mode": "min"}, {"metric": "f2"}, {}]:
+        used = CFO(low_cost_partial_config={"x": -10.0})
+        run(used, lexico(), **kwargs)
+        pool, first_results = used._search_thread_pool, dict(used._result)
+        run(used, lexico(), **kwargs)
+        assert used._search_thread_pool is pool
+        assert first_results.items() <= used._result.items()
+        assert used.metric == kwargs.get("metric", "f1")
+    # a used searcher whose metric or mode would change raises instead of restarting its search
+    used = CFO(metric="f1", space=space, low_cost_partial_config={"x": -10.0}, lexico_objectives=lexico(("max", "min")))
+    config = used.suggest("t0")
+    used.on_trial_complete("t0", {"f1": 0.0, "f2": 1.0, "config": config})
+    pool = used._search_thread_pool
+    with pytest.raises(ValueError, match="restarts the search"):
+        run(used, None)
+    with pytest.raises(ValueError, match="restarts the search"):
+        run(used, None, metric="f2")
+    assert used._search_thread_pool is pool
+    # the metric tune.run would use can't be training_iteration
+    with pytest.raises(ValueError, match="training_iteration is reserved"):
+        run(CFO(metric="training_iteration", lexico_objectives={"metrics": ["f1", "training_iteration"]}), None)
 
     used = CFO(low_cost_partial_config={"x": -10.0})
     run(used, None, metric="f2", mode="min")
