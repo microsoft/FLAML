@@ -485,6 +485,25 @@ def test_logistic_regression_custom_alpha(estimator, tune_alpha):
         assert automl.modelcount == 1
 
 
+@pytest.mark.parametrize("point, expected", [({}, 0.2), ({"C": 4.0}, 0.25), ({"C": 4.0, "alpha": 0.4}, 0.4)])
+def test_logistic_regression_alpha_starting_point(monkeypatch, point, expected):
+    import flaml.automl.model as model_module
+    from flaml.automl.state import SearchState
+    from flaml.automl.task.factory import task_factory
+
+    monkeypatch.setattr(model_module, "_SKLEARN_RELEASE", (1, 10))
+    state = SearchState(
+        LRL2Classifier,
+        data=np.zeros((10, 2)),
+        task=task_factory("binary"),
+        custom_hp={"alpha": {"domain": tune.uniform(0.1, 0.5), "low_cost_init_value": 0.2}},
+        starting_point=point,
+        max_iter=1,
+        budget=-1,
+    )
+    assert state.init_config == [{"alpha": expected}]
+
+
 @pytest.mark.usefixtures("unlimited_lrl2")
 @pytest.mark.parametrize(
     "estimator",

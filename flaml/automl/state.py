@@ -111,12 +111,11 @@ class SearchState:
                 # Replace C's initial point so search and retraining never start with an empty config.
                 alpha = search_space["alpha"].copy()
                 domain = alpha["domain"]
-                if "init_value" not in alpha:
-                    alpha["init_value"] = (
-                        domain.sample(random_state=RANDOM_SEED) if isinstance(domain, sample.Domain) else domain
-                    )
                 if not isinstance(domain, sample.Domain):
-                    alpha.setdefault("low_cost_init_value", domain)
+                    alpha["init_value"] = alpha["low_cost_init_value"] = domain
+                elif alpha.get("init_value") is None:
+                    initial = alpha.get("low_cost_init_value")
+                    alpha["init_value"] = initial if initial is not None else domain.sample(random_state=RANDOM_SEED)
                 search_space["alpha"] = alpha
         if not feature_space:
             search_space = {name: space for name, space in search_space.items() if not name.startswith("fe.")}
@@ -131,8 +130,11 @@ class SearchState:
         def normalize_starting_point(point):
             point = AutoMLState.sanitize(point)
             if logistic_alpha:
-                point.pop("C", None)
-                point.setdefault("alpha", search_space["alpha"]["init_value"])
+                c = point.pop("C", None)
+                if "alpha" not in point and isinstance(c, (int, float, np.integer, np.floating)) and c > 0:
+                    point["alpha"] = 1.0 / c
+                if "alpha" not in point or not self.valid_starting_point_one_dim(point["alpha"], alpha["domain"]):
+                    point["alpha"] = alpha["init_value"]
             disabled = [name for name in point if name.startswith("fe.") and name not in search_space]
             if disabled:
                 logger.warning(
