@@ -3278,7 +3278,9 @@ class AutoML(BaseEstimator):
         est_retrain_time = next_trial_time = 0
         best_config_sig = None
         better = True  # whether we find a better model in one trial
-        for self._track_iter in range(self._max_iter):
+        iteration = 0
+        while iteration < self._max_iter:
+            self._track_iter = iteration
             if self._estimator_index is None:
                 estimator = self._active_estimators[0]
             else:
@@ -3365,7 +3367,7 @@ class AutoML(BaseEstimator):
                         config_constraints=[(learner_class.size, "<=", self._mem_thres)],
                         metric_constraints=self.metric_constraints,
                         seed=self._seed,
-                        allow_empty_config=replay is None,
+                        allow_empty_config=replay is None and not search_state.replay_points,
                         time_budget_s=time_budget_s,
                         num_samples=self._max_iter,
                     )
@@ -3415,6 +3417,9 @@ class AutoML(BaseEstimator):
             )
             if replay is not None:
                 search_state.search_alg = normal_search
+            # A rejected seed advances the finite replay schedule, not the model budget.
+            if analysis.trials or (replay is None and not search_state.replay_points):
+                iteration += 1
             time_used = time.time() - start_run_time
             better = False
             (

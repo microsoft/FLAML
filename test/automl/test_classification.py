@@ -590,7 +590,9 @@ def test_logistic_alpha_rejects_invalid_c(monkeypatch, c):
         )
 
 
-@pytest.mark.parametrize("outcome", ["success", "rejected", "error", "mixed", "exhausted", "reject_first"])
+@pytest.mark.parametrize(
+    "outcome", ["success", "rejected", "error", "mixed", "exhausted", "reject_first", "reject_two"]
+)
 def test_logistic_replay_respects_trial_settings(monkeypatch, outcome):
     from flaml.automl.model import _SKLEARN_RELEASE, LRL1Classifier
 
@@ -600,7 +602,9 @@ def test_logistic_replay_respects_trial_settings(monkeypatch, outcome):
     class CustomLR(LRL1Classifier):
         @classmethod
         def size(cls, config):
-            if outcome == "reject_first" and np.isclose(config["C"], 2.0):
+            if outcome in ("reject_first", "reject_two") and np.isclose(config["C"], 2.0):
+                return 100
+            if outcome == "reject_two" and np.isclose(config["C"], 3.0):
                 return 100
             return 100 if outcome == "rejected" and config["C"] == np.inf else 1
 
@@ -635,7 +639,7 @@ def test_logistic_replay_respects_trial_settings(monkeypatch, outcome):
     if outcome == "mixed":
         hp["fit_intercept"] = {"domain": tune.choice([True, False]), "cat_hp_cost": [2, 1]}
         points = [{"C": 2.0}, points, {"C": 3.0}]
-    elif outcome == "exhausted":
+    elif outcome in ("exhausted", "reject_two"):
         points = [{"C": 2.0}, {"C": 3.0}, points]
     elif outcome == "reject_first":
         points = [{"C": 2.0}, points, {"C": 3.0}]
@@ -646,7 +650,7 @@ def test_logistic_replay_respects_trial_settings(monkeypatch, outcome):
         estimator_list=["custom_lr"],
         custom_hp={"custom_lr": hp},
         starting_points={"custom_lr": points},
-        max_iter=4 if isinstance(points, list) else 2,
+        max_iter=4 if outcome in ("mixed", "exhausted", "reject_first") else 2,
         eval_method="holdout",
         mem_thres=10,
         mlflow_logging=False,
@@ -657,8 +661,14 @@ def test_logistic_replay_respects_trial_settings(monkeypatch, outcome):
         assert [trial["C"] for trial in trials[:2]] == pytest.approx([2.0, np.inf])
     elif outcome == "reject_first":
         assert [trial["C"] for trial in trials[:2]] == pytest.approx([np.inf, 3.0])
+    elif outcome == "reject_two":
+        assert automl.config_history[0][1]["C"] == np.inf
+        assert automl.model is not None
+    elif outcome == "rejected":
+        assert trials[0]["C"] == 1.0
+        assert len(trials) == 2
     else:
-        assert [trial["C"] for trial in trials] == ([1.0] if outcome == "rejected" else [np.inf, 1.0])
+        assert [trial["C"] for trial in trials] == [np.inf, 1.0]
     assert all(trial["class_weight"] == "balanced" and trial["FLAML_sample_size"] == 50 for trial in trials[:2])
     assert all(np.isfinite(point["C"]) for point in automl.points_to_evaluate)
 
