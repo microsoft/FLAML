@@ -356,7 +356,7 @@ Related arguments:
 - `time_budget_s`: The time budget in seconds.
 - `num_samples`: An integer of the number of configs to try.
 - `config_constraints` (optional): A list of config constraints to be satisfied.
-- `metric_constraints` (optional): A list of metric constraints to be satisfied. e.g., `['precision', '>=', 0.9]`.
+- `metric_constraints` (optional): A list of metric constraints to be satisfied. e.g., `[("precision", ">=", 0.9)]`.
 
 The third step is to specify constraints of the tuning task. One notable property of `flaml.tune` is that it is able to finish the tuning process (obtaining good results) within a required resource constraint. A user can either provide the resource constraint in terms of wall-clock time (in seconds) through the argument `time_budget_s`, or in terms of the number of trials through the argument `num_samples`. The following example shows three use cases:
 

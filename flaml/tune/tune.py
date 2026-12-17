@@ -743,7 +743,7 @@ def run(
             needed for a config.
             It is used to skip configs which do not fit in memory.
         metric_constraints: A list of metric constraints to be satisfied.
-            e.g., `['precision', '>=', 0.9]`. The sign can be ">=" or "<=".
+            e.g., `[("precision", ">=", 0.9)]`. The sign can be ">=" or "<=".
             A nested metric is named by its keys joined with "/", e.g., "val/precision".
             A trial that reports NaN for a constrained metric, or no numeric value for it,
             doesn't satisfy the constraint, so a metric that is never reported makes every

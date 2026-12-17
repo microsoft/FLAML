@@ -390,7 +390,7 @@ def test_run_training_function_return_value():
     )
 
 
-def test_best_result_respects_metric_constraints(caplog, monkeypatch):
+def test_best_result_respects_metric_constraints(caplog):
     from flaml import tune
 
     def evaluate(config):
@@ -433,8 +433,6 @@ def test_best_result_respects_metric_constraints(caplog, monkeypatch):
         num_samples=2,
         metric_constraints=[("margin", ">=", 0)],
     )
-    # the flaml logger doesn't propagate to the root logger that caplog reads
-    monkeypatch.setattr(logging.getLogger("flaml"), "propagate", True)
     with caplog.at_level(logging.WARNING, logger="flaml.tune.analysis"):
         assert analysis.best_config["x"] == -3.0
     assert "Could not find best trial" not in caplog.text
@@ -590,10 +588,11 @@ def test_large_constraint_violation_is_not_penalized_more_than_a_missing_value()
         return result["loss_lagrange"]
 
     small = lagrange({"model_bytes": 1e9 + 1})
-    large = lagrange({"model_bytes": 5e10})
+    large = lagrange({"model_bytes": 2e10})
+    larger = lagrange({"model_bytes": 5e10})
     infinite = lagrange({"model_bytes": float("inf")})
     missing = lagrange({})
-    assert 0 < small < large == infinite == missing
+    assert 0 < small < large < larger < infinite == missing
 
 
 def test_metric_constraints_must_match_search_alg():
@@ -640,6 +639,7 @@ def test_metric_constraints_must_match_search_alg():
     "constraint, message",
     [
         (("loss", "=>", 0), "must be '<=' or '>='"),
+        (("loss", "<="), r"must be a \(metric, sign, threshold\) tuple"),
         (("loss", "<=", float("nan")), "must be a number other than NaN"),
         (("loss", "<=", "1"), "must be a number other than NaN"),
     ],

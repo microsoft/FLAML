@@ -116,7 +116,7 @@ class BlendSearch(Searcher):
                 needed for a config.
                 It is used to skip configs which do not fit in memory.
             metric_constraints: A list of metric constraints to be satisfied.
-                E.g., `['precision', '>=', 0.9]`. The sign can be ">=" or "<=".
+                E.g., `[("precision", ">=", 0.9)]`. The sign can be ">=" or "<=".
                 A nested metric is named by its keys joined with "/", e.g., "val/precision".
                 A trial that reports NaN for a constrained metric, or no numeric value for it,
                 is treated as violating the constraint.
@@ -536,10 +536,10 @@ class BlendSearch(Searcher):
                     violation = np.inf
                 if violation > 0:
                     if np.isfinite(violation):
-                        # add penalty term to the metric, at most the term for a missing or infinite value
-                        objective += (
-                            min(self._metric_constraint_penalty[i] * violation, self.penalty**2) * self._ls.metric_op
-                        )
+                        # add penalty term to the metric; it grows with the violation but stays below
+                        # the term for a missing or infinite value
+                        term = self._metric_constraint_penalty[i] * violation
+                        objective += term / (1 + term / self.penalty**2) * self._ls.metric_op
                         if self._metric_constraint_penalty[i] < self.penalty:
                             self._metric_constraint_penalty[i] += violation
                     else:
