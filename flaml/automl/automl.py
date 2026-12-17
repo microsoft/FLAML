@@ -2502,7 +2502,7 @@ class AutoML(BaseEstimator):
                     len(constraint) == 3
                     and constraint[1] in ("<=", ">=")
                     and isinstance(constraint[2], numbers.Real)
-                    and not np.isnan(constraint[2])
+                    and constraint[2] == constraint[2]  # False only for NaN
                 )
             except (TypeError, KeyError, IndexError):
                 valid = False

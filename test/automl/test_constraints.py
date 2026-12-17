@@ -1,3 +1,5 @@
+import re
+from fractions import Fraction
 from functools import partial
 from urllib.error import URLError
 
@@ -265,7 +267,8 @@ def test_invalid_metric_constraint_raises_before_training(hpo_method, constraint
 
     X = np.arange(40.0).reshape(-1, 1)
     y = np.tile([0, 1], 20)
-    with pytest.raises(ValueError, match="must be a \\(metric, sign, threshold\\) tuple"):
+    # A valid Fraction threshold before the invalid item must not hide it.
+    with pytest.raises(ValueError, match="must be a \\(metric, sign, threshold\\) tuple") as excinfo:
         AutoML().fit(
             X,
             y,
@@ -274,9 +277,30 @@ def test_invalid_metric_constraint_raises_before_training(hpo_method, constraint
             estimator_list=["lrl1"],
             hpo_method=hpo_method,
             max_iter=3,
-            metric_constraints=[("pred_time", "<=", 1), constraint],
+            metric_constraints=[("pred_time", "<=", Fraction(1, 2)), constraint],
         )
+    assert re.search(f"got {re.escape(repr(constraint))} in metric_constraints", str(excinfo.value))
     assert calls == []
+
+
+@pytest.mark.parametrize("threshold", [Fraction(9, 10), 10**20, np.float32(2.0)])
+def test_metric_constraint_accepts_any_real_threshold(threshold):
+    def metric(X_val, y_val, estimator, labels, X_train, y_train, *args, **kwargs):
+        return 0.0, {"m": 0.5}
+
+    X = np.arange(40.0).reshape(-1, 1)
+    y = np.tile([0, 1], 20)
+    automl = AutoML()
+    automl.fit(
+        X,
+        y,
+        task="classification",
+        metric=metric,
+        estimator_list=["lrl1"],
+        max_iter=2,
+        metric_constraints=[("m", "<=", threshold)],
+    )
+    assert automl.best_estimator == "lrl1"
 
 
 if __name__ == "__main__":
