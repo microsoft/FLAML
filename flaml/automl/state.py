@@ -99,6 +99,25 @@ class SearchState:
 
         if custom_hp is not None:
             search_space.update(custom_hp)
+        logistic_alpha = False
+        if "C" in search_space and search_space.get("alpha", {}).get("domain") is not None:
+            from flaml.automl.model import _SKLEARN_RELEASE, LRL1Classifier, LRL2Classifier
+            from flaml.config import RANDOM_SEED
+            from flaml.tune.space import sample
+
+            logistic_alpha = _SKLEARN_RELEASE >= (1, 10) and learner_class in (LRL1Classifier, LRL2Classifier)
+            if logistic_alpha:
+                del search_space["C"]
+                # Replace C's initial point so search and retraining never start with an empty config.
+                alpha = search_space["alpha"].copy()
+                domain = alpha["domain"]
+                if "init_value" not in alpha:
+                    alpha["init_value"] = (
+                        domain.sample(random_state=RANDOM_SEED) if isinstance(domain, sample.Domain) else domain
+                    )
+                if not isinstance(domain, sample.Domain):
+                    alpha.setdefault("low_cost_init_value", domain)
+                search_space["alpha"] = alpha
         if not feature_space:
             search_space = {name: space for name, space in search_space.items() if not name.startswith("fe.")}
         elif featurization == "force":
@@ -111,6 +130,9 @@ class SearchState:
 
         def normalize_starting_point(point):
             point = AutoMLState.sanitize(point)
+            if logistic_alpha:
+                point.pop("C", None)
+                point.setdefault("alpha", search_space["alpha"]["init_value"])
             disabled = [name for name in point if name.startswith("fe.") and name not in search_space]
             if disabled:
                 logger.warning(

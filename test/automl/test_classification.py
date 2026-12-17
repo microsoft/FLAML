@@ -448,26 +448,35 @@ def unlimited_lrl2(estimator, monkeypatch):
 
 @pytest.mark.usefixtures("unlimited_lrl2")
 @pytest.mark.parametrize("estimator", ["lrl1", "lrl2"])
-def test_logistic_regression_custom_alpha(estimator):
+@pytest.mark.parametrize("tune_alpha", [False, True])
+def test_logistic_regression_custom_alpha(estimator, tune_alpha):
     from flaml.automl.model import _SKLEARN_RELEASE
 
     if _SKLEARN_RELEASE < (1, 10):
         pytest.skip("LogisticRegression added alpha in scikit-learn 1.10")
     X, y = load_breast_cancer(return_X_y=True)
     automl = AutoML()
+    alpha = tune.uniform(0.1, 0.5) if tune_alpha else 0.25
     automl.fit(
         X_train=X,
         y_train=y,
         task="classification",
         estimator_list=[estimator],
-        custom_hp={estimator: {"alpha": {"domain": 0.25}}},
+        custom_hp={estimator: {"alpha": {"domain": alpha}}},
         max_iter=2,
         eval_method="holdout",
         mlflow_logging=False,
         n_jobs=1,
     )
-    assert automl.model.estimator.alpha == 0.25
-    assert "C" not in automl.model.params
+    assert "C" not in automl.search_space
+    assert "C" not in automl.best_config
+    assert automl.model.estimator.alpha == automl.best_config["alpha"]
+    if tune_alpha:
+        assert 0.1 <= automl.best_config["alpha"] <= 0.5
+        assert automl.modelcount == 2
+    else:
+        assert automl.best_config["alpha"] == alpha
+        assert automl.modelcount == 1
 
 
 @pytest.mark.usefixtures("unlimited_lrl2")
