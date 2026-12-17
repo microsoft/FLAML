@@ -7,6 +7,7 @@ from __future__ import annotations
 import inspect
 import json
 import logging
+import numbers
 import os
 import random
 import sys
@@ -2496,10 +2497,19 @@ class AutoML(BaseEstimator):
         train_time_limit = train_time_limit or self._settings.get("train_time_limit")
         self._metric_constraints = metric_constraints or self._settings.get("metric_constraints")
         for constraint in self._metric_constraints or ():
-            if len(constraint) != 3 or constraint[1] not in ("<=", ">="):
+            try:
+                valid = (
+                    len(constraint) == 3
+                    and constraint[1] in ("<=", ">=")
+                    and isinstance(constraint[2], numbers.Real)
+                    and not np.isnan(constraint[2])
+                )
+            except (TypeError, KeyError, IndexError):
+                valid = False
+            if not valid:
                 raise ValueError(
-                    f"Each metric constraint must be a (metric, sign, threshold) tuple with sign '<=' or '>=', "
-                    f"got {constraint!r}."
+                    "Each metric constraint must be a (metric, sign, threshold) tuple with sign '<=' or '>=' "
+                    f"and a numeric threshold other than NaN, got {constraint!r} in metric_constraints."
                 )
         if np.isfinite(pred_time_limit):
             self._metric_constraints.append(("pred_time", "<=", pred_time_limit))

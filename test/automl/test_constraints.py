@@ -252,7 +252,10 @@ def test_satisfies_metric_constraints(result, satisfied):
 
 
 @pytest.mark.parametrize("hpo_method", ["cfo", "optuna"])
-@pytest.mark.parametrize("constraint", [("val_loss", ">", 1), ("val_loss", "<=")])
+@pytest.mark.parametrize(
+    "constraint",
+    [("val_loss", ">", 1), ("val_loss", "<="), ("val_loss", "<=", "1"), ("val_loss", "<=", float("nan")), None, {}],
+)
 def test_invalid_metric_constraint_raises_before_training(hpo_method, constraint):
     calls = []
 
