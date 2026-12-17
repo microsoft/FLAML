@@ -600,9 +600,12 @@ def test_large_constraint_violation_is_not_penalized_more_than_a_missing_value()
     huge_ge = lagrange({"score": -sys.float_info.max}, constraint=("score", ">=", 1.0))
     # a feasible result first resets the coefficient to 1, so that it grows with the huge violation
     after_huge = lagrange({"model_bytes": 0.0}, {"model_bytes": sys.float_info.max}, {"model_bytes": 2e9})
+    # each product overflows, so each penalty reaches the missing-value term. For after_huge this
+    # shows that the coefficient grew: with a coefficient of 1, the last violation of 1e9 would give
+    # a penalty of about 1e9.
     for value in (huge, huge_ge, after_huge):
         assert np.isfinite(value)
-        assert 0 < value <= missing
+        assert value == missing
     # a tiny violation keeps its tiny penalty: the initial coefficient times the violation
     tiny = lagrange({"c": 1e-300}, constraint=("c", "<=", 0.0))
     assert math.isclose(tiny, PENALTY * 1e-300, rel_tol=1e-9, abs_tol=0)
