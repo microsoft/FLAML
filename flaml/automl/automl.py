@@ -3020,6 +3020,13 @@ class AutoML(BaseEstimator):
         kusto_logger.info("AutoML.fit() finished.")
 
     def _search_parallel(self):
+        for estimator in self.estimator_list:
+            if self._search_states[estimator].replay_points:
+                logger.warning(
+                    "Parallel search skips starting points outside the C range for %s. "
+                    "Use sequential search to evaluate them.",
+                    estimator,
+                )
         if self._use_ray is not False:
             try:
                 from ray import __version__ as ray_version
