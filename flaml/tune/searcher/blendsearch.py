@@ -536,10 +536,10 @@ class BlendSearch(Searcher):
                     violation = np.inf
                 if violation > 0:
                     if np.isfinite(violation):
-                        # add penalty term to the metric; it grows with the violation but stays below
-                        # the term for a missing or infinite value
+                        # add penalty term to the metric; it grows with the violation but never
+                        # exceeds the term for a missing or infinite value, also when the product overflows
                         term = self._metric_constraint_penalty[i] * violation
-                        objective += term / (1 + term / self.penalty**2) * self._ls.metric_op
+                        objective += self.penalty**2 / (1 + self.penalty**2 / term) * self._ls.metric_op
                         if self._metric_constraint_penalty[i] < self.penalty:
                             self._metric_constraint_penalty[i] += violation
                     else:

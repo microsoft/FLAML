@@ -576,15 +576,16 @@ def test_metric_constraint_violations_of_special_values():
 def test_large_constraint_violation_is_not_penalized_more_than_a_missing_value():
     from flaml import tune
 
-    def lagrange(report):
+    def lagrange(*reports, constraint=("model_bytes", "<=", 1e9)):
         searcher = CFO(
             metric="loss",
             mode="min",
             space={"x": tune.uniform(-5, 5)},
-            metric_constraints=[("model_bytes", "<=", 1e9)],
+            metric_constraints=[constraint],
         )
-        result = {"loss": 0.0, **report, "config": searcher.suggest("t1")}
-        searcher.on_trial_complete("t1", result)
+        for i, report in enumerate(reports):
+            result = {"loss": 0.0, **report, "config": searcher.suggest(f"t{i}")}
+            searcher.on_trial_complete(f"t{i}", result)
         return result["loss_lagrange"]
 
     small = lagrange({"model_bytes": 1e9 + 1})
@@ -593,6 +594,13 @@ def test_large_constraint_violation_is_not_penalized_more_than_a_missing_value()
     infinite = lagrange({"model_bytes": float("inf")})
     missing = lagrange({})
     assert 0 < small < large < larger < infinite == missing
+    # the product of the coefficient and the violation overflows to inf for these
+    huge = lagrange({"model_bytes": sys.float_info.max})
+    huge_ge = lagrange({"score": -sys.float_info.max}, constraint=("score", ">=", 1.0))
+    after_huge = lagrange({"model_bytes": sys.float_info.max}, {"model_bytes": 2e9})
+    for value in (huge, huge_ge, after_huge):
+        assert np.isfinite(value)
+        assert 0 < value <= missing
 
 
 def test_metric_constraints_must_match_search_alg():
