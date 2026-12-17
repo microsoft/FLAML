@@ -562,32 +562,58 @@ def test_lexico_objectives_given_to_tune_run_reach_the_searcher():
         "targets": {"f1": -float("inf"), "f2": -float("inf")},
     }
     assert bare.lexico_objectives is bare._ls.lexico_objectives
-    # also with the local searches started during the run
-    from flaml.tune.searcher.flow2 import FLOW2
-
-    local = [t._search_alg for t in bare._search_thread_pool.values() if isinstance(t._search_alg, FLOW2)]
-    assert local and all(alg.lexico_objectives is bare.lexico_objectives for alg in local)
+    # also with the local searches the searcher creates
+    local = bare._ls.create({"x": 0.0}, {"f1": 0.0, "f2": 1.0}, 1.0, bare._ls.space)
+    assert local.lexico_objectives is bare.lexico_objectives
     created = CFO(space=space, lexico_objectives=objectives)
     created.lexico_objectives["tolerances"]["f1"] = 0.5
     assert created._ls.lexico_objectives["tolerances"]["f1"] == 0.5
 
-    # a CFO subclass also takes objectives given to tune.run
+    # a CFO subclass also takes objectives given to tune.run, with or without its own
     cat = CFOCat(low_cost_partial_config={"x": -10.0}, lexico_objectives=lexico())
     run(cat, lexico())
-    # a searcher with a metric keeps its own metric and mode when tune.run gets neither
-    own = CFO(metric="f2", mode="max", low_cost_partial_config={"x": -10.0}, lexico_objectives=lexico())
+    cat = CFOCat(low_cost_partial_config={"x": -10.0})
+    run(cat, lexico())
+    assert type(cat._ls).__name__ == "FLOW2Cat"
+    assert cat._ls.lexico_objectives is cat.lexico_objectives
+    cat_local = cat._ls.create({"x": 0.0}, {"f1": 0.0, "f2": 1.0}, 1.0, cat._ls.space)
+    assert cat_local.lexico_objectives is cat.lexico_objectives
+
+    # the searcher's own metric, if an objective, takes the objective's mode
+    own = CFO(metric="f2", low_cost_partial_config={"x": -10.0}, lexico_objectives=lexico(("min", "max")))
     run(own, None)
     assert (own.metric, own.mode) == ("f2", "max")
-    # its own metric may be one that isn't an objective
-    own = CFO(metric="loss", mode="min", low_cost_partial_config={"x": -10.0}, lexico_objectives=lexico())
-    tune.run(
-        lambda config: {"loss": 1.0, "f1": 0.0, "f2": (config["x"] - 7) ** 2},
-        config=space,
-        search_alg=own,
-        metric="loss",
-        num_samples=3,
-    )
-    assert (own.metric, own.mode) == ("loss", "min")
+    # also with a mode alone, which is checked against the searcher's metric
+    own = CFO(metric="f2", low_cost_partial_config={"x": -10.0}, lexico_objectives=lexico())
+    run(own, None, mode="min")
+    assert (own.metric, own.mode) == ("f2", "min")
+    with pytest.raises(ValueError, match="mode 'max' differs from the mode 'min' of 'f2'"):
+        run(CFO(metric="f2", lexico_objectives=lexico()), None, mode="max")
+    # a searcher mode that differs from the objective's mode raises in every call form
+    for kwargs in [{}, {"metric": "f2"}, {"mode": "min"}]:
+        conflicting = CFO(metric="f2", mode="max", lexico_objectives=lexico())
+        with pytest.raises(ValueError, match="the mode of search_alg 'max' differs from the mode 'min' of 'f2'"):
+            run(conflicting, None, **kwargs)
+    # the searcher's own metric may be one that isn't an objective; it keeps its mode or takes a given one
+    for kwargs, expected_mode in [({"metric": "loss"}, "min"), ({"mode": "max"}, "max")]:
+        own = CFO(metric="loss", mode="min", low_cost_partial_config={"x": -10.0}, lexico_objectives=lexico())
+        tune.run(
+            lambda config: {"loss": 1.0, "f1": 0.0, "f2": (config["x"] - 7) ** 2},
+            config=space,
+            search_alg=own,
+            num_samples=3,
+            **kwargs,
+        )
+        assert (own.metric, own.mode) == ("loss", expected_mode)
+
+    # running a used searcher again, with the same objectives or none, doesn't reset it
+    for objectives, metric in [(lexico(), "f2"), (None, "f1"), (lexico(), None)]:
+        used = CFO(metric=metric, low_cost_partial_config={"x": -10.0}, lexico_objectives=lexico())
+        run(used, None)
+        pool = used._search_thread_pool
+        run(used, objectives, **({"metric": metric} if metric else {}))
+        assert used._search_thread_pool is pool
+        assert used.metric == (metric or "f1")
 
     used = CFO(low_cost_partial_config={"x": -10.0})
     run(used, None, metric="f2", mode="min")
