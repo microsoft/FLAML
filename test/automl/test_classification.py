@@ -571,7 +571,7 @@ def test_logistic_regression_replay_alpha_in_default_search(as_list, point, max_
     assert point == original
 
 
-@pytest.mark.parametrize("outcome", ["success", "rejected", "error", "mixed"])
+@pytest.mark.parametrize("outcome", ["success", "rejected", "error", "mixed", "exhausted"])
 def test_logistic_replay_respects_trial_settings(monkeypatch, outcome):
     from flaml.automl.model import _SKLEARN_RELEASE, LRL1Classifier
 
@@ -585,8 +585,15 @@ def test_logistic_replay_respects_trial_settings(monkeypatch, outcome):
 
     trials = []
     run = tune.run
+    attempts = 0
 
     def record_trial(*args, **kwargs):
+        nonlocal attempts
+        attempts += 1
+        if outcome == "exhausted" and attempts == 2:
+            from types import SimpleNamespace
+
+            return SimpleNamespace(trials=[])
         analysis = run(*args, **kwargs)
         if outcome == "mixed":
             domain = kwargs["search_alg"].searcher._ls.space["fit_intercept"]
@@ -607,6 +614,8 @@ def test_logistic_replay_respects_trial_settings(monkeypatch, outcome):
     if outcome == "mixed":
         hp["fit_intercept"] = {"domain": tune.choice([True, False]), "cat_hp_cost": [2, 1]}
         points = [{"C": 2.0}, points, {"C": 3.0}]
+    elif outcome == "exhausted":
+        points = [{"C": 2.0}, {"C": 3.0}, points]
     automl.fit(
         X_train=X,
         y_train=y,
@@ -614,13 +623,15 @@ def test_logistic_replay_respects_trial_settings(monkeypatch, outcome):
         estimator_list=["custom_lr"],
         custom_hp={"custom_lr": hp},
         starting_points={"custom_lr": points},
-        max_iter=4 if outcome == "mixed" else 2,
+        max_iter=4 if isinstance(points, list) else 2,
         eval_method="holdout",
         mem_thres=10,
         mlflow_logging=False,
     )
     if outcome == "mixed":
         assert [trial["C"] for trial in trials[:3]] == pytest.approx([2.0, np.inf, 3.0])
+    elif outcome == "exhausted":
+        assert [trial["C"] for trial in trials[:2]] == pytest.approx([2.0, np.inf])
     else:
         assert [trial["C"] for trial in trials] == ([1.0] if outcome == "rejected" else [np.inf, 1.0])
     assert all(trial["class_weight"] == "balanced" and trial["FLAML_sample_size"] == 50 for trial in trials[:2])

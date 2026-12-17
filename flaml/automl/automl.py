@@ -3307,9 +3307,6 @@ class AutoML(BaseEstimator):
                     estimator=estimator,
                 )
                 search_space = search_state.search_space
-                if replay is not None or search_state.replay_points:
-                    # Searchers sort categorical domains in place when they apply choice costs.
-                    search_space = copy.deepcopy(search_space)
                 if self._sample:
                     resource_attr = "FLAML_sample_size"
                     min_resource = (
@@ -3340,6 +3337,9 @@ class AutoML(BaseEstimator):
                     points_to_evaluate = search_state.init_config.copy()
 
                     low_cost_partial_config = search_state.low_cost_partial_config
+                if replay is not None or search_state.replay_points:
+                    # Cost sorting mutates both categories and their nested low-cost configurations.
+                    search_space, low_cost_partial_config = copy.deepcopy((search_space, low_cost_partial_config))
                 time_budget_s = (
                     min(budget_left, self._state.train_time_limit or np.inf) if self._state.time_budget >= 0 else None
                 )
@@ -3525,6 +3525,9 @@ class AutoML(BaseEstimator):
                     self._warn_threshold *= 10
             elif replay is not None or (analysis.trials and getattr(analysis.trials[-1], "status", None) == "ERROR"):
                 logger.info(f"Trial failed for learner {estimator}; continuing its remaining configurations.")
+            elif search_state.replay_points:
+                # Ordinary suggestions are exhausted, but a saved point can still be feasible.
+                search_state.search_attempts = min(search_state.replay_points)
             else:
                 logger.info(f"stop trying learner {estimator}")
                 if self._estimator_index is not None:
