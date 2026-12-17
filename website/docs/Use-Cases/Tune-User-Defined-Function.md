@@ -739,7 +739,7 @@ lexico_objectives["tolerances"] = {"val_loss": "10%", "pred_time": "0%"}
 
 NOTE:
 
-1. When lexico_objectives is not None, the arguments metric, mode, will be invalid, and flaml's tune uses CFO as the `search_alg`. A given `search_alg` object must be a CFO: `tune.run` passes `lexico_objectives` to a CFO that has none and has not run trials yet, and raises a `ValueError` if the CFO has different `lexico_objectives`. When `lexico_objectives` is None, those of a given CFO or CFO subclass are used; a `metric` given to `tune.run` must then be one of those objectives, and its mode is taken from them.
+1. When lexico_objectives is not None, the arguments metric, mode, will be invalid, and flaml's tune uses CFO as the `search_alg`. A given `search_alg` object must be a CFO or a CFO subclass: `tune.run` passes `lexico_objectives` to one that has none and has not run trials yet, and raises a `ValueError` if it has different `lexico_objectives`. When `lexico_objectives` is None, those of the given searcher are used. A searcher with its own metric keeps its metric and mode when `tune.run` gets neither. A `metric` given to `tune.run` must be one of the objectives or the searcher's own metric, and its mode is taken from the objectives. A `mode` that differs from the objective's mode of the metric used raises a `ValueError`.
 
 1. This is a new feature that will be released in version 1.1.0 and is subject to change in the future version.
 

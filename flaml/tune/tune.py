@@ -447,18 +447,20 @@ def _searcher_chain(searcher):
         searcher = searcher.searcher
 
 
-def _check_metric_in_lexico_objectives(metric, mode, lexico_objectives):
-    """A metric given to tune.run along with a searcher's lexico_objectives must be one of the
-    objectives, with the same mode."""
-    if metric is None:
-        return
-    if metric not in lexico_objectives["metrics"]:
-        raise ValueError(
-            f"metric {metric!r} is not one of the lexico_objectives {lexico_objectives['metrics']} of search_alg."
-        )
-    objective_mode = lexico_objectives["modes"][lexico_objectives["metrics"].index(metric)]
-    if mode is not None and mode != objective_mode:
-        raise ValueError(f"mode {mode!r} differs from the mode {objective_mode!r} of {metric!r} in lexico_objectives.")
+def _check_metric_in_lexico_objectives(metric, mode, searcher, lexico_objectives):
+    """Check the metric and mode given to tune.run against the lexico_objectives inherited from
+    ``searcher``: a given metric must be one of the objectives or the searcher's own metric, and a
+    given mode must be the mode of the metric tune.run uses, if that metric is an objective."""
+    metrics = lexico_objectives["metrics"]
+    if metric is not None and metric not in metrics and metric != searcher.metric:
+        raise ValueError(f"metric {metric!r} is not one of the lexico_objectives {metrics} of search_alg.")
+    used_metric = metric or searcher.metric or metrics[0]
+    if mode is not None and used_metric in metrics:
+        objective_mode = lexico_objectives["modes"][metrics.index(used_metric)]
+        if mode != objective_mode:
+            raise ValueError(
+                f"mode {mode!r} differs from the mode {objective_mode!r} of {used_metric!r} in lexico_objectives."
+            )
 
 
 def _unwrap_searcher(searcher):
@@ -734,10 +736,12 @@ def run(
         lexico_objectives: dict, default=None | It specifics information needed to perform multi-objective
             optimization with lexicographic preferences. When lexico_objectives is not None, the arguments metric,
             mode, will be invalid, and flaml's tune uses CFO as the `search_alg`. A given `search_alg` object
-            must be a CFO: the lexico_objectives are passed to a CFO that has none and has not run trials yet,
-            and must match the lexico_objectives of a CFO that has them. When lexico_objectives is None, those of
-            a given CFO or CFO subclass are used; a `metric` given then must be one of them (or the searcher's
-            own metric), and its mode is taken from them.
+            must be a CFO or a CFO subclass: the lexico_objectives are passed to one that has none and has not
+            run trials yet, and must match the lexico_objectives of one that has them. When lexico_objectives
+            is None, those of a given CFO or CFO subclass are used. A searcher with its own metric keeps its metric and mode
+            when neither is given. A given `metric` must be one of the objectives or the searcher's own
+            metric, and its mode is taken from the objectives; a `mode` that differs from the objective's
+            mode of the metric used raises ValueError.
             This dictionary shall contain the following fields of key-value pairs:
             - "metrics":  a list of optimization objectives with the orders reflecting the priorities/preferences of the
             objectives.
@@ -812,20 +816,19 @@ def run(
         configured_objectives = _with_lexico_defaults(getattr(configured_searcher, "lexico_objectives", None))
         if lexico_objectives is None and configured_objectives is not None:
             lexico_objectives, inherited_objectives = configured_objectives, True
-        if inherited_objectives:
-            from .searcher.blendsearch import CFO
+        from .searcher.blendsearch import CFO
 
+        if inherited_objectives:
             if not isinstance(configured_searcher, CFO):
                 # TODO: Modify after supporting BlendSearch in lexicographic optimization
                 raise ValueError(
                     f"search_alg has lexico_objectives {configured_objectives['metrics']}, but only CFO and its "
                     f"subclasses support lexicographic optimization for now, not {type(configured_searcher).__name__}."
                 )
-            if metric != getattr(configured_searcher, "metric", None):
-                _check_metric_in_lexico_objectives(metric, mode, lexico_objectives)
-        elif lexico_objectives is not None and configured_searcher.__class__.__name__ != "CFO":
+            _check_metric_in_lexico_objectives(metric, mode, configured_searcher, lexico_objectives)
+        elif lexico_objectives is not None and not isinstance(configured_searcher, CFO):
             # TODO: Modify after supporting BlendSearch in lexicographic optimization
-            raise ValueError("If lexico_objectives is not None, the search_alg must be CFO for now.")
+            raise ValueError("If lexico_objectives is not None, the search_alg must be CFO or a CFO subclass for now.")
         elif lexico_objectives is None:
             pass
         elif configured_objectives is None:
@@ -1000,11 +1003,14 @@ def run(
         if lexico_objectives and not inherited_objectives:
             metric = lexico_objectives["metrics"][0] or metric or configured_searcher.metric or DEFAULT_METRIC
             mode = lexico_objectives["modes"][0] or mode or configured_searcher.mode
+        elif metric is None and mode is None and configured_searcher.metric is not None:
+            # a searcher with a metric keeps its own metric and mode
+            metric, mode = configured_searcher.metric, configured_searcher.mode
         elif metric is None or mode is None:
-            # objectives inherited from a searcher keep its own metric and mode, if it has a metric
             first = lexico_objectives if configured_searcher.metric is None else None
             metric = metric or configured_searcher.metric or (first["metrics"][0] if first else DEFAULT_METRIC)
             if mode is None and lexico_objectives and metric in lexico_objectives["metrics"]:
+                # with inherited objectives, the mode of a metric comes from them
                 mode = lexico_objectives["modes"][lexico_objectives["metrics"].index(metric)]
             mode = mode or configured_searcher.mode or (first["modes"][0] if first else None)
         if (

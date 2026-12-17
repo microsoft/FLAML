@@ -561,9 +561,33 @@ def test_lexico_objectives_given_to_tune_run_reach_the_searcher():
         "tolerances": {"f1": 0, "f2": 0},
         "targets": {"f1": -float("inf"), "f2": -float("inf")},
     }
+    assert bare.lexico_objectives is bare._ls.lexico_objectives
+    # also with the local searches started during the run
+    from flaml.tune.searcher.flow2 import FLOW2
+
+    local = [t._search_alg for t in bare._search_thread_pool.values() if isinstance(t._search_alg, FLOW2)]
+    assert local and all(alg.lexico_objectives is bare.lexico_objectives for alg in local)
     created = CFO(space=space, lexico_objectives=objectives)
     created.lexico_objectives["tolerances"]["f1"] = 0.5
     assert created._ls.lexico_objectives["tolerances"]["f1"] == 0.5
+
+    # a CFO subclass also takes objectives given to tune.run
+    cat = CFOCat(low_cost_partial_config={"x": -10.0}, lexico_objectives=lexico())
+    run(cat, lexico())
+    # a searcher with a metric keeps its own metric and mode when tune.run gets neither
+    own = CFO(metric="f2", mode="max", low_cost_partial_config={"x": -10.0}, lexico_objectives=lexico())
+    run(own, None)
+    assert (own.metric, own.mode) == ("f2", "max")
+    # its own metric may be one that isn't an objective
+    own = CFO(metric="loss", mode="min", low_cost_partial_config={"x": -10.0}, lexico_objectives=lexico())
+    tune.run(
+        lambda config: {"loss": 1.0, "f1": 0.0, "f2": (config["x"] - 7) ** 2},
+        config=space,
+        search_alg=own,
+        metric="loss",
+        num_samples=3,
+    )
+    assert (own.metric, own.mode) == ("loss", "min")
 
     used = CFO(low_cost_partial_config={"x": -10.0})
     run(used, None, metric="f2", mode="min")
@@ -578,9 +602,14 @@ def test_lexico_objectives_given_to_tune_run_reach_the_searcher():
     for kwargs, message in [
         ({"metric": "other"}, "is not one of the lexico_objectives"),
         ({"metric": "f2", "mode": "max"}, "differs from the mode"),
+        # a mode alone is checked against the metric tune.run uses, the first objective
+        ({"mode": "max"}, "differs from the mode 'min' of 'f1'"),
     ]:
         with pytest.raises(ValueError, match=message):
             run(CFO(lexico_objectives=lexico()), None, **kwargs)
+    # also when the metric is the searcher's own
+    with pytest.raises(ValueError, match="differs from the mode"):
+        run(CFO(metric="f1", lexico_objectives=lexico()), None, metric="f1", mode="max")
 
 
 if __name__ == "__main__":

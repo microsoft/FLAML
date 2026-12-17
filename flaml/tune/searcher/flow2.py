@@ -292,6 +292,8 @@ class FLOW2(Searcher):
             self.seed + 1,
             self.lexico_objectives,
         )
+        # local searches created from this one share its objectives
+        flow2.lexico_objectives = self.lexico_objectives
         if not self._valid_objective(obj):
             flow2.best_obj = None
         elif self.lexico_objectives is not None:
