@@ -230,6 +230,22 @@ class TestEnrichDataframe:
         result = enrich_dataframe(df, fourier_degree=2, fourier_time=False)
         assert result.shape[1] > 2
 
+    def test_enrich_non_fourier_calendar_features_are_not_constant(self):
+        # Regression test: raw calendar integers must not be passed through
+        # fourier_series, where sin(2*pi*k) ~= 0 and cos(2*pi*k) == 1 made
+        # every calendar feature constant.
+        from flaml.automl.time_series.ts_data import enrich_dataframe
+
+        dates = pd.date_range("2020-01-01", periods=400, freq="D")
+        df = pd.DataFrame({"time": dates})
+        result = enrich_dataframe(df, fourier_degree=0, fourier_time=False)
+        assert result["time_month"].tolist()[:31] == [1] * 31
+        assert result["time_month"].nunique() == 12
+        assert result["time_dayofweek"].nunique() == 7
+        assert result["time_dayofyear"].nunique() == 366
+        assert result["time_quarter"].nunique() == 4
+        assert not any(c.endswith(("_sin", "_cos")) for c in result.columns)
+
     def test_enrich_remove_constants(self):
         from flaml.automl.time_series.ts_data import enrich_dataframe
 

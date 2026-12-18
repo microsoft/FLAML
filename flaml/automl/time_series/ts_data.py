@@ -454,11 +454,10 @@ def date_feature_dict(timestamps: pd.Series) -> dict:
         f"{column}_quarter": tmp_dt.quarter,
     }
 
-    new_columns_dict = {}
-    for k, v in pre_columns_dict.items():
-        new_columns_dict.update(fourier_series(v, k))
-
-    return new_columns_dict
+    # Non-Fourier encoding: return the raw calendar values. Passing the raw
+    # integers through fourier_series would give sin(2*pi*k) ~= 0 and
+    # cos(2*pi*k) == 1 for every integer k, i.e. constant features.
+    return pre_columns_dict
 
 
 def date_feature_dict_fourier(timestamps: pd.Series) -> dict:
