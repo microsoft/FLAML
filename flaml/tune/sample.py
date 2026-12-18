@@ -517,7 +517,9 @@ class Quantized(Sampler):
             # bound, since rounding k * q to float cannot cross a bound that is itself a float.
             exact_bound, exact_q = exact(bound), exact(step_q)
             index = round_bound(exact_bound / exact_q)
-            if exact_bound.denominator == exact_q.denominator == 1:
+            # Only for real integer bounds: an integral-valued float such as float(2**53 - 1) * 3.0 may be
+            # a rounded product and needs the grid_point check below.
+            if isinstance(bound, (int, np.integer)) and exact_q.denominator == 1:
                 return index
             # One more index is the bound itself if k * q rounds onto it (3 * 0.3 == 0.8999999999999999)
             # or if the bound and q as written divide exactly (0.3 / 0.1 == 2.9999999999999996 in floats).

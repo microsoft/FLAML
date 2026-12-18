@@ -355,6 +355,9 @@ def test_quantized_float32_singleton_and_negative_step_keep_their_domains():
     assert len(qrandn(0, 1, -2).sample(size=3, random_state=np.random.RandomState(0))) == 3
     # abs(np.int8(-128)) overflows to -128, which used to invert the normal sampler's bounds.
     assert len(qrandn(0, 100, np.int8(-128)).sample(size=3, random_state=np.random.RandomState(0))) == 3
+    # An integral-valued float bound can be a rounded product: its grid point is 3 * (2**53 - 1) itself.
+    b = float(2**53 - 1) * 3.0
+    assert set(quniform(b, b, 3.0).sample(size=3, random_state=np.random.default_rng(0))) == {b}
 
 
 def test_quniform_does_not_admit_a_written_decimal_far_from_its_float_bound():
