@@ -583,7 +583,8 @@ def test_logistic_regression_custom_c_bound(monkeypatch, domain, maximum):
     assert state.init_config == [{"C": maximum}, {"C": maximum}]
 
 
-def test_logistic_regression_native_c_choice(monkeypatch):
+@pytest.mark.parametrize("domain, max_iter", [(tune.choice(["deprecated", 2.0]), 2), (tune.uniform(0.1, 0.5), 1)])
+def test_logistic_regression_native_c_choice(monkeypatch, domain, max_iter):
     import flaml.automl.model as model_module
     from flaml.automl.state import SearchState
     from flaml.automl.task.factory import task_factory
@@ -593,12 +594,54 @@ def test_logistic_regression_native_c_choice(monkeypatch):
         LRL2Classifier,
         data=np.zeros((10, 2)),
         task=task_factory("binary"),
-        custom_hp={"C": {"domain": tune.choice(["deprecated", 2.0]), "init_value": 2.0}},
+        custom_hp={"C": {"domain": domain, "init_value": 2.0}},
         starting_point={"C": "deprecated"},
-        max_iter=2,
+        max_iter=max_iter,
         budget=-1,
     )
     assert state.init_config == [{"C": "deprecated"}]
+
+
+@pytest.mark.parametrize("as_list", [False, True])
+def test_logistic_regression_fixed_settings(monkeypatch, as_list):
+    import flaml.automl.model as model_module
+    from flaml.automl.state import SearchState
+    from flaml.automl.task.factory import task_factory
+
+    monkeypatch.setattr(model_module, "_SKLEARN_RELEASE", (1, 10))
+    point = {"solver": "saga"}
+    fixed = {"alpha": 0.25, "class_weight": "balanced", "l1_ratio": 0.3, "solver": "lbfgs"}
+    state = SearchState(
+        LRL2Classifier,
+        data=np.zeros((10, 2)),
+        task=task_factory("binary"),
+        custom_hp={key: {"domain": value} for key, value in fixed.items()},
+        starting_point=[point] if as_list else point,
+        max_iter=1,
+        budget=-1,
+    )
+    assert state.init_config == [{"alpha": 0.25, "class_weight": "balanced", "l1_ratio": 0.3, "solver": "saga"}]
+
+
+@pytest.mark.parametrize("override", [None, {"penalty": "l2", "alpha": 0.25}])
+def test_logistic_regression_unregularized_search(monkeypatch, override):
+    import flaml.automl.model as model_module
+    from flaml.automl.state import SearchState
+    from flaml.automl.task.factory import task_factory
+
+    monkeypatch.setattr(model_module, "_SKLEARN_RELEASE", (1, 10))
+    state = SearchState(
+        LRL2Classifier,
+        data=np.zeros((10, 2)),
+        task=task_factory("binary"),
+        custom_hp={"penalty": {"domain": tune.choice([None])}, "alpha": {"domain": tune.uniform(0.1, 0.5)}},
+        starting_point=override,
+        max_iter=1 if override else 2,
+        budget=-1,
+    )
+    if not override:
+        assert not {"C", "alpha"}.intersection(state.search_space)
+    assert state.init_config == [override or {"penalty": None}]
 
 
 def test_logistic_regression_unbounded_c():

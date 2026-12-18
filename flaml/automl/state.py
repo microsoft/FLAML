@@ -151,6 +151,8 @@ class SearchState:
         logistic_c = False
         logistic = False
         fixed_penalty = False
+        unregularized = False
+        one_shot = max_iter is not None and 0 < max_iter <= 1
         if "alpha" in search_space or "penalty" in search_space or "C" in search_space:
             from flaml.automl.model import _SKLEARN_RELEASE, LRL1Classifier, LRL2Classifier
             from flaml.config import RANDOM_SEED
@@ -162,6 +164,14 @@ class SearchState:
             if fixed_penalty:
                 search_space["penalty"] = {**search_space["penalty"], "init_value": penalty}
             supports_alpha = logistic and _SKLEARN_RELEASE >= (1, 10)
+            unregularized = supports_alpha and isinstance(penalty, sample.Categorical) and penalty.categories == [None]
+            if unregularized and one_shot and starting_point:
+                first = starting_point[0] if isinstance(starting_point, list) else starting_point
+                unregularized = first.get("penalty") is None
+            if unregularized:
+                search_space["penalty"] = {**search_space["penalty"], "init_value": None}
+                for name in ("C", "alpha", "l1_ratio"):
+                    search_space.pop(name, None)
             c_domain = search_space.get("C", {}).get("domain")
             logistic_c = supports_alpha and c_domain is not None
             logistic_alpha = supports_alpha and search_space.get("alpha", {}).get("domain") is not None
@@ -192,7 +202,10 @@ class SearchState:
                 point.setdefault("penalty", penalty)
                 if point["penalty"] in ("l1", "l2"):
                     point.pop("l1_ratio", None)
-            if (logistic_c or logistic_alpha) and point.get("C") == "deprecated":
+            if unregularized and point.setdefault("penalty", None) is None:
+                for name in ("C", "alpha", "l1_ratio"):
+                    point.pop(name, None)
+            if (logistic_alpha or (logistic_c and not one_shot)) and point.get("C") == "deprecated":
                 point.pop("C")
                 point.setdefault("alpha", 1.0)
             if logistic_alpha:
@@ -293,6 +306,11 @@ class SearchState:
                 if overrides:
                     self.init_config = {**(self.init_config or {}), **overrides}
             self.init_config = [] if self.init_config is None else [self.init_config]
+
+        if logistic and _SKLEARN_RELEASE >= (1, 10) and one_shot:
+            fixed = {k: v for k, v in self._search_space_domain.items() if not isinstance(v, sample.Domain)}
+            if fixed:
+                self.init_config = [{**fixed, **point} for point in self.init_config or [{}]]
 
         self._hp_names = list(self._search_space_domain.keys())
         self.search_alg = None
