@@ -274,6 +274,29 @@ def test_flamlized_clone_keeps_changes_made_after_fit(estimator_name):
     assert estimator.fit(X, y).n_estimators == 3
 
 
+@needs_clone_hook
+@pytest.mark.parametrize("container", [list, np.array])
+def test_flamlized_clone_keeps_in_place_edits(container):
+    from flaml.default import RandomForestClassifier
+
+    X, y = load_breast_cancer(return_X_y=True, as_frame=True)
+    constraints = container([0] * X.shape[1])
+
+    class WithSuggestedConstraints(RandomForestClassifier):
+        def suggest_hyperparams(self, X, y):
+            hyperparams, *rest = super().suggest_hyperparams(X, y)
+            return {"class_weight": {0: 1, 1: 1}, "monotonic_cst": constraints, **hyperparams}, *rest
+
+    estimator = WithSuggestedConstraints(n_jobs=1).fit(X, y)
+    assert clone(estimator)._params == {"n_jobs": 1}
+
+    estimator.monotonic_cst[0] = 1
+    estimator.class_weight[0] = 5
+    cloned = clone(estimator)
+    assert list(cloned.monotonic_cst) == [1] + [0] * (X.shape[1] - 1)
+    assert cloned.class_weight == {0: 5, 1: 1}
+
+
 @flamlized_classifiers
 def test_flamlized_refit_drops_earlier_suggestions(estimator_name):
     import flaml.default

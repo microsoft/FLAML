@@ -11,13 +11,30 @@ from .suggest import preprocess_and_suggest_hyperparams
 DEFAULT_LOCATION = "default_location"
 
 
+def _snapshot(value):
+    """Copy the containers in a param value, so that editing them in place can be noticed."""
+    if type(value) in (list, tuple):
+        return type(value)(_snapshot(v) for v in value)
+    if type(value) is dict:
+        return {k: _snapshot(v) for k, v in value.items()}
+    return value.copy() if isinstance(value, np.ndarray) else value
+
+
 def _is_same(a, b):
     """Check whether two param values are the same, nan included."""
     if a is b:
         return True
+    if type(a) is not type(b):
+        return False
+    if type(a) in (list, tuple):
+        return len(a) == len(b) and all(map(_is_same, a, b))
+    if type(a) is dict:
+        return a.keys() == b.keys() and all(_is_same(v, b[k]) for k, v in a.items())
+    if isinstance(a, np.ndarray):
+        return a.dtype == b.dtype and a.shape == b.shape and _is_same(a.tolist(), b.tolist())
     try:
-        return type(a) is type(b) and bool(a == b or (a != a and b != b))
-    except ValueError:  # arrays
+        return bool(a == b or (a != a and b != b))
+    except ValueError:  # e.g. dataframes
         return False
 
 
@@ -167,7 +184,7 @@ def flamlize_estimator(super_class, name: str, task: str, alternatives=None):
                 return self._fit_suggested(X, y, own_params, *args, **params)
             finally:
                 self._params_before_fit = own_params
-                self._params_after_fit = self._read_params()
+                self._params_after_fit = _snapshot(self._read_params())
 
         def _fit_suggested(self, X, y, own_params, *args, **params):
             hyperparams, estimator_name, X, y_transformed = self.suggest_hyperparams(X, y)
