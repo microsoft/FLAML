@@ -684,13 +684,16 @@ def test_logistic_optuna_retry_uses_next_seed(monkeypatch):
         def __init__(self, n_jobs, **kwargs):
             super().__init__(n_jobs=n_jobs, **kwargs)
 
+        def config2params(self, config):
+            return super().config2params({"solver": "saga", **config})
+
     run = tune.run
     strengths = []
 
     def fail_first_trial(*args, **kwargs):
         analysis = run(*args, **kwargs)
         trial = analysis.trials[-1]
-        strengths.append((trial.config["C"], trial.config["solver"]))
+        strengths.append((trial.config["C"], trial.config.get("solver")))
         if len(strengths) == 1:
             trial.set_status("ERROR")
         return analysis
@@ -704,12 +707,13 @@ def test_logistic_optuna_retry_uses_next_seed(monkeypatch):
         y,
         estimator_list=["custom_lr", "lrl1"],
         learner_selector="roundrobin",
-        starting_points={"custom_lr": [{"C": 2.0, "solver": "saga"}, {"C": 3.0}]},
+        starting_points={"custom_lr": [{"C": 2.0, "solver": "lbfgs"}, {"C": 3.0}]},
         max_iter=2,
         hpo_method="optuna",
         mlflow_logging=False,
     )
-    assert strengths == [(2.0, "saga"), (3.0, "lbfgs")]
+    assert strengths == [(2.0, "lbfgs"), (3.0, None)]
+    assert automl.model.params["solver"] == "saga"
 
 
 @pytest.mark.parametrize("as_list", [False, True])
