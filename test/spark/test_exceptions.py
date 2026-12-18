@@ -1,9 +1,10 @@
 import os
+from test._artifact_paths import TEST_DATA_HOME, artifact_path
 
 import pytest
+from sklearn.datasets import fetch_california_housing
 
 from flaml import AutoML
-from flaml.automl.data import load_openml_dataset
 from flaml.tune.spark.utils import check_spark
 
 spark_available, _ = check_spark()
@@ -15,21 +16,16 @@ os.environ["FLAML_MAX_CONCURRENT"] = "2"
 
 
 def base_automl(n_concurrent_trials=1, use_ray=False, use_spark=False, verbose=0):
-    from minio.error import ServerError
-
-    try:
-        X_train, X_test, y_train, y_test = load_openml_dataset(dataset_id=537, data_dir="./")
-    except (ServerError, Exception):
-        from sklearn.datasets import fetch_california_housing
-
-        X_train, y_train = fetch_california_housing(return_X_y=True, data_home="test")
+    X_train, y_train = fetch_california_housing(
+        return_X_y=True, as_frame=True, data_home=TEST_DATA_HOME, download_if_missing=False
+    )
     automl = AutoML()
     settings = {
         "time_budget": 3,  # total running time in seconds
         "metric": "r2",  # primary metrics for regression can be chosen from: ['mae','mse','r2','rmse','mape']
         "estimator_list": ["lgbm", "rf", "xgboost"],  # list of ML learners
         "task": "regression",  # task type
-        "log_file_name": "houses_experiment.log",  # flaml log file
+        "log_file_name": artifact_path(__file__, "houses_experiment.log"),  # flaml log file
         "seed": 7654321,  # random seed
         "n_concurrent_trials": n_concurrent_trials,  # the maximum number of concurrent learners
         "use_ray": use_ray,  # whether to use Ray for distributed training

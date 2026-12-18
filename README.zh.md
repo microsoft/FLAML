@@ -18,7 +18,7 @@
   <a href="https://github.com/microsoft/FLAML/blob/main/README.md">English</a> · <b>简体中文</b>
 </p>
 
-:fire: FLAML 全面支持 [Microsoft Fabric Data Science](https://learn.microsoft.com/zh-cn/fabric/data-science/automated-machine-learning-fabric) 中的 AutoML 与超参数调优。此外，得益于 Microsoft Fabric 产品团队的贡献，我们引入了对 Python 3.11+ 的支持、一系列全新的算法评估器（Estimators），并深度集成了 MLflow。
+:fire: **FLAML 3.0** 将此前仅在 Fabric 中提供的功能引入公共库：可调优的自动特征工程（AutoFE）、可导出的 scikit-learn 流水线、更完整的 MLflow 集成和交互式可视化。公共 Python 环境与 [Microsoft Fabric Data Science](https://learn.microsoft.com/zh-cn/fabric/data-science/automated-machine-learning-fabric) 现已使用同一份实现。支持 Python 3.10–3.14，并在 Python 3.14 上测试 Spark 4.2/4.3。请参阅[新功能与入门指南（英文）](https://microsoft.github.io/FLAML/docs/Use-Cases/Fabric-Integration)。
 
 :fire: **重要提醒**：[AutoGen](https://microsoft.github.io/autogen/) 已迁移至专属的[独立 GitHub 仓库](https://github.com/microsoft/autogen)。FLAML 代码库中已不再内置 `autogen` 模块——请直接使用 AutoGen 独立包。
 
@@ -36,7 +36,7 @@ FLAML 凝聚了微软研究院（Microsoft Research）以及宾夕法尼亚州�
 
 ## 安装指南
 
-FLAML 最新版本要求 **Python >= 3.10 且 < 3.14**。虽然其他 Python 版本可能支持核心组件运行，但无法保证全部模型的完整兼容性。可通过 `pip` 直接安装：
+FLAML 支持 **Python 3.10 至 3.14**。虽然其他 Python 版本可能支持核心组件运行，但无法保证全部模型的完整兼容性。可通过 `pip` 直接安装：
 
 ```bash
 pip install flaml
@@ -49,6 +49,8 @@ pip install "flaml[automl]"
 ```
 
 查阅更多安装选项请见[安装文档 (Installation)](https://microsoft.github.io/FLAML/docs/Installation)。各类[示例 Notebook](https://github.com/microsoft/FLAML/tree/main/notebook) 可能需要安装对应的特定扩展组件。
+
+如需使用新开源的自动特征工程，请安装 `pip install "flaml[autofe]"`；如需同时使用 MLflow 与可视化且不依赖 Spark，请安装 `pip install "flaml[fabric_python]"`。AutoFE 默认关闭，普通 `flaml[automl]` 安装仍不需要 MLflow、Spark 或 Fabric 服务。升级前请参阅 [3.0 升级说明（英文）](https://microsoft.github.io/FLAML/docs/Installation#upgrading-from-280-to-30)。
 
 ## 快速上手
 
@@ -120,4 +122,4 @@ estimator.fit(X_train, y_train)
 
 ______________________________________________________________________
 
-> 💡 **文档维护说明**：本中文文档由社区志愿者（@JasonYeYuhe）翻译维护，最后同步更新于 2026年09月16日。如发现内容与官方英文原版存在差异或新特性滞后，欢迎提交 PR 共同完善！
+> 💡 **文档维护说明**：本中文文档由社区志愿者（@JasonYeYuhe）翻译维护，最后同步更新于 2026年12月02日。如发现内容与官方英文原版存在差异或新特性滞后，欢迎提交 PR 共同完善！
