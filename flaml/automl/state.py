@@ -17,6 +17,32 @@ except ImportError:
     parse_autofe_config = None
 
 
+def _logistic_c_max(domain):
+    from flaml.tune.space import sample
+
+    if isinstance(domain, sample.Categorical):
+        upper = max(domain.categories)
+    elif isinstance(domain, sample.Integer):
+        sampler = domain.get_sampler()
+        upper = domain.upper // sampler.q * sampler.q if isinstance(sampler, sample.Quantized) else domain.upper - 1
+    else:
+        upper = getattr(domain, "upper", domain)
+    if not isinstance(domain, sample.Domain) and upper == np.inf:
+        return np.inf
+    if not isinstance(upper, (int, float, np.integer, np.floating)) or not 0 < upper < np.inf:
+        raise ValueError("Converting alpha requires a finite, positive upper bound for C.")
+    return upper
+
+
+def _strength_value(value, domain):
+    from flaml.tune.space import sample
+
+    # Integer domains reject float seeds even when the reciprocal is an exact integer.
+    if isinstance(domain, sample.Integer) and np.isfinite(value) and value == int(value):
+        return int(value)
+    return value
+
+
 class SearchState:
     @property
     def search_space(self):
@@ -148,22 +174,15 @@ class SearchState:
                     c = point.pop("C")
                     if not isinstance(c, (int, float, np.integer, np.floating)) or not c > 0:
                         raise ValueError("C must be positive.")
-                    point.setdefault("alpha", 1.0 / c)
+                    point.setdefault("alpha", _strength_value(1.0 / c, alpha["domain"]))
                 point.setdefault("alpha", alpha["init_value"])
             elif logistic_c and ("alpha" in point or point.get("C") == np.inf):
                 strength = point.pop("alpha", 0.0)
                 if not isinstance(strength, (int, float, np.integer, np.floating)) or not 0 <= strength < np.inf:
                     raise ValueError("alpha must be finite and nonnegative.")
-                if isinstance(c_domain, sample.Categorical):
-                    c_max = max(c_domain.categories)
-                elif isinstance(c_domain, sample.Integer) and not isinstance(c_domain.get_sampler(), sample.Quantized):
-                    c_max = c_domain.upper - 1
-                else:
-                    c_max = getattr(c_domain, "upper", c_domain)
-                if not isinstance(c_max, (int, float, np.integer, np.floating)) or not 0 < c_max < np.inf:
-                    raise ValueError("Converting alpha requires a finite, positive upper bound for C.")
+                c_max = _logistic_c_max(c_domain)
                 # Use the exact endpoint to avoid rounding 1 / (1 / C_max) above the bound.
-                point["C"] = c_max if strength <= 1.0 / c_max else 1.0 / strength
+                point["C"] = c_max if strength <= 1.0 / c_max else _strength_value(1.0 / strength, c_domain)
             disabled = [name for name in point if name.startswith("fe.") and name not in search_space]
             if disabled:
                 logger.warning(

@@ -548,7 +548,15 @@ def test_logistic_regression_bounded_strength(start, expected_c):
 
 
 @pytest.mark.parametrize(
-    "domain, maximum", [(tune.loguniform(1.0, 2.0), 2.0), (tune.randint(1, 5), 4), (tune.choice([3, 1]), 3), (5.0, 5.0)]
+    "domain, maximum",
+    [
+        (tune.loguniform(1.0, 2.0), 2.0),
+        (tune.randint(1, 5), 4),
+        (tune.qrandint(3, 8, 3), 6),
+        (tune.choice([3, 1]), 3),
+        (5.0, 5.0),
+        (np.inf, np.inf),
+    ],
 )
 def test_logistic_regression_custom_c_bound(monkeypatch, domain, maximum):
     import flaml.automl.model as model_module
@@ -566,6 +574,26 @@ def test_logistic_regression_custom_c_bound(monkeypatch, domain, maximum):
         budget=-1,
     )
     assert state.init_config == [{"C": maximum}, {"C": maximum}]
+
+
+@pytest.mark.parametrize("target, point", [("C", {"alpha": 0.5}), ("alpha", {"C": 0.5})])
+def test_logistic_regression_integer_reciprocal(monkeypatch, target, point):
+    import flaml.automl.model as model_module
+    from flaml.automl.state import SearchState
+    from flaml.automl.task.factory import task_factory
+
+    monkeypatch.setattr(model_module, "_SKLEARN_RELEASE", (1, 10))
+    state = SearchState(
+        LRL2Classifier,
+        data=np.zeros((10, 2)),
+        task=task_factory("binary"),
+        custom_hp={target: {"domain": tune.randint(1, 5), "init_value": 3}},
+        starting_point=point,
+        max_iter=2,
+        budget=-1,
+    )
+    assert state.init_config == [{target: 2}]
+    assert isinstance(state.init_config[0][target], int)
 
 
 @pytest.mark.parametrize("as_list", [False, True])
