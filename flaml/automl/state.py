@@ -170,7 +170,7 @@ class SearchState:
             unregularized = supports_alpha and singleton and penalty is None
             if unregularized and one_shot and starting_point:
                 first = starting_point[0] if isinstance(starting_point, list) else starting_point
-                unregularized = first.get("penalty") is None
+                unregularized = AutoMLState.sanitize(first).get("penalty") is None
             if unregularized:
                 search_space["penalty"] = {**search_space["penalty"], "init_value": None}
                 for name in ("C", "alpha", "l1_ratio"):
@@ -210,7 +210,7 @@ class SearchState:
                     point.pop(name, None)
             if (logistic_alpha or (logistic_c and not one_shot)) and point.get("C") == "deprecated":
                 point.pop("C")
-                point.setdefault("alpha", 1.0)
+                point.setdefault("alpha", 1)
             if logistic_alpha:
                 if "C" in point:
                     c = point.pop("C")
@@ -314,6 +314,13 @@ class SearchState:
             fixed = {k: v for k, v in self._search_space_domain.items() if not isinstance(v, sample.Domain)}
             if fixed:
                 self.init_config = [{**fixed, **point} for point in self.init_config or [{}]]
+            ratio = self._search_space_domain.get("l1_ratio")
+            if isinstance(ratio, sample.Domain):
+                settings = search_space["l1_ratio"]
+                initial = settings.get("init_value", settings.get("low_cost_init_value"))
+                for point in self.init_config:
+                    if point.get("penalty", penalty) == "elasticnet" and "l1_ratio" not in point:
+                        point["l1_ratio"] = initial if initial is not None else ratio.sample(random_state=RANDOM_SEED)
 
         self._hp_names = list(self._search_space_domain.keys())
         self.search_alg = None

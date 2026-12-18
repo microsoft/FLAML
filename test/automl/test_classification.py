@@ -624,7 +624,7 @@ def test_logistic_regression_fixed_settings(monkeypatch, as_list):
 
 
 @pytest.mark.parametrize(
-    "penalty, override", [("l1", None), ("l2", None), (None, None), (None, {"penalty": "l2", "alpha": 0.25})]
+    "penalty, override", [("l1", None), ("l2", None), (None, None), (None, {"ml": {"penalty": "l2", "alpha": 0.25}})]
 )
 def test_logistic_regression_singleton_penalty(monkeypatch, penalty, override):
     import flaml.automl.model as model_module
@@ -653,7 +653,44 @@ def test_logistic_regression_singleton_penalty(monkeypatch, penalty, override):
         assert not {"C", "alpha"}.intersection(state.search_space)
         assert state.init_config == [{"penalty": None}]
     else:
-        assert state.init_config == [override]
+        assert state.init_config == [override["ml"]]
+
+
+def test_logistic_regression_integer_alpha_default(monkeypatch):
+    import flaml.automl.model as model_module
+    from flaml.automl.state import SearchState
+    from flaml.automl.task.factory import task_factory
+
+    monkeypatch.setattr(model_module, "_SKLEARN_RELEASE", (1, 10))
+    state = SearchState(
+        LRL2Classifier,
+        data=np.zeros((10, 2)),
+        task=task_factory("binary"),
+        custom_hp={"alpha": {"domain": tune.randint(0, 5), "init_value": 3}},
+        starting_point={"C": "deprecated"},
+        max_iter=2,
+        budget=-1,
+    )
+    assert state.init_config == [{"alpha": 1}]
+
+
+def test_logistic_regression_direct_elasticnet():
+    from flaml.automl.model import _SKLEARN_RELEASE
+
+    if _SKLEARN_RELEASE < (1, 10):
+        pytest.skip("LogisticRegression added alpha in scikit-learn 1.10")
+    X, y = load_breast_cancer(return_X_y=True)
+    hp = {"alpha": 0.25, "penalty": "elasticnet", "solver": "saga", "l1_ratio": tune.uniform(0.2, 0.4)}
+    automl = AutoML()
+    automl.fit(
+        X,
+        y,
+        estimator_list=["lrl1"],
+        custom_hp={"lrl1": {k: {"domain": v} for k, v in hp.items()}},
+        max_iter=1,
+        mlflow_logging=False,
+    )
+    assert 0.2 <= automl.best_config["l1_ratio"] == automl.model.estimator.l1_ratio <= 0.4
 
 
 def test_logistic_regression_unbounded_c():
