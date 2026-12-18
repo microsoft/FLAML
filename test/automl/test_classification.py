@@ -621,6 +621,36 @@ def test_logistic_regression_reciprocal_round_trip(monkeypatch, target, point, d
     assert state.init_config == [{target: 49}]
 
 
+def test_logistic_regression_one_shot_optuna_overrides(monkeypatch):
+    from flaml.automl.model import _SKLEARN_RELEASE
+
+    pytest.importorskip("optuna")
+    if _SKLEARN_RELEASE < (1, 8):
+        pytest.skip("Logistic override normalization requires scikit-learn 1.8+")
+    search = AutoML._search
+
+    def search_without_retrain(self):
+        # Autologging without a parent run disables the one-shot retrain shortcut.
+        self._state.retrain_final = False
+        search(self)
+
+    monkeypatch.setattr(AutoML, "_search", search_without_retrain)
+    X, y = load_breast_cancer(return_X_y=True)
+    automl = AutoML()
+    automl.fit(
+        X_train=X,
+        y_train=y,
+        task="classification",
+        estimator_list=["lrl1"],
+        starting_points={"lrl1": {"C": 4.0, "solver": "saga"}},
+        max_iter=1,
+        hpo_method="optuna",
+        mlflow_logging=False,
+    )
+    assert automl.best_config["C"] == 4.0
+    assert automl.best_config["solver"] == automl.model.estimator.solver == "saga"
+
+
 @pytest.mark.parametrize("as_list", [False, True])
 @pytest.mark.parametrize(
     "hp",
