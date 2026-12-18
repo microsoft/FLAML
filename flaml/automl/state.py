@@ -201,6 +201,15 @@ class SearchState:
 
         def normalize_starting_point(point):
             point = AutoMLState.sanitize(point)
+            if (
+                logistic
+                and _SKLEARN_RELEASE >= (1, 10)
+                and one_shot
+                and point.get("l1_ratio") is not None
+                and isinstance(penalty, sample.Categorical)
+                and "elasticnet" in penalty.categories
+            ):
+                point.setdefault("penalty", "elasticnet")
             if fixed_penalty:
                 point.setdefault("penalty", penalty)
                 if point["penalty"] in ("l1", "l2"):
@@ -314,13 +323,21 @@ class SearchState:
             fixed = {k: v for k, v in self._search_space_domain.items() if not isinstance(v, sample.Domain)}
             if fixed:
                 self.init_config = [{**fixed, **point} for point in self.init_config or [{}]]
-            ratio = self._search_space_domain.get("l1_ratio")
-            if isinstance(ratio, sample.Domain):
-                settings = search_space["l1_ratio"]
-                initial = settings.get("init_value", settings.get("low_cost_init_value"))
-                for point in self.init_config:
-                    if point.get("penalty", penalty) == "elasticnet" and "l1_ratio" not in point:
-                        point["l1_ratio"] = initial if initial is not None else ratio.sample(random_state=RANDOM_SEED)
+            for point in self.init_config:
+                # The penalty determines whether the learner can use a ratio.
+                for name in ("penalty", "l1_ratio"):
+                    if name == "l1_ratio" and point.get("penalty", "deprecated") in ("l1", "l2", None):
+                        point.pop(name, None)
+                        continue
+                    domain = self._search_space_domain.get(name)
+                    if name not in point and isinstance(domain, sample.Domain):
+                        settings = search_space[name]
+                        for key in ("init_value", "low_cost_init_value"):
+                            if key in settings and self.valid_starting_point_one_dim(settings[key], domain):
+                                point[name] = settings[key]
+                                break
+                        else:
+                            point[name] = domain.sample(random_state=RANDOM_SEED)
 
         self._hp_names = list(self._search_space_domain.keys())
         self.search_alg = None

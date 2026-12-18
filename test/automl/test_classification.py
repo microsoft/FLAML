@@ -674,23 +674,39 @@ def test_logistic_regression_integer_alpha_default(monkeypatch):
     assert state.init_config == [{"alpha": 1}]
 
 
-def test_logistic_regression_direct_elasticnet():
+@pytest.mark.parametrize(
+    "penalty, start",
+    [
+        (None, {}),
+        ({"domain": "elasticnet"}, {}),
+        ({"domain": tune.choice(["elasticnet", "l2"]), "low_cost_init_value": "elasticnet"}, {}),
+        ({"domain": tune.choice(["elasticnet", "l2"]), "low_cost_init_value": "l2"}, {"l1_ratio": 0.3}),
+    ],
+)
+def test_logistic_regression_direct_elasticnet(penalty, start):
     from flaml.automl.model import _SKLEARN_RELEASE
 
     if _SKLEARN_RELEASE < (1, 10):
         pytest.skip("LogisticRegression added alpha in scikit-learn 1.10")
     X, y = load_breast_cancer(return_X_y=True)
-    hp = {"alpha": 0.25, "penalty": "elasticnet", "solver": "saga", "l1_ratio": tune.uniform(0.2, 0.4)}
+    hp = {"alpha": {"domain": 0.25}, "solver": {"domain": "saga"}, "l1_ratio": {"domain": tune.uniform(0.2, 0.4)}}
+    if penalty:
+        hp["penalty"] = penalty
     automl = AutoML()
     automl.fit(
         X,
         y,
         estimator_list=["lrl1"],
-        custom_hp={"lrl1": {k: {"domain": v} for k, v in hp.items()}},
+        custom_hp={"lrl1": hp},
+        starting_points={"lrl1": start},
         max_iter=1,
         mlflow_logging=False,
     )
     assert 0.2 <= automl.best_config["l1_ratio"] == automl.model.estimator.l1_ratio <= 0.4
+    if penalty:
+        assert automl.best_config["penalty"] == "elasticnet"
+    if start:
+        assert automl.best_config["l1_ratio"] == 0.3
 
 
 def test_logistic_regression_unbounded_c():
