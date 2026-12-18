@@ -28,3 +28,11 @@ class MinEstimatorsLGBM(LGBMEstimator):
     @classmethod
     def config_constraints(cls):
         return [(lambda config: config["n_estimators"], ">=", 16)]
+
+
+class UnselectedConstrainedLGBM(LGBMEstimator):
+    """LGBM estimator whose config_constraints fail, to check that only selected learners' constraints are used."""
+
+    @classmethod
+    def config_constraints(cls):
+        raise RuntimeError("the constraints of an unselected learner were used")

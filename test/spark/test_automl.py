@@ -161,6 +161,32 @@ def test_config_constraints_joint_search(hpo_method):
         assert automl_experiment.best_config["n_estimators"] >= 16
 
 
+@pytest.mark.skipif(
+    skip_my_learner,
+    reason="please run pytest in the root directory of FLAML, i.e., the directory that contains the setup.py file",
+)
+def test_config_constraints_joint_search_ignores_unselected_learners():
+    """The joint search only uses the constraints of the learners in estimator_list."""
+    from test.spark.mylearner import UnselectedConstrainedLGBM
+
+    from sklearn.datasets import make_classification
+
+    automl_experiment = AutoML()
+    automl_experiment.add_learner(learner_name="unselected", learner_class=UnselectedConstrainedLGBM)
+    X_train, y_train = make_classification(n_samples=300, n_features=5, random_state=0)
+    automl_experiment.fit(
+        X_train=X_train,
+        y_train=y_train,
+        task="classification",
+        estimator_list=["lgbm", "rf"],
+        max_iter=4,
+        n_concurrent_trials=2,
+        use_spark=True,
+        n_jobs=1,
+    )
+    assert automl_experiment.best_estimator in ("lgbm", "rf")
+
+
 if __name__ == "__main__":
     test_parallel_xgboost_and_pickle()
     # test_parallel_xgboost_others()

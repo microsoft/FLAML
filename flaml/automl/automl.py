@@ -28,7 +28,7 @@ from flaml.automl.ml import (
 )
 from flaml.automl.pipeline import make_automl_feature_transformer, make_automl_pipeline
 from flaml.automl.spark import DataFrame, Series, pd, psDataFrame, psSeries
-from flaml.automl.state import AutoMLState, SearchState, estimator_constraints
+from flaml.automl.state import AutoMLState, SearchState, describe_config_constraints, estimator_constraints
 from flaml.automl.task.factory import task_factory
 
 # TODO check to see when we can remove these
@@ -1889,6 +1889,7 @@ class AutoML(BaseEstimator):
                         AutoMLState._compute_with_config_base,
                         state=automl._state,
                         estimator=est_name,
+                        fixed_hps=getattr(ss, "fixed_hps", None),
                     )
         except Exception:
             # Best-effort; training_function is only needed for re-searching.
@@ -3098,7 +3099,7 @@ class AutoML(BaseEstimator):
                 min_resource=min_resource_all_estimator,
                 max_resource=self.max_resource,
                 config_constraints=[(partial(size, self._state.learner_classes), "<=", self._mem_thres)]
-                + _joint_config_constraints(self._state.learner_classes),
+                + _joint_config_constraints({name: self._state.learner_classes[name] for name in self.estimator_list}),
                 metric_constraints=self.metric_constraints,
                 seed=self._seed,
                 time_budget_s=time_budget_s,
@@ -3313,6 +3314,7 @@ class AutoML(BaseEstimator):
                     AutoMLState._compute_with_config_base,
                     state=self._state,
                     estimator=estimator,
+                    fixed_hps=search_state.fixed_hps,
                 )
                 search_space = search_state.search_space
                 if self._sample:
@@ -3363,7 +3365,9 @@ class AutoML(BaseEstimator):
                         + estimator_constraints(learner_class),
                         metric_constraints=self.metric_constraints,
                         seed=self._seed,
-                        allow_empty_config=True,
+                        # an empty config trains the estimator's defaults,
+                        # which its config constraints can't be checked on
+                        allow_empty_config=not learner_class.config_constraints(),
                         time_budget_s=time_budget_s,
                         num_samples=self._max_iter,
                     )
@@ -3584,6 +3588,11 @@ class AutoML(BaseEstimator):
             self._max_iter = 0
             self._best_estimator = estimator = self.estimator_list[0]
             self._selected = state = self._search_states[estimator]
+            if not state.init_config and state.learner_class.config_constraints():
+                raise ValueError(
+                    f"No config of estimator {estimator} satisfying its config constraints "
+                    f"({describe_config_constraints(state.learner_class)}) was found to train."
+                )
             state.best_config_sample_size = self._state.data_size[0]
             state.best_config = state.init_config[0] if state.init_config else {}
             self._track_iter = 0

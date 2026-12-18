@@ -518,6 +518,129 @@ def test_rejected_trial_result():
     assert result["config_rejected"] and result["metric_for_logging"] is None
 
 
+def test_config_constraints_one_shot_without_feasible_config():
+    """With max_iter=1 and no feasible config, fit stops before training anything."""
+    from flaml import tune
+
+    trained = []
+    space = {"n_estimators": {"domain": tune.randint(4, 9)}}
+    learner = _recording_lgbm([(lambda config: config["n_estimators"], "<=", 3)], trained, space)
+    with pytest.raises(ValueError, match="<= 3"):
+        _fit(learner, max_iter=1)
+    assert trained == []
+
+
+def test_train_with_config_rejects_empty_config():
+    """An empty config trains the estimator's defaults, which can't be checked against the constraints."""
+    from types import SimpleNamespace
+
+    from flaml.automl.state import AutoMLState
+
+    state = SimpleNamespace(learner_classes={"min_lgbm": _MinEstimatorsLGBM}, data_size_full=100)
+    with pytest.raises(ValueError, match="config constraints"):
+        AutoMLState._train_with_config(state, "min_lgbm", {})
+
+
+def test_config_constraints_early_stopped_model_is_rejected():
+    """An estimator whose fitted model kept fewer iterations than configured is checked on the kept count."""
+    trained = []
+
+    class EarlyStoppedLGBM(_recording_lgbm([(lambda config: config["n_estimators"], ">=", 16)], trained)):
+        def fit(self, X_train, y_train, budget=None, free_mem_ratio=0, **kwargs):
+            result = super().fit(X_train, y_train, budget=budget, free_mem_ratio=free_mem_ratio, **kwargs)
+            # as LGBMEstimator does after early stopping: only the model is updated
+            self._model.set_params(n_estimators=8)
+            return result
+
+    with pytest.raises(ValueError, match="fewer iterations"):
+        _fit(EarlyStoppedLGBM, max_iter=1)
+    automl = _fit(EarlyStoppedLGBM, max_iter=4, retrain_full=False)
+    assert automl.best_config is None, automl.best_config
+
+
+def test_config_constraints_without_low_cost_values():
+    """CFO restarts of a constrained learner propose complete configs, not empty ones."""
+    from flaml import tune
+
+    trained = []
+    space = {
+        "n_estimators": {"domain": tune.randint(8, 11), "init_value": 8},
+        "num_leaves": {"domain": tune.randint(4, 7), "init_value": 4},
+    }
+    learner = _recording_lgbm([(lambda config: config["n_estimators"], ">=", 8)], trained, space)
+    _fit(learner, max_iter=40, retrain_full=False)
+    assert trained and all(params["n_estimators"] >= 8 for params in trained), trained
+
+
+def test_config_constraints_constant_hp_with_optuna():
+    """Optuna leaves constant hps out of its configs; the constraints still see them."""
+    from flaml import tune
+
+    trained = []
+    space = {
+        "n_estimators": {"domain": 8},
+        "num_leaves": {"domain": tune.randint(4, 33), "init_value": 4},
+    }
+    learner = _recording_lgbm([(lambda config: config["n_estimators"], "<=", 8)], trained, space)
+    _fit(learner, hpo_method="optuna", max_iter=4, retrain_full=False)
+    assert len(trained) > 1, trained
+
+
+def test_materialize_resolves_domains_in_lists():
+    import numpy as np
+
+    from flaml import tune
+    from flaml.automl.state import _materialize
+
+    value = _materialize({"layers": [tune.randint(1, 10), 3]}, np.random.RandomState(0))
+    assert isinstance(value["layers"][0], int) and value["layers"][1] == 3
+
+
+def test_config_constraints_hierarchical_init_value():
+    """A hierarchical init value and per-choice low-cost values are resolved before they are checked."""
+    from flaml import tune
+
+    class Hierarchical(LGBMEstimator):
+        @classmethod
+        def search_space(cls, data_size, task, **params):
+            return {
+                "sub": {
+                    "domain": tune.choice([{"n": tune.randint(1, 10)}]),
+                    "init_value": {"n": tune.randint(1, 10)},
+                    "low_cost_init_value": [{"n": 1}],
+                }
+            }
+
+        @classmethod
+        def config_constraints(cls):
+            return [(lambda config: config["sub"]["n"], ">=", 5)]
+
+    state = _search_state(Hierarchical)
+    assert len(state.init_config) == 1 and state.init_config[0]["sub"]["n"] >= 5, state.init_config
+
+
+def test_config_constraints_partial_starting_point_uses_repaired_default():
+    """The hps a partial starting point leaves out come from the repaired default, not the raw init values."""
+    from flaml import tune
+
+    class TwoHps(LGBMEstimator):
+        @classmethod
+        def search_space(cls, data_size, task, **params):
+            return {
+                "x": {"domain": tune.randint(0, 1000), "init_value": 0},
+                "y": {"domain": tune.randint(0, 10), "init_value": 0},
+            }
+
+        @classmethod
+        def config_constraints(cls):
+            return [(lambda config: config["x"], ">=", 500)]
+
+    (default,) = _search_state(TwoHps).init_config
+    assert default["x"] >= 500
+    state = _search_state(TwoHps, starting_point={"y": 7})
+    assert state.init_config == [{"x": default["x"], "y": 7}], (state.init_config, default)
+
+
 if __name__ == "__main__":
     test_metric_constraints()
     test_metric_constraints_custom()

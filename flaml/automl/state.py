@@ -31,6 +31,8 @@ def _materialize(value, rng):
         return _materialize(value.sample(random_state=rng), rng)
     if isinstance(value, dict):
         return {name: _materialize(v, rng) for name, v in value.items()}
+    if isinstance(value, (list, tuple)):
+        return type(value)(_materialize(v, rng) for v in value)
     return value
 
 
@@ -56,17 +58,53 @@ def _config_distance(config: dict, reference: dict, domains: dict) -> float:
     return dist
 
 
-def estimator_config_violated(learner_class, config: dict) -> bool:
+def _constraints_violated(config: dict, constraints: list) -> bool:
+    """Like ``config_constraints_violated``, but a config that lacks an hp a
+    constraint reads (e.g. an empty config, which trains the estimator's
+    defaults) can't be shown to satisfy the constraints, so it violates them."""
+    try:
+        return config_constraints_violated(config, constraints)
+    except KeyError:
+        return True
+
+
+def estimator_config_violated(learner_class, config: dict, fixed_hps: Optional[dict] = None) -> bool:
     """Whether ``config`` violates ``learner_class.config_constraints()``.
 
     ``config`` may be a joint-search config (nested under ``"ml"``, with
     ``learner``/``_choice_`` entries) or contain ``FLAML_sample_size``; those
-    entries are removed before the constraint functions see it.
+    entries are removed before the constraint functions see it. ``fixed_hps``
+    fills in constant hps that a searcher left out (optuna drops them).
     """
     constraints = learner_class.config_constraints() if learner_class is not None else None
     if not constraints:
         return False
-    return config_constraints_violated(AutoMLState.sanitize(config), constraints)
+    return _constraints_violated({**(fixed_hps or {}), **AutoMLState.sanitize(config)}, constraints)
+
+
+def describe_config_constraints(learner_class) -> str:
+    return ", ".join(
+        f"{getattr(func, '__name__', func)} {sign} {threshold}"
+        for func, sign, threshold in learner_class.config_constraints()
+    )
+
+
+def fitted_config(config: dict, trained_estimator) -> dict:
+    """``config`` with the iteration hp set to the number of iterations the
+    fitted model kept, which can be fewer than configured (time budget, early
+    stopping)."""
+    iter_hp = getattr(trained_estimator, "ITER_HP", None)
+    if iter_hp is None:
+        return config
+    n_iter = trained_estimator.params.get(iter_hp)
+    kept = getattr(getattr(trained_estimator, "_model", None), iter_hp, None)
+    if isinstance(kept, (int, np.integer)) and not isinstance(kept, bool) and kept > 0:
+        n_iter = kept if n_iter is None else min(n_iter, kept)
+    if n_iter is None:
+        return config
+    config = AutoMLState.sanitize(config)
+    config[iter_hp] = n_iter
+    return config
 
 
 class EstimatorConstraint:
@@ -145,15 +183,24 @@ class SearchState:
         rng = np.random.RandomState(seed)
 
         def violated(config):
-            return config_constraints_violated(AutoMLState.sanitize(config), config_constraints)
+            return _constraints_violated(AutoMLState.sanitize(config), config_constraints)
 
+        # low-cost values that are concrete values of their domain (for a
+        # hierarchical choice, low_cost_init_value can be a per-choice encoding)
+        low_cost = {
+            name: value
+            for name, value in self.low_cost_partial_config.items()
+            if name in self._search_space_domain
+            and self.valid_starting_point_one_dim(value, self._search_space_domain[name])
+        }
         base = {}
         for name, domain in self._search_space_domain.items():
             space = search_space[name]
             if "init_value" in space and self.valid_starting_point_one_dim(space["init_value"], domain):
-                base[name] = space["init_value"]
-            elif name in self.low_cost_partial_config:
-                base[name] = self.low_cost_partial_config[name]
+                # resolve domains nested in a hierarchical init value
+                base[name] = _materialize(space["init_value"], rng)
+            elif name in low_cost:
+                base[name] = low_cost[name]
             else:
                 base[name] = _materialize(domain, rng)
         default = self._feasible_near(base, (), violated, rng)
@@ -171,11 +218,12 @@ class SearchState:
             feasible = []
             for completed, user_point in zip(self.init_config, user_points):
                 fixed = {
-                    name
+                    name: _materialize(value, rng)
                     for name, value in user_point.items()
                     if name in self._search_space_domain and value is not None
                 }
-                point = self._feasible_near({**(default or base), **completed}, fixed, violated, rng)
+                # hps the user did not set come from the (repaired) default
+                point = self._feasible_near({**completed, **(default or base), **fixed}, fixed, violated, rng)
                 if point is not None:
                     feasible.append(point)
             if len(feasible) < len(self.init_config):
@@ -187,10 +235,10 @@ class SearchState:
                 feasible = [default]
             self.init_config = feasible
 
-        if self.low_cost_partial_config and default is not None:
-            low_cost = self._feasible_near({**default, **self.low_cost_partial_config}, (), violated, rng)
-            if low_cost is not None:
-                self.low_cost_partial_config = {name: low_cost[name] for name in self.low_cost_partial_config}
+        if low_cost and default is not None:
+            repaired = self._feasible_near({**default, **low_cost}, (), violated, rng)
+            if repaired is not None:
+                self.low_cost_partial_config.update({name: repaired[name] for name in low_cost})
 
     def valid_starting_point_one_dim(self, value_one_dim, domain_one_dim):
         from flaml.tune.space import sample
@@ -351,6 +399,10 @@ class SearchState:
         else:
             self.init_config = [] if self.init_config is None else [self.init_config]
 
+        # constant hps; some searchers (optuna) leave them out of their configs
+        self.fixed_hps = {
+            name: value for name, value in self._search_space_domain.items() if not isinstance(value, _DOMAIN_TYPES)
+        }
         config_constraints = learner_class.config_constraints()
         if config_constraints:
             self._apply_config_constraints(config_constraints, search_space, starting_point, seed)
@@ -394,14 +446,6 @@ class SearchState:
                 else:
                     config[trained_estimator.ITER_HP] = n_iter
             config_rejected = bool(result.get("config_rejected"))
-            if not config_rejected and config and self._effective_config_violated(config):
-                # e.g. a time budget made the estimator keep fewer iterations
-                # than the constraints allow: never select this config.
-                logger.warning(
-                    f"The trained config {config} of {self.learner_class} violates its config constraints "
-                    "and is not selected."
-                )
-                config_rejected = True
             if config_rejected:
                 obj, metric_for_logging = np.inf, None
                 if trained_estimator:
@@ -440,13 +484,6 @@ class SearchState:
             trained_estimator.cleanup()
         self.metric_for_logging = metric_for_logging
         self.val_loss, self.config = obj, config
-
-    def _effective_config_violated(self, config):
-        try:
-            return estimator_config_violated(self.learner_class, config)
-        except KeyError:
-            # the constraints read an hp that is not in this config
-            return False
 
     def get_hist_config_sig(self, sample_size, config):
         config_values = tuple(config[k] for k in self._hp_names if k in config)
@@ -505,12 +542,14 @@ class AutoMLState:
         state: "AutoMLState",
         estimator: str,
         is_report: bool = True,
+        fixed_hps: Optional[dict] = None,
     ) -> dict:
-        if estimator_config_violated(state.learner_classes.get(estimator), config_w_resource):
-            # Not every search algorithm enforces config constraints (e.g.
-            # optuna), so check the estimator's constraints before training.
+        learner_class = state.learner_classes.get(estimator)
+
+        def rejected():
             # The trial is marked as rejected so that it is neither selected
-            # nor written to the training log.
+            # nor written to the training log, and reports an infinite loss
+            # so that the searcher doesn't move towards it.
             result = {
                 "pred_time": 0,
                 "wall_clock_time": time.time() - state._start_time_flag,
@@ -522,6 +561,11 @@ class AutoMLState:
             if is_report is True:
                 tune.report(**result)
             return result
+
+        if estimator_config_violated(learner_class, config_w_resource, fixed_hps):
+            # Not every search algorithm enforces config constraints (e.g.
+            # optuna), so check the estimator's constraints before training.
+            return rejected()
 
         if "FLAML_sample_size" in config_w_resource:
             sample_size = int(config_w_resource["FLAML_sample_size"])
@@ -594,6 +638,19 @@ class AutoMLState:
             logger.warning("AutoFE candidate rejected for %s: %s", estimator, exc)
             trained_estimator, val_loss, pred_time = None, np.inf, 0.0
             metric_for_logging = {"val_loss": np.inf}
+        if trained_estimator is not None and estimator_config_violated(
+            learner_class, fitted_config(config_w_resource, trained_estimator), fixed_hps
+        ):
+            # e.g. a time budget or early stopping made the estimator keep
+            # fewer iterations than the constraints allow
+            logger.warning(
+                f"The fitted config of {estimator} violates its config constraints "
+                f"({describe_config_constraints(learner_class)}); the trial is rejected."
+            )
+            trained_estimator.cleanup()
+            if sampled_weight is not None:
+                this_estimator_kwargs["sample_weight"] = weight
+            return rejected()
         if trained_estimator is not None and state.retrain_final and not state.model_history:
             trained_estimator.cleanup()
 
@@ -629,8 +686,12 @@ class AutoMLState:
         if sample_size is None:
             sample_size = config_w_resource.get("FLAML_sample_size", self.data_size_full)
         config = AutoMLState.sanitize(config_w_resource)
-        if config and estimator_config_violated(self.learner_classes.get(estimator), config):
-            raise ValueError(f"The config {config} violates the config constraints of estimator {estimator}.")
+        learner_class = self.learner_classes.get(estimator)
+        if estimator_config_violated(learner_class, config):
+            raise ValueError(
+                f"The config {config} of estimator {estimator} violates its config constraints "
+                f"({describe_config_constraints(learner_class)})."
+            )
 
         this_estimator_kwargs = self.fit_kwargs_by_estimator.get(
             estimator
@@ -680,4 +741,12 @@ class AutoMLState:
                 "sample_weight"
             ] = weight  # NOTE: _train_with_config is after kwargs is updated to fit_kwargs_by_estimator
 
+        if estimator is not None and estimator_config_violated(learner_class, fitted_config(config, estimator)):
+            fitted = fitted_config(config, estimator)
+            estimator.cleanup()
+            raise ValueError(
+                f"The trained model of config {config} kept fewer iterations ({fitted}) than the config "
+                f"constraints of its estimator allow ({describe_config_constraints(learner_class)}); "
+                "increase the time budget."
+            )
         return estimator, train_time
