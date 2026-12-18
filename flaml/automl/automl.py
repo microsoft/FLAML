@@ -193,6 +193,50 @@ def _select_training_log_record(log_file_name, record_id, time_budget, train_bes
     return best, duration
 
 
+def _logistic_optuna_search(search_cls, space, seeds):
+    from flaml.tune.space import sample
+
+    coordinates, overrides = [], []
+    for seed in seeds:
+        point, extra = {}, {}
+        for key, value in seed.items():
+            domain = space.get(key)
+            try:
+                searchable = isinstance(domain, sample.Domain) and domain.is_valid(value)
+            except (TypeError, ValueError):
+                # A one-shot override such as l1_ratio=None has no numeric coordinate.
+                searchable = False
+            if searchable:
+                point[key] = value
+            else:
+                extra[key] = value
+        coordinates.append(point)
+        overrides.append(extra)
+    return search_cls(
+        metric="val_loss",
+        mode="min",
+        space=partial(_logistic_optuna_trial, space=space, seeds=overrides),
+        points_to_evaluate=coordinates,
+    )
+
+
+def _logistic_optuna_trial(trial, space, seeds):
+    from flaml.tune.space import define_by_run_func, sample
+
+    # Keep optional overrides local to their seed. The learner supplies omitted defaults.
+    config = seeds[trial.number].copy() if trial.number < len(seeds) else {}
+    for key, domain in space.items():
+        if key in config:
+            continue
+        if isinstance(domain, sample.Categorical):
+            config[key] = trial.suggest_categorical(key, domain.categories)
+        elif isinstance(domain, sample.Domain):
+            define_by_run_func(trial, {key: domain})
+        else:
+            config[key] = domain
+    return config
+
+
 def size(learner_classes: dict, config: dict) -> float:
     """Size function.
 
@@ -3062,6 +3106,8 @@ class AutoML(BaseEstimator):
                 f"hpo_method={self._hpo_method} is not recognized. " "'auto', 'cfo' and 'bs' are supported."
             )
         space = self.search_space
+        num_samples = self._max_iter
+        concurrency = self._n_concurrent_trials
         self._state.time_from_start = time.time() - self._start_time_flag
         time_budget_s = self._state.time_budget - self._state.time_from_start if self._state.time_budget >= 0 else None
         if self._hpo_method != "optuna":
@@ -3091,6 +3137,16 @@ class AutoML(BaseEstimator):
                 num_samples=self._max_iter,
                 allow_empty_config=True,
             )
+        elif len(self.estimator_list) == 1 and self._search_states[self.estimator_list[0]].logistic_alpha:
+            from flaml.tune.space import is_constant
+
+            seeds = self.points_to_evaluate
+            if is_constant(space) and num_samples > 1:
+                num_samples = min(num_samples, max(1, len(seeds)))
+                concurrency = min(concurrency, num_samples)
+            search_alg = _logistic_optuna_search(SearchAlgo, space, seeds)
+            # The callable owns the domains. Ray rejects a second unresolved search space.
+            space = {}
         else:
             # if self._hpo_method is optuna, sometimes the search space and the initial config dimension do not match
             # need to remove the extra keys from the search space to be consistent with the initial config
@@ -3109,7 +3165,7 @@ class AutoML(BaseEstimator):
                 mode="min",
                 points_to_evaluate=[p for p in new_points_to_evaluate if len(p) == len(converted_space)],
             )
-        search_alg = ConcurrencyLimiter(search_alg, self._n_concurrent_trials)
+        search_alg = ConcurrencyLimiter(search_alg, concurrency)
         resources_per_trial = self._state.resources_per_trial
 
         if self._use_spark:
@@ -3131,7 +3187,7 @@ class AutoML(BaseEstimator):
                 metric="val_loss",
                 mode="min",
                 time_budget_s=time_budget_s,
-                num_samples=self._max_iter,
+                num_samples=num_samples,
                 verbose=max(self.verbose - 2, 0),
                 use_ray=False,
                 use_spark=True,
@@ -3153,7 +3209,7 @@ class AutoML(BaseEstimator):
                 mode="min",
                 resources_per_trial=resources_per_trial,
                 time_budget_s=time_budget_s,
-                num_samples=self._max_iter,
+                num_samples=num_samples,
                 verbose=max(self.verbose - 2, 0),
                 raise_on_failed_trial=False,
                 keep_checkpoints_num=1,
@@ -3349,6 +3405,8 @@ class AutoML(BaseEstimator):
                         time_budget_s=time_budget_s,
                         num_samples=self._max_iter,
                     )
+                elif search_state.logistic_alpha or (search_state.single_logistic_fit and points_to_evaluate):
+                    algo = _logistic_optuna_search(SearchAlgo, search_space, points_to_evaluate)
                 else:
                     # if self._hpo_method is optuna, sometimes the search space and the initial config dimension do not match
                     # need to remove the extra keys from the search space to be consistent with the initial config
@@ -3460,6 +3518,14 @@ class AutoML(BaseEstimator):
                     self._time_taken_best_iter = self._state.time_from_start
                     better = True
                     next_trial_time = search_state.time2eval_best
+                if self._hpo_method == "optuna" and search_state.logistic_alpha:
+                    from flaml.tune.space import is_constant
+
+                    if is_constant(search_state.search_space) and search_state.total_iter >= len(
+                        search_state.init_config
+                    ):
+                        self._active_estimators.remove(estimator)
+                        self._estimator_index -= 1
                 if (
                     search_state.trained_estimator
                     and not self._state.model_history
@@ -3816,7 +3882,7 @@ class AutoML(BaseEstimator):
         min_estimated_cost, selected = np.inf, None
         inv = []
         untried_exists = False
-        for i, estimator in enumerate(estimator_list):
+        for estimator in estimator_list:
             if estimator in self._search_states and (
                 self._search_states[estimator].sample_size
             ):  # sample_size=None meaning no result
@@ -3849,7 +3915,7 @@ class AutoML(BaseEstimator):
                 estimated_cost = estimated_cost or 1e-9
                 inv.append(1 / estimated_cost)
             else:
-                estimated_cost = self._eci[i]
+                estimated_cost = self._eci[self.estimator_list.index(estimator)]
                 inv.append(0)
                 untried_exists = True
             if estimated_cost < min_estimated_cost:
