@@ -498,7 +498,8 @@ class Quantized(Sampler):
             return [int(i) * q for i in indices]
 
         # The grid is the same for -q, so work with |q| (a negative step was accepted before).
-        step_q = abs(self.q)
+        # An integer q becomes a Python int first: abs(np.int8(-128)) overflows and stays negative.
+        step_q = abs(int(self.q) if isinstance(self.q, (int, np.integer)) else self.q)
 
         def grid_point(index):
             # As samples are built: a float64 index times q (float64, so a numpy int q cannot overflow).

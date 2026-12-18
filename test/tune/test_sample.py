@@ -353,6 +353,8 @@ def test_quantized_float32_singleton_and_negative_step_keep_their_domains():
     samples = quniform(2, 6, -2).sample(size=50, random_state=np.random.RandomState(0))
     assert set(samples) == {2.0, 4.0, 6.0}
     assert len(qrandn(0, 1, -2).sample(size=3, random_state=np.random.RandomState(0))) == 3
+    # abs(np.int8(-128)) overflows to -128, which used to invert the normal sampler's bounds.
+    assert len(qrandn(0, 100, np.int8(-128)).sample(size=3, random_state=np.random.RandomState(0))) == 3
 
 
 def test_quniform_does_not_admit_a_written_decimal_far_from_its_float_bound():
