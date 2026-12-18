@@ -304,3 +304,28 @@ def test_quniform_and_qloguniform_accept_integer_bounds_beyond_numpy_int64():
     for domain, lower, upper in ((quniform(0, 10**20, 10), 0, 10**20), (qloguniform(1, 10**20, 1), 1, 10**20)):
         samples = domain.sample(size=200, random_state=np.random.RandomState(0))
         assert all(lower <= s <= upper for s in samples), domain
+
+
+def test_quniform_and_qloguniform_bounds_need_exact_binary_ratio():
+    # 189 * q is just below the upper bound although its written ratio rounds down to 188; a
+    # numpy int q must not overflow k * q; integers past 2**53 must not round onto the grid;
+    # float32 bounds are on their own grid as printed; 0.9 is a single grid point for q = 0.3.
+    q = 0.012436318829314397
+    cases = [
+        (150 * q, 2.350464258740421, q, {k * q for k in range(150, 190)}),
+        (189 * q, 2.350464258740421, q, {189 * q}),
+        (2.0, 6.0, np.int64(2), {2.0, 4.0, 6.0}),
+        (np.float32(0.3), np.float32(0.5), np.float32(0.1), {float(np.float32(0.3)), 0.4000000059604645, 0.5}),
+        (0.9, 0.9, 0.3, {0.9}),
+    ]
+    for lower, upper, q, expected in cases:
+        for domain in (quniform(lower, upper, q), qloguniform(lower, upper, q)):
+            samples = domain.sample(size=2000, random_state=np.random.RandomState(0))
+            assert all(domain.is_valid(s) for s in samples), (domain, lower, upper, q)
+            assert {float(s) for s in samples} == expected, (domain, lower, upper, q)
+    samples = quniform(0, 2**53, 2**53 + 1).sample(size=200, random_state=np.random.RandomState(0))
+    assert set(samples) == {0}
+    upper = float(2**63)
+    for domain in (quniform(2.0, upper, np.int64(2)), qloguniform(2.0, upper, np.int64(2))):
+        samples = domain.sample(size=200, random_state=np.random.RandomState(0))
+        assert all(2.0 <= s <= upper for s in samples), domain

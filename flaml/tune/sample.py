@@ -497,31 +497,40 @@ class Quantized(Sampler):
             # instead of via np.asarray(..., dtype=np.int64) * q.
             return [int(i) * q for i in indices]
 
-        def bound_index(bound, round_bound):
-            # Exact arithmetic on the bound and q as written (their shortest repr): in floating
-            # point 0.3 / 0.1 == 2.9999999999999996, so floor would drop the grid point 0.3, and
-            # no tolerance can tell that error from a real fraction of q once the bound is large.
-            if not isfinite(bound):
-                return bound / self.q
-            ratio = Fraction(repr(float(bound))) / Fraction(repr(float(self.q)))
-            # A bound computed as k * q (3 * 0.3 == 0.8999999999999999) is the grid point k as
-            # sampled values are built, so keep k rather than round its written ratio down.
-            nearest = round(ratio)
-            if nearest * self.q == bound:
-                return nearest
-            return round_bound(ratio)
+        def grid_point(index):
+            # As samples are built: a float64 index times q (float64, so a numpy int q cannot overflow).
+            return np.float64(index) * self.q
 
+        def exact(x):
+            # Python and numpy ints stay exact past 2**53; floats (float32 too) widen exactly.
+            return Fraction(x) if isinstance(x, (int, np.integer)) else Fraction(float(x))
+
+        def bound_index(bound, round_bound, step):
+            if not isfinite(bound):
+                return bound
+            # Exact ratio of the binary values: every index it admits gives a grid point inside the
+            # bound, since rounding k * q to float cannot cross a bound that is itself a float.
+            exact_bound, exact_q = exact(bound), exact(self.q)
+            index = round_bound(exact_bound / exact_q)
+            if exact_bound.denominator == exact_q.denominator == 1:
+                return index
+            # One more index is the bound itself if k * q rounds onto it (3 * 0.3 == 0.8999999999999999)
+            # or if the bound and q as written divide exactly (0.3 / 0.1 == 2.9999999999999996 in floats).
+            outer = index + step
+            if grid_point(outer) == bound or Fraction(str(bound)) / Fraction(str(self.q)) == outer:
+                return outer
+            return index
+
+        lower_index = bound_index(domain.lower, ceil, -1)
+        upper_index = bound_index(domain.upper, floor, 1)
         quantized_domain = copy(domain)
-        # float, as np.ceil/np.floor gave: an int bound past 2**64 would reach np.log as an object.
-        quantized_domain.lower = float(bound_index(domain.lower, ceil) * self.q)
-        quantized_domain.upper = float(bound_index(domain.upper, floor) * self.q)
+        quantized_domain.lower = float(grid_point(lower_index))
+        quantized_domain.upper = float(grid_point(upper_index))
         values = self.sampler.sample(quantized_domain, spec, size, random_state=random_state)
-        # Clip to the grid points inside the domain: the top one can come back as
-        # 0.30000000000000004, which is_valid rejects, and a sampler can return a value
-        # just outside its bounds (qloguniform at 1e15), which would round off the grid.
-        low = max(quantized_domain.lower, domain.lower)
-        high = min(quantized_domain.upper, domain.upper)
-        quantized = np.clip(np.round(np.divide(values, self.q)) * self.q, low, high)
+        # Clip the index, since a sampler can return a value just outside its bounds (qloguniform at
+        # 1e15), then the value: the top point 3 * 0.1 == 0.30000000000000004 must come back as 0.3.
+        indices = np.clip(np.round(np.divide(values, self.q)), float(lower_index), float(upper_index))
+        quantized = np.clip(grid_point(indices), domain.lower, domain.upper)
 
         if not isinstance(quantized, np.ndarray):
             return domain.cast(quantized)
