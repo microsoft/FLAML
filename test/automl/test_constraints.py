@@ -323,6 +323,8 @@ def test_metric_constraint_accepts_any_real_threshold(name, threshold):
         (float(2**60), ("loss", "<=", 2**60 - 1)),
         # a float value with a violation too large for a float
         (-sys.float_info.max, ("loss", ">=", sys.float_info.max)),
+        # a finite violation whose product with the penalty coefficient overflows
+        (0.0, ("loss", ">=", 1e300)),
     ],
     ids=[
         "float-huge-int",
@@ -332,6 +334,7 @@ def test_metric_constraint_accepts_any_real_threshold(name, threshold):
         "rounds-to-zero-ge",
         "rounds-to-zero-le",
         "float-overflow",
+        "weighted-overflow",
     ],
 )
 def test_search_handles_violated_extreme_threshold(loss, constraint):
@@ -347,6 +350,34 @@ def test_search_handles_violated_extreme_threshold(loss, constraint):
     assert np.isfinite(result["loss_lagrange"])
     assert result["loss_lagrange"] >= loss
     assert searcher._valid_result(result)
+
+
+@pytest.mark.parametrize("start_value", [2.0, float(2**60)])
+def test_cfo_moves_away_from_an_infeasible_categorical_start(start_value):
+    from flaml import tune
+    from flaml.tune.searcher.blendsearch import CFO
+
+    # a categorical start point that violates the constraint must still start the local search,
+    # which is the only way CFO finds the feasible categories
+    threshold = 1.0 if start_value == 2.0 else 2**60 - 1
+    searcher = CFO(
+        metric="loss",
+        mode="min",
+        space={"c": tune.choice(["a", "b", "c"])},
+        low_cost_partial_config={"c": "a"},
+        metric_constraints=[("m", "<=", threshold)],
+    )
+    suggested = []
+    for i in range(12):
+        config = searcher.suggest(f"t{i}")
+        if config is None:
+            continue
+        suggested.append(config["c"])
+        value = start_value if config["c"] == "a" else 0.5
+        searcher.on_trial_complete(f"t{i}", {"loss": 1.0, "m": value, "config": config})
+    assert suggested[0] == "a"
+    assert set(suggested) - {"a"}
+    assert searcher._metric_constraint_satisfied
 
 
 @pytest.mark.parametrize(

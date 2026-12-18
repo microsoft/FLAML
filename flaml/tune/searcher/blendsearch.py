@@ -540,8 +540,10 @@ class BlendSearch(Searcher):
                     continue
                 # the comparison failed, so the trial is infeasible whatever the size of the penalty
                 metric_constraint_satisfied = False
-                # add penalty term to the metric
-                objective += self._metric_constraint_penalty[i] * violation * self._ls.metric_op
+                # add penalty term to the metric; the weighted term can overflow even for a finite
+                # violation, so it is capped, which keeps the penalized objective finite
+                term = self._metric_constraint_penalty[i] * violation
+                objective += min(term, self.penalty**2) * self._ls.metric_op
                 if self._metric_constraint_penalty[i] < self.penalty:
                     self._metric_constraint_penalty[i] += violation
             result[self._metric + self.lagrange] = objective
@@ -587,7 +589,12 @@ class BlendSearch(Searcher):
                         # converted = convert_key(config, self._gs.space)
                         # logger.info(converted)
                         # self._gs.add_evaluated_point(converted, objective)
-                elif metric_constraint_satisfied and self._create_condition(result):
+                elif (
+                    metric_constraint_satisfied
+                    # without a global search, only a local search can move away from an
+                    # infeasible start point, so it starts from the penalized result
+                    or (self._gs is None and not self._metric_constraint_satisfied)
+                ) and self._create_condition(result):
                     # thread creator
                     thread_id = self._thread_count
                     self._started_from_given = self._candidate_start_points and trial_id in self._candidate_start_points
