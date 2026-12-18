@@ -66,6 +66,8 @@ def _torch_device_count(visible) -> int:
     try:
         import torch
 
+        if getattr(getattr(torch, "version", None), "hip", None):
+            return 0
         return int(torch.cuda.device_count())
     except Exception:
         return 0
