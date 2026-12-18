@@ -193,6 +193,23 @@ def _select_training_log_record(log_file_name, record_id, time_budget, train_bes
     return best, duration
 
 
+def _logistic_optuna_trial(trial, space, seeds):
+    from flaml.tune.space import define_by_run_func, sample
+
+    # Keep optional overrides local to their seed. The learner supplies omitted defaults.
+    config = seeds[trial.number].copy() if trial.number < len(seeds) else {}
+    for key, domain in space.items():
+        if key in config:
+            continue
+        if isinstance(domain, sample.Categorical):
+            config[key] = trial.suggest_categorical(key, domain.categories)
+        elif isinstance(domain, sample.Domain):
+            define_by_run_func(trial, {key: domain})
+        else:
+            config[key] = domain
+    return config
+
+
 def size(learner_classes: dict, config: dict) -> float:
     """Size function.
 
@@ -3350,23 +3367,11 @@ class AutoML(BaseEstimator):
                         num_samples=self._max_iter,
                     )
                 elif search_state.single_logistic_fit and points_to_evaluate:
-                    from flaml.tune.space import define_by_run_func, sample
-
-                    # Keep optional overrides local to their seed. The learner supplies omitted defaults.
-                    def logistic_trial(trial, space=search_space, seeds=points_to_evaluate):
-                        config = seeds[trial.number].copy() if trial.number < len(seeds) else {}
-                        for key, domain in space.items():
-                            if key in config:
-                                continue
-                            if isinstance(domain, sample.Categorical):
-                                config[key] = trial.suggest_categorical(key, domain.categories)
-                            elif isinstance(domain, sample.Domain):
-                                define_by_run_func(trial, {key: domain})
-                            else:
-                                config[key] = domain
-                        return config
-
-                    algo = SearchAlgo(metric="val_loss", mode="min", space=logistic_trial)
+                    algo = SearchAlgo(
+                        metric="val_loss",
+                        mode="min",
+                        space=partial(_logistic_optuna_trial, space=search_space, seeds=points_to_evaluate),
+                    )
                 else:
                     # if self._hpo_method is optuna, sometimes the search space and the initial config dimension do not match
                     # need to remove the extra keys from the search space to be consistent with the initial config

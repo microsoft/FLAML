@@ -622,7 +622,9 @@ def test_logistic_regression_reciprocal_round_trip(monkeypatch, target, point, d
 
 
 @pytest.mark.parametrize("max_iter", [1, 2])
-def test_logistic_regression_one_shot_optuna_overrides(monkeypatch, max_iter):
+def test_logistic_regression_one_shot_optuna_overrides(monkeypatch, max_iter, tmp_path):
+    import pickle
+
     from flaml.automl.model import _SKLEARN_RELEASE
 
     pytest.importorskip("optuna")
@@ -651,6 +653,11 @@ def test_logistic_regression_one_shot_optuna_overrides(monkeypatch, max_iter):
     )
     assert automl.best_config["C"] == 4.0
     assert automl.best_config["solver"] == automl.model.estimator.solver == "saga"
+    path = tmp_path / "logistic.pkl"
+    automl.pickle(str(path))
+    with path.open("rb") as stream:
+        restored = pickle.load(stream)
+    np.testing.assert_array_equal(restored.predict(X), automl.predict(X))
 
 
 @pytest.mark.parametrize("tune_tol", [False, True])
