@@ -230,6 +230,25 @@ class TestEnrichDataframe:
         result = enrich_dataframe(df, fourier_degree=2, fourier_time=False)
         assert result.shape[1] > 2
 
+    def test_enrich_non_fourier_time_keeps_calendar_values(self):
+        # without the Fourier encoding, the calendar features are the raw values, as floats; going
+        # through fourier_series turned each integer into sin 0 and cos 1, i.e. constants
+        from flaml.automl.time_series.ts_data import enrich_dataframe
+
+        dates = pd.date_range("2020-01-01", periods=400, freq="D")
+        result = enrich_dataframe(pd.DataFrame({"time": dates}), 0, remove_constants=True, fourier_time=False)
+        features = result.drop(columns="time")
+        assert sorted(features.columns) == ["time_dayofweek", "time_dayofyear", "time_month", "time_quarter"]
+        assert (features.dtypes == float).all()
+        assert features["time_month"].tolist() == dates.month.astype(float).tolist()
+        assert features["time_dayofweek"].tolist() == dates.dayofweek.astype(float).tolist()
+        assert features.nunique().to_dict() == {
+            "time_month": 12,
+            "time_dayofweek": 7,
+            "time_dayofyear": 366,
+            "time_quarter": 4,
+        }
+
     def test_enrich_remove_constants(self):
         from flaml.automl.time_series.ts_data import enrich_dataframe
 
@@ -248,6 +267,16 @@ class TestEnrichDataframe:
 
 
 class TestEnrichDataset:
+    def test_non_fourier_calendar_features_are_known_reals(self):
+        # TCN uses time_varying_known_reals as its features, and integer columns would be categoricals
+        from flaml.automl.time_series.ts_data import enrich_dataset
+
+        ds = _make_ts_dataset(60, test_len=10)
+        result = enrich_dataset(ds, remove_constants=True, fourier_time=False)
+        calendar = {c for c in result.train_data.columns if c.startswith(f"{ds.time_col}_")}
+        assert calendar and calendar <= set(result.time_varying_known_reals)
+        assert not calendar & set(result.time_varying_known_categoricals)
+
     def test_enrich_dataset(self):
         from flaml.automl.time_series.ts_data import enrich_dataset
 

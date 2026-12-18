@@ -454,11 +454,11 @@ def date_feature_dict(timestamps: pd.Series) -> dict:
         f"{column}_quarter": tmp_dt.quarter,
     }
 
-    new_columns_dict = {}
-    for k, v in pre_columns_dict.items():
-        new_columns_dict.update(fourier_series(v, k))
-
-    return new_columns_dict
+    # The raw calendar values, as floats: fourier_series expects values in [0, 1), and maps every
+    # integer to sin 0 and cos 1, so the integers can't go through it. Floats keep the columns in
+    # TimeSeriesDataset.time_varying_known_reals, which TCN uses as its features; integer columns
+    # would become categoricals instead.
+    return {k: v.astype(float) for k, v in pre_columns_dict.items()}
 
 
 def date_feature_dict_fourier(timestamps: pd.Series) -> dict:
