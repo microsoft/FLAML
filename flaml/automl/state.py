@@ -189,6 +189,7 @@ class SearchState:
                     point.pop("l1_ratio", None)
             if (logistic_c or logistic_alpha) and point.get("C") == "deprecated":
                 point.pop("C")
+                point.setdefault("alpha", 1.0)
             if logistic_alpha:
                 if "C" in point:
                     c = point.pop("C")
