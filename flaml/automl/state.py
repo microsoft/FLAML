@@ -222,6 +222,10 @@ class SearchState:
 
         if isinstance(starting_point, dict):
             starting_point = normalize_starting_point(starting_point)
+            if fixed_penalty and max_iter == 1 and starting_point.get("penalty") == "elasticnet":
+                # A one-shot override can supply its ratio without declaring a search dimension.
+                if "l1_ratio" in starting_point:
+                    self.init_config = {"l1_ratio": starting_point["l1_ratio"]}
             if max_iter > 1 and not self.valid_starting_point(starting_point, search_space):
                 # If the number of iterations is larger than 1, remove invalid point
                 logger.warning(f"Starting point {starting_point} removed because it is outside of the search space")
