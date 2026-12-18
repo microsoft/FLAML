@@ -246,6 +246,32 @@ class TestEnrichDataframe:
         assert result["time_quarter"].nunique() == 4
         assert not any(c.endswith(("_sin", "_cos")) for c in result.columns)
 
+    def test_enrich_non_fourier_calendar_features_are_known_reals(self):
+        # Integer calendar columns would be classified as categoricals by
+        # TimeSeriesDataset (only floating columns are known reals) and
+        # dropped by estimators that only consume reals, e.g. TCN.
+        from flaml.automl.time_series.ts_data import TimeSeriesDataset, enrich_dataset
+
+        dates = pd.date_range("2020-01-01", periods=400, freq="D")
+        df = pd.DataFrame({"time": dates, "y": np.arange(400, dtype=float)})
+        dataset = TimeSeriesDataset(df, time_col="time", target_names="y")
+        enriched = enrich_dataset(dataset, fourier_degree=0, fourier_time=False)
+        for name in ("time_month", "time_dayofweek", "time_dayofyear", "time_quarter"):
+            assert name in enriched.time_varying_known_reals
+            assert name not in enriched.time_varying_known_categoricals
+
+    def test_enrich_generated_name_collision_keeps_user_column(self):
+        # A user regressor named like a generated calendar feature must not
+        # break enrichment; the user column wins, the generated one is dropped.
+        from flaml.automl.time_series.ts_data import enrich_dataframe
+
+        dates = pd.date_range("2020-01-01", periods=400, freq="D")
+        df = pd.DataFrame({"time": dates, "time_month": np.arange(400, dtype=float)})
+        result = enrich_dataframe(df, fourier_degree=0, fourier_time=False)
+        assert result["time_month"].tolist() == list(range(400))
+        assert "time_dayofweek" in result.columns
+        assert not result.columns.duplicated().any()
+
     def test_enrich_remove_constants(self):
         from flaml.automl.time_series.ts_data import enrich_dataframe
 

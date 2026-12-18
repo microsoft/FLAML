@@ -402,11 +402,17 @@ def enrich_dataframe(
         df = pd.DataFrame(df)
 
     new_cols = []
+    # Generated names (e.g. "time_month") can collide with an existing user
+    # regressor of the same name; the user column wins and the generated one
+    # is dropped instead of failing the concat below.
+    taken = set(df.columns)
     for col in df.columns:
         if is_datetime64_any_dtype is not None and is_datetime64_any_dtype(df[col]):
             extras = monthly_fourier_features(df[col], fourier_degree)
             extras.columns = [f"{col}_{c}" for c in extras.columns]
             extras.index = df.index
+            extras = extras[[c for c in extras.columns if c not in taken]]
+            taken.update(extras.columns)
             new_cols.append(extras)
             date_feat = date_feature_dict_fourier(df[col]) if fourier_time else date_feature_dict(df[col])
             if remove_constants:
@@ -415,6 +421,8 @@ def enrich_dataframe(
                 re_date_feat = date_feat
 
             date_feat = pd.DataFrame(re_date_feat, index=df.index)
+            date_feat = date_feat[[c for c in date_feat.columns if c not in taken]]
+            taken.update(date_feat.columns)
             new_cols.append(date_feat)
 
     return pd.concat([df] + new_cols, axis=1, verify_integrity=True)
@@ -456,8 +464,10 @@ def date_feature_dict(timestamps: pd.Series) -> dict:
 
     # Non-Fourier encoding: return the raw calendar values. Passing the raw
     # integers through fourier_series would give sin(2*pi*k) ~= 0 and
-    # cos(2*pi*k) == 1 for every integer k, i.e. constant features.
-    return pre_columns_dict
+    # cos(2*pi*k) == 1 for every integer k, i.e. constant features. Cast to
+    # float so TimeSeriesDataset classifies them as known reals (only
+    # floating columns qualify), matching the Fourier encoding's output.
+    return {k: v.astype(float) for k, v in pre_columns_dict.items()}
 
 
 def date_feature_dict_fourier(timestamps: pd.Series) -> dict:
