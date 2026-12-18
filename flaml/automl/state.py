@@ -1,8 +1,6 @@
 import copy
 import inspect
-import sys
 import time
-from numbers import Real
 from typing import Any, Optional
 
 import numpy as np
@@ -17,52 +15,6 @@ try:
     from flaml.fabric.autofe import parse_autofe_config
 except ImportError:
     parse_autofe_config = None
-
-
-def _bounded_logistic_c(strength, domain):
-    from flaml.tune.space import sample
-
-    if isinstance(domain, sample.Categorical):
-        upper = max(domain.categories, key=lambda c: 1.0 if c == "deprecated" else c)
-    elif isinstance(domain, sample.Integer):
-        sampler = domain.get_sampler()
-        upper = domain.upper // sampler.q * sampler.q if isinstance(sampler, sample.Quantized) else domain.upper - 1
-    else:
-        upper = domain.upper if isinstance(domain, sample.Float) else domain
-    # The native C sentinel selects the default alpha of 1 in a C-only search.
-    bound = 1.0 if upper == "deprecated" else upper
-    if not isinstance(bound, Real) or not bound > 0:
-        raise ValueError("Converting alpha requires a positive upper bound for C.")
-    if isinstance(domain, sample.Float) and bound == np.inf and strength <= 1 / sys.float_info.max:
-        raise ValueError("An unbounded C domain requires a finite reciprocal of alpha.")
-    # Use the exact endpoint to avoid rounding 1 / (1 / C_max) above the bound.
-    if strength <= 1.0 / bound:
-        return upper
-    if strength == 1 and isinstance(domain, sample.Categorical) and "deprecated" in domain.categories:
-        return "deprecated"
-    return _reciprocal_strength(strength, domain)
-
-
-def _reciprocal_strength(value, domain):
-    from flaml.tune.space import sample
-
-    # Invert rational inputs before converting to float.
-    reciprocal = float(1 / value)
-    # Recover exact choices and endpoints when rounding shifts 1 / (1 / 49) above 49.
-    if isinstance(domain, sample.Integer) and np.isfinite(reciprocal):
-        nearest = round(reciprocal)
-        if reciprocal == nearest or (nearest and 1.0 / nearest == value):
-            return nearest
-    else:
-        choices = (
-            (domain.lower, domain.upper)
-            if isinstance(domain, sample.Float)
-            else getattr(domain, "categories", [domain])
-        )
-        for choice in choices:
-            if isinstance(choice, Real) and (choice == reciprocal or (choice and 1.0 / choice == value)):
-                return choice
-    return reciprocal
 
 
 class SearchState:
@@ -147,48 +99,6 @@ class SearchState:
 
         if custom_hp is not None:
             search_space.update(custom_hp)
-        logistic_alpha = False
-        logistic_c = False
-        logistic = False
-        fixed_penalty = False
-        unregularized = False
-        one_shot = max_iter is not None and 0 < max_iter <= 1
-        if "alpha" in search_space or "penalty" in search_space or "C" in search_space:
-            from flaml.automl.model import _SKLEARN_RELEASE, LRL1Classifier, LRL2Classifier
-            from flaml.config import RANDOM_SEED
-            from flaml.tune.space import sample
-
-            logistic = issubclass(learner_class, (LRL1Classifier, LRL2Classifier))
-            penalty = search_space.get("penalty", {}).get("domain")
-            singleton = isinstance(penalty, sample.Categorical) and len(penalty.categories) == 1
-            if singleton:
-                penalty = penalty.categories[0]
-            fixed_penalty = logistic and _SKLEARN_RELEASE >= (1, 8) and penalty in ("l1", "l2")
-            if fixed_penalty:
-                search_space["penalty"] = {**search_space["penalty"], "init_value": penalty}
-            supports_alpha = logistic and _SKLEARN_RELEASE >= (1, 10)
-            unregularized = supports_alpha and singleton and penalty is None
-            if unregularized and one_shot and starting_point:
-                first = starting_point[0] if isinstance(starting_point, list) else starting_point
-                unregularized = AutoMLState.sanitize(first).get("penalty") is None
-            if unregularized:
-                search_space["penalty"] = {**search_space["penalty"], "init_value": None}
-                for name in ("C", "alpha", "l1_ratio"):
-                    search_space.pop(name, None)
-            c_domain = search_space.get("C", {}).get("domain")
-            logistic_c = supports_alpha and c_domain is not None
-            logistic_alpha = supports_alpha and search_space.get("alpha", {}).get("domain") is not None
-            if logistic_alpha:
-                search_space.pop("C", None)
-                # Replace C's initial point so search and retraining never start with an empty config.
-                alpha = search_space["alpha"].copy()
-                domain = alpha["domain"]
-                if not isinstance(domain, sample.Domain):
-                    alpha["init_value"] = alpha["low_cost_init_value"] = domain
-                elif alpha.get("init_value") is None:
-                    initial = alpha.get("low_cost_init_value")
-                    alpha["init_value"] = initial if initial is not None else domain.sample(random_state=RANDOM_SEED)
-                search_space["alpha"] = alpha
         if not feature_space:
             search_space = {name: space for name, space in search_space.items() if not name.startswith("fe.")}
         elif featurization == "force":
@@ -201,37 +111,6 @@ class SearchState:
 
         def normalize_starting_point(point):
             point = AutoMLState.sanitize(point)
-            if (
-                logistic
-                and _SKLEARN_RELEASE >= (1, 10)
-                and one_shot
-                and point.get("l1_ratio") is not None
-                and isinstance(penalty, sample.Categorical)
-                and "elasticnet" in penalty.categories
-            ):
-                point.setdefault("penalty", "elasticnet")
-            if fixed_penalty:
-                point.setdefault("penalty", penalty)
-                if point["penalty"] in ("l1", "l2"):
-                    point.pop("l1_ratio", None)
-            if unregularized and point.setdefault("penalty", None) is None:
-                for name in ("C", "alpha", "l1_ratio"):
-                    point.pop(name, None)
-            if (logistic_alpha or (logistic_c and not one_shot)) and point.get("C") == "deprecated":
-                point.pop("C")
-                point.setdefault("alpha", 1)
-            if logistic_alpha:
-                if "C" in point:
-                    c = point.pop("C")
-                    if not isinstance(c, Real) or not c > 0:
-                        raise ValueError("C must be positive.")
-                    point.setdefault("alpha", _reciprocal_strength(c, alpha["domain"]))
-                point.setdefault("alpha", alpha["init_value"])
-            elif logistic_c and ("alpha" in point or point.get("C") == np.inf):
-                strength = point.pop("alpha", 0.0)
-                if not isinstance(strength, Real) or not 0 <= strength < np.inf:
-                    raise ValueError("alpha must be finite and nonnegative.")
-                point["C"] = _bounded_logistic_c(strength, c_domain)
             disabled = [name for name in point if name.startswith("fe.") and name not in search_space]
             if disabled:
                 logger.warning(
@@ -268,12 +147,6 @@ class SearchState:
                         f"Remaining starting points for {learner_class}: {starting_point}"
                     )
                 starting_point = starting_point or None
-
-        if fixed_penalty:
-            # One-shot starting points can override a fixed penalty with elastic net.
-            points = starting_point if isinstance(starting_point, list) else [starting_point or {}]
-            if all(point.get("penalty", penalty) in ("l1", "l2") for point in points):
-                search_space.pop("l1_ratio", None)
 
         for name, space in search_space.items():
             assert "domain" in space, f"{name}'s domain is missing in the search space spec {space}"
@@ -312,32 +185,7 @@ class SearchState:
                         point.setdefault(name, space["init_value"])
             self.init_config = starting_point
         else:
-            if logistic and _SKLEARN_RELEASE >= (1, 8) and max_iter == 1 and starting_point:
-                # As with list inputs, keep one-shot solver and penalty overrides even outside the search space.
-                overrides = {k: starting_point[k] for k in ("solver", "penalty", "l1_ratio") if k in starting_point}
-                if overrides:
-                    self.init_config = {**(self.init_config or {}), **overrides}
             self.init_config = [] if self.init_config is None else [self.init_config]
-
-        if logistic and _SKLEARN_RELEASE >= (1, 10) and one_shot:
-            fixed = {k: v for k, v in self._search_space_domain.items() if not isinstance(v, sample.Domain)}
-            if fixed:
-                self.init_config = [{**fixed, **point} for point in self.init_config or [{}]]
-            for point in self.init_config:
-                # The penalty determines whether the learner can use a ratio.
-                for name in ("penalty", "l1_ratio"):
-                    if name == "l1_ratio" and point.get("penalty", "deprecated") in ("l1", "l2", None):
-                        point.pop(name, None)
-                        continue
-                    domain = self._search_space_domain.get(name)
-                    if name not in point and isinstance(domain, sample.Domain):
-                        settings = search_space[name]
-                        for key in ("init_value", "low_cost_init_value"):
-                            if key in settings and self.valid_starting_point_one_dim(settings[key], domain):
-                                point[name] = settings[key]
-                                break
-                        else:
-                            point[name] = domain.sample(random_state=RANDOM_SEED)
 
         self._hp_names = list(self._search_space_domain.keys())
         self.search_alg = None

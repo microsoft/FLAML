@@ -15,7 +15,6 @@ import time
 import warnings
 from contextlib import contextmanager
 from functools import partial
-from numbers import Real
 from typing import Callable, List, Union
 
 import numpy as np
@@ -2063,18 +2062,12 @@ def _logistic_regression_params(params, default_penalty):
     elif penalty is None:
         params["l1_ratio"] = 0.0
         if _SKLEARN_RELEASE >= (1, 10):
+            params.pop("C", None)
             params["alpha"] = 0.0
         else:
             params["C"] = np.inf
     else:
         raise ValueError(f"Unsupported logistic regression penalty: {penalty!r}")
-    # Keep C in FLAML's search space, but pass the equivalent strength to scikit-learn.
-    if _SKLEARN_RELEASE >= (1, 10) and "C" in params:
-        c = params.pop("C")
-        if "alpha" not in params and c != "deprecated":
-            if not isinstance(c, Real) or not c > 0:
-                raise ValueError("C must be positive.")
-            params["alpha"] = 1.0 / c
     return params
 
 
