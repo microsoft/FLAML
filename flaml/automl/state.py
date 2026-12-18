@@ -222,6 +222,7 @@ class SearchState:
             return point
 
         # Round-robin search passes the per-learner budget, which can be fractional.
+        self.logistic_alpha = logistic_alpha
         self.single_logistic_fit = (
             logistic and _SKLEARN_RELEASE >= (1, 8) and max_iter is not None and 0 < max_iter <= 1
         )

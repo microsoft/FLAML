@@ -676,6 +676,7 @@ def test_logistic_optuna_fixed_alpha(tune_tol):
         X, y, estimator_list=["lrl1"], custom_hp={"lrl1": hp}, max_iter=2, hpo_method="optuna", mlflow_logging=False
     )
     assert automl.best_config["alpha"] == automl.model.estimator.alpha == 0.25
+    assert automl.modelcount == (2 if tune_tol else 1)
     if tune_tol:
         assert 1e-5 <= automl.best_config["tol"] <= 1e-3
 
