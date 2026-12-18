@@ -3363,7 +3363,15 @@ class AutoML(BaseEstimator):
                         points_to_evaluate = [{**fixed, **point} for point in points_to_evaluate]
                         if search_state.single_logistic_fit and points_to_evaluate:
                             # Enqueue every starting point so a failed trial can advance to the next seed.
-                            for key in set.intersection(*(set(p) for p in points_to_evaluate)):
+                            keys = set().union(*points_to_evaluate)
+                            defaults = learner_class(task=self._state.task).params
+                            defaults.setdefault("l1_ratio", 0.0)
+                            defaults.setdefault("penalty", "deprecated")
+                            defaults.update({"C": 1.0, "alpha": 1.0})
+                            for point in points_to_evaluate:
+                                for key in keys.intersection(defaults):
+                                    point.setdefault(key, defaults[key])
+                            for key in sorted(set.intersection(*(set(p) for p in points_to_evaluate))):
                                 if key not in search_space or key in fixed:
                                     search_space[key] = tune.choice([p[key] for p in points_to_evaluate])
                     converted_space = SearchAlgo.convert_search_space(search_space)

@@ -681,7 +681,7 @@ def test_logistic_optuna_retry_uses_next_seed(monkeypatch):
     def fail_first_trial(*args, **kwargs):
         analysis = run(*args, **kwargs)
         trial = analysis.trials[-1]
-        strengths.append(trial.config["C"])
+        strengths.append((trial.config["C"], trial.config["solver"]))
         if len(strengths) == 1:
             trial.set_status("ERROR")
         return analysis
@@ -691,14 +691,14 @@ def test_logistic_optuna_retry_uses_next_seed(monkeypatch):
     AutoML().fit(
         X,
         y,
-        estimator_list=["lrl1", "lrl2"],
+        estimator_list=["lrl2", "lrl1"],
         learner_selector="roundrobin",
-        starting_points={"lrl1": [{"C": 2.0}, {"C": 3.0}]},
+        starting_points={"lrl2": [{"C": 2.0, "solver": "saga"}, {"C": 3.0}]},
         max_iter=2,
         hpo_method="optuna",
         mlflow_logging=False,
     )
-    assert strengths == [2.0, 3.0]
+    assert strengths == [(2.0, "saga"), (3.0, "lbfgs")]
 
 
 @pytest.mark.parametrize("as_list", [False, True])
