@@ -102,8 +102,6 @@ class SearchState:
         logistic_alpha = False
         logistic_c = False
         fixed_penalty = False
-        self.replay_points = {}
-        self.search_attempts = 0
         if "alpha" in search_space or "penalty" in search_space or "C" in search_space:
             from flaml.automl.model import _SKLEARN_RELEASE, LRL1Classifier, LRL2Classifier
             from flaml.config import RANDOM_SEED
@@ -152,11 +150,20 @@ class SearchState:
                         raise ValueError("C must be positive.")
                     point.setdefault("alpha", 1.0 / c)
                 point.setdefault("alpha", alpha["init_value"])
-            elif logistic_c and "alpha" in point:
-                strength = point.pop("alpha")
+            elif logistic_c and ("alpha" in point or point.get("C") == np.inf):
+                strength = point.pop("alpha", 0.0)
                 if not isinstance(strength, (int, float, np.integer, np.floating)) or not 0 <= strength < np.inf:
                     raise ValueError("alpha must be finite and nonnegative.")
-                point["C"] = 1.0 / strength if strength else np.inf
+                if isinstance(c_domain, sample.Categorical):
+                    c_max = max(c_domain.categories)
+                elif isinstance(c_domain, sample.Integer) and not isinstance(c_domain.get_sampler(), sample.Quantized):
+                    c_max = c_domain.upper - 1
+                else:
+                    c_max = getattr(c_domain, "upper", c_domain)
+                if not isinstance(c_max, (int, float, np.integer, np.floating)) or not 0 < c_max < np.inf:
+                    raise ValueError("Converting alpha requires a finite, positive upper bound for C.")
+                # Use the exact endpoint to avoid rounding 1 / (1 / C_max) above the bound.
+                point["C"] = c_max if strength <= 1.0 / c_max else 1.0 / strength
             disabled = [name for name in point if name.startswith("fe.") and name not in search_space]
             if disabled:
                 logger.warning(
@@ -175,40 +182,19 @@ class SearchState:
                     raise ValueError(f"AutoFE starting choices are incompatible with force mode: {invalid}")
             return point
 
-        def valid_or_replay(point, index, validate=True):
-            # Replay zero or very weak regularization without widening the optimizer's C domain.
-            if (
-                logistic_c
-                and not logistic_alpha
-                and "C" not in (custom_hp or {})
-                and isinstance(c_domain, sample.Float)
-            ):
-                c = point.get("C")
-                if isinstance(c, (int, float, np.integer, np.floating)) and c > c_domain.upper:
-                    other = {k: v for k, v in point.items() if k != "C"}
-                    if not validate or self.valid_starting_point(other, search_space):
-                        self.replay_points[index] = point
-                    return False
-            return not validate or self.valid_starting_point(point, search_space)
-
         if isinstance(starting_point, dict):
             starting_point = normalize_starting_point(starting_point)
-            if max_iter > 1 and not valid_or_replay(starting_point, 0):
+            if max_iter > 1 and not self.valid_starting_point(starting_point, search_space):
                 # If the number of iterations is larger than 1, remove invalid point
-                if not self.replay_points:
-                    logger.warning(f"Starting point {starting_point} removed because it is outside of the search space")
+                logger.warning(f"Starting point {starting_point} removed because it is outside of the search space")
                 starting_point = None
         elif isinstance(starting_point, list):
             starting_point = [normalize_starting_point(x) for x in starting_point]
-            if max_iter > len(starting_point) or (logistic_c and max_iter > 1):
-                # Even when no tuning remains, exceptional points must not seed the parallel optimizer.
+            if max_iter > len(starting_point):
+                # If the number of starting points is no smaller than max iter, avoid the checking
                 starting_point_len = len(starting_point)
-                accepted = []
-                for point in starting_point:
-                    if valid_or_replay(point, len(accepted) + len(self.replay_points), max_iter > starting_point_len):
-                        accepted.append(point)
-                starting_point = accepted
-                if starting_point_len > len(starting_point) + len(self.replay_points):
+                starting_point = [x for x in starting_point if self.valid_starting_point(x, search_space)]
+                if starting_point_len > len(starting_point):
                     logger.warning(
                         "Starting points outside of the search space are removed. "
                         f"Remaining starting points for {learner_class}: {starting_point}"

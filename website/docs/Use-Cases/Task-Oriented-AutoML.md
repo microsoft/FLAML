@@ -676,6 +676,10 @@ automl2.fit(
 
 `starting_points` is a dictionary or a str to specify the starting hyperparameter config. (1) When it is a dictionary, the keys are the estimator names. If you do not need to specify starting points for an estimator, exclude its name from the dictionary. The value for each key can be either a dictionary of a list of dictionaries, corresponding to one hyperparameter configuration, or multiple hyperparameter configurations, respectively. (2) When it is a str: if "data", use data-dependent defaults; if "data:path", use data-dependent defaults which are stored at path; if "static", use data-independent defaults. Please find more details about data-dependent defaults in [zero shot AutoML](Zero-Shot-AutoML#combine-zero-shot-automl-and-hyperparameter-tuning).
 
+On scikit-learn 1.10+, `lrl1` and `lrl2` convert a saved `alpha` to `C = 1 / max(alpha, 1 / C_max)` when the search uses `C`.
+The default `C_max` is 32768. Zero or very small `alpha` values therefore use the weakest regularization in the search range, not an unregularized fit.
+To keep zero regularization exact, specify `custom_hp={"lrl2": {"alpha": {"domain": 0.0}}}` for `lrl2`, or use the corresponding `lrl1` setting.
+
 **Note on sample size preservation**: When using `best_config_per_estimator` as starting points, the configurations now preserve `FLAML_sample_size` (if subsampling was used during the search). This ensures that the warm-started run continues optimization with the same sample sizes that produced the best results in the previous run, leading to more effective warm-starting.
 
 ### Log the trials

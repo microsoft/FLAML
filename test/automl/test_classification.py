@@ -498,6 +498,7 @@ def test_logistic_regression_custom_alpha(estimator, tune_alpha):
         ({}, 1, 0.2),
         ({"C": 4.0}, 1, 0.25),
         ({"C": 4.0, "alpha": 0.4}, 1, 0.4),
+        ({"alpha": 0.0}, 1, 0.0),
         ({"alpha": 0.8}, 1, 0.8),
         ({"alpha": 0.8}, 2, 0.2),
     ],
@@ -520,189 +521,51 @@ def test_logistic_regression_alpha_starting_point(monkeypatch, point, max_iter, 
     assert state.init_config == [{"alpha": expected}]
 
 
-@pytest.mark.parametrize("as_list", [False, True])
 @pytest.mark.parametrize(
-    "point, max_iter, expected_c",
-    [
-        ({"alpha": 0.25}, 1, 4.0),
-        ({"alpha": 0.0}, 1, np.inf),
-        ({"alpha": 0.0}, 4, np.inf),
-        ({"C": np.inf}, 4, np.inf),
-        ({"alpha": 1e-6}, 4, 1e6),
-    ],
+    "start, expected_c",
+    [({"alpha": 0.25}, 4.0), ({"alpha": 0.0}, 32768.0), ({"alpha": 1e-6}, 32768.0), ({"C": np.inf}, 32768.0)],
 )
-def test_logistic_regression_replay_alpha_in_default_search(as_list, point, max_iter, expected_c):
-    import warnings
-
-    from flaml.automl.model import _SKLEARN_RELEASE, LRL1Classifier
+def test_logistic_regression_bounded_strength(start, expected_c):
+    from flaml.automl.model import _SKLEARN_RELEASE
 
     if _SKLEARN_RELEASE < (1, 10):
         pytest.skip("LogisticRegression added alpha in scikit-learn 1.10")
-
-    class BoundedLR(LRL1Classifier):
-        @classmethod
-        def search_space(cls, **kwargs):
-            return {"C": {"domain": tune.loguniform(1.0, 2.0), "init_value": 1.5}}
-
-    original = point.copy()
+    original = start.copy()
     X, y = load_breast_cancer(return_X_y=True)
     automl = AutoML()
-    learner = "bounded" if as_list else "lrl1"
-    automl.add_learner("bounded", BoundedLR)
-    with warnings.catch_warnings():
-        warnings.filterwarnings("error", message="'C' was deprecated", category=FutureWarning)
-        automl.fit(
-            X_train=X,
-            y_train=y,
-            task="classification",
-            estimator_list=[learner],
-            starting_points={learner: [point] if as_list else point},
-            max_iter=max_iter,
-            mlflow_logging=False,
-        )
-    assert automl.config_history[0][1]["C"] == expected_c
-    assert automl.model.estimator.alpha == pytest.approx(1 / automl.best_config["C"])
-    if max_iter > 1:
-        domain = automl.search_space["C"]
-        assert str(domain.get_sampler()) == "LogUniform"
-        if as_list:
-            assert (domain.lower, domain.upper) == (1.0, 2.0)
-        assert automl.modelcount == max_iter
-    assert point == original
-
-
-@pytest.mark.parametrize("c", [-5, np.nan])
-def test_logistic_alpha_rejects_invalid_c(monkeypatch, c):
-    import flaml.automl.model as model_module
-    from flaml.automl.state import SearchState
-    from flaml.automl.task.factory import task_factory
-
-    monkeypatch.setattr(model_module, "_SKLEARN_RELEASE", (1, 10))
-    with pytest.raises(ValueError, match="C must be positive"):
-        SearchState(
-            LRL2Classifier,
-            data=np.zeros((10, 2)),
-            task=task_factory("binary"),
-            custom_hp={"alpha": {"domain": 0.25}},
-            starting_point={"C": c},
-            max_iter=1,
-            budget=-1,
-        )
-
-
-@pytest.mark.parametrize(
-    "outcome", ["success", "rejected", "error", "mixed", "exhausted", "reject_first", "reject_two"]
-)
-def test_logistic_replay_respects_trial_settings(monkeypatch, outcome):
-    from flaml.automl.model import _SKLEARN_RELEASE, LRL1Classifier
-
-    if _SKLEARN_RELEASE < (1, 10):
-        pytest.skip("LogisticRegression added alpha in scikit-learn 1.10")
-
-    class CustomLR(LRL1Classifier):
-        @classmethod
-        def size(cls, config):
-            if outcome in ("reject_first", "reject_two") and np.isclose(config["C"], 2.0):
-                return 100
-            if outcome == "reject_two" and np.isclose(config["C"], 3.0):
-                return 100
-            return 100 if outcome == "rejected" and config["C"] == np.inf else 1
-
-    trials = []
-    run = tune.run
-    attempts = 0
-
-    def record_trial(*args, **kwargs):
-        nonlocal attempts
-        attempts += 1
-        if outcome == "exhausted" and attempts == 2:
-            from types import SimpleNamespace
-
-            return SimpleNamespace(trials=[])
-        analysis = run(*args, **kwargs)
-        if outcome == "mixed":
-            domain = kwargs["search_alg"].searcher._ls.space["fit_intercept"]
-            assert dict(zip(domain.categories, domain.choice_cost)) == {True: 2, False: 1}
-        if analysis.trials:
-            trial = analysis.trials[-1]
-            trials.append(trial.config)
-            if outcome == "error" and len(trials) == 1:
-                trial.set_status("ERROR")
-        return analysis
-
-    monkeypatch.setattr(tune, "run", record_trial)
-    automl = AutoML()
-    automl.add_learner("custom_lr", CustomLR)
-    X, y = load_breast_cancer(return_X_y=True)
-    hp = {"class_weight": {"domain": "balanced"}}
-    points = {"alpha": 0.0, "FLAML_sample_size": 50}
-    if outcome == "mixed":
-        hp["fit_intercept"] = {"domain": tune.choice([True, False]), "cat_hp_cost": [2, 1]}
-        points = [{"C": 2.0}, points, {"C": 3.0}]
-    elif outcome in ("exhausted", "reject_two"):
-        points = [{"C": 2.0}, {"C": 3.0}, points]
-    elif outcome == "reject_first":
-        points = [{"C": 2.0}, points, {"C": 3.0}]
     automl.fit(
         X_train=X,
         y_train=y,
         task="classification",
-        estimator_list=["custom_lr"],
-        custom_hp={"custom_lr": hp},
-        starting_points={"custom_lr": points},
-        max_iter=4 if outcome in ("mixed", "exhausted", "reject_first") else 2,
-        eval_method="holdout",
-        mem_thres=10,
+        estimator_list=["lrl1"],
+        starting_points={"lrl1": start},
+        max_iter=2,
         mlflow_logging=False,
     )
-    if outcome == "mixed":
-        assert [trial["C"] for trial in trials[:3]] == pytest.approx([2.0, np.inf, 3.0])
-    elif outcome == "exhausted":
-        assert [trial["C"] for trial in trials[:2]] == pytest.approx([2.0, np.inf])
-    elif outcome == "reject_first":
-        assert [trial["C"] for trial in trials[:2]] == pytest.approx([np.inf, 3.0])
-    elif outcome == "reject_two":
-        assert automl.config_history[0][1]["C"] == np.inf
-        assert automl.model is not None
-    elif outcome == "rejected":
-        assert trials[0]["C"] == 1.0
-        assert len(trials) == 2
-    else:
-        assert [trial["C"] for trial in trials] == [np.inf, 1.0]
-    assert all(trial["class_weight"] == "balanced" and trial["FLAML_sample_size"] == 50 for trial in trials[:2])
-    assert all(np.isfinite(point["C"]) for point in automl.points_to_evaluate)
+    assert automl.config_history[0][1]["C"] == pytest.approx(expected_c)
+    assert automl.model.estimator.alpha == pytest.approx(1 / automl.best_config["C"])
+    assert start == original
 
 
-def test_logistic_parallel_seeds_exclude_replay_at_trial_limit(monkeypatch):
-    from unittest.mock import PropertyMock, patch
-
+@pytest.mark.parametrize(
+    "domain, maximum", [(tune.loguniform(1.0, 2.0), 2.0), (tune.randint(1, 5), 4), (tune.choice([3, 1]), 3), (5.0, 5.0)]
+)
+def test_logistic_regression_custom_c_bound(monkeypatch, domain, maximum):
     import flaml.automl.model as model_module
-    from flaml.automl.automl import logger
     from flaml.automl.state import SearchState
     from flaml.automl.task.factory import task_factory
 
     monkeypatch.setattr(model_module, "_SKLEARN_RELEASE", (1, 10))
-    automl = AutoML()
-    automl.estimator_list = ["lrl2"]
-    automl._search_states = {
-        "lrl2": SearchState(
-            LRL2Classifier,
-            data=np.zeros((10, 2)),
-            task=task_factory("binary"),
-            starting_point=[{"alpha": 0.0}, {"C": 2.0}],
-            max_iter=2,
-            budget=-1,
-        )
-    }
-    assert automl.points_to_evaluate == [{"learner": "lrl2", "C": 2.0}]
-    automl._use_ray = False
-    automl._hpo_method = "cfo"
-    with patch.object(logger, "warning") as warning, patch.object(
-        AutoML, "search_space", new_callable=PropertyMock, side_effect=StopIteration
-    ), pytest.raises(StopIteration):
-        automl._search_parallel()
-    assert "Parallel search skips" in warning.call_args.args[0]
-    assert warning.call_args.args[1] == "lrl2"
+    state = SearchState(
+        LRL2Classifier,
+        data=np.zeros((10, 2)),
+        task=task_factory("binary"),
+        custom_hp={"C": {"domain": domain}},
+        starting_point=[{"alpha": 0.0}, {"C": np.inf}],
+        max_iter=3,
+        budget=-1,
+    )
+    assert state.init_config == [{"C": maximum}, {"C": maximum}]
 
 
 @pytest.mark.parametrize("as_list", [False, True])

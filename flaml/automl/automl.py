@@ -4,7 +4,6 @@
 #  * project root for license information.
 from __future__ import annotations
 
-import copy
 import inspect
 import json
 import logging
@@ -593,6 +592,8 @@ class AutoML(BaseEstimator):
         # strip non-picklable runtime-only members (thread futures, clients).
         mlflow_integration = state.get("mlflow_integration", None)
         if mlflow_integration is not None:
+            import copy
+
             mi = copy.copy(mlflow_integration)
             # These are runtime-only and often contain locks / threads.
             if hasattr(mi, "futures"):
@@ -3019,13 +3020,6 @@ class AutoML(BaseEstimator):
         kusto_logger.info("AutoML.fit() finished.")
 
     def _search_parallel(self):
-        for estimator in self.estimator_list:
-            if self._search_states[estimator].replay_points:
-                logger.warning(
-                    "Parallel search skips starting points outside the C range for %s. "
-                    "Use sequential search to evaluate them.",
-                    estimator,
-                )
         if self._use_ray is not False:
             try:
                 from ray import __version__ as ray_version
@@ -3278,9 +3272,7 @@ class AutoML(BaseEstimator):
         est_retrain_time = next_trial_time = 0
         best_config_sig = None
         better = True  # whether we find a better model in one trial
-        iteration = 0
-        while iteration < self._max_iter:
-            self._track_iter = iteration
+        for self._track_iter in range(self._max_iter):
             if self._estimator_index is None:
                 estimator = self._active_estimators[0]
             else:
@@ -3299,10 +3291,7 @@ class AutoML(BaseEstimator):
                 or self._search_states[self.best_estimator].sample_size < self._state.data_size[0]
                 else time_left - est_retrain_time
             )
-            replay = search_state.replay_points.pop(search_state.search_attempts, None)
-            search_state.search_attempts += 1
-            normal_search = search_state.search_alg
-            if not normal_search or replay is not None:
+            if not search_state.search_alg:
                 search_state.training_function = partial(
                     AutoMLState._compute_with_config_base,
                     state=self._state,
@@ -3339,22 +3328,11 @@ class AutoML(BaseEstimator):
                     points_to_evaluate = search_state.init_config.copy()
 
                     low_cost_partial_config = search_state.low_cost_partial_config
-                if replay is not None or search_state.replay_points:
-                    # Cost sorting mutates both categories and their nested low-cost configurations.
-                    search_space, low_cost_partial_config = copy.deepcopy((search_space, low_cost_partial_config))
                 time_budget_s = (
                     min(budget_left, self._state.train_time_limit or np.inf) if self._state.time_budget >= 0 else None
                 )
-                if replay is not None or self._hpo_method in ("bs", "cfo", "grid", "cfocat", "random"):
-                    # Fix only the exceptional strength. Use the learner's normal sampling and constraints.
-                    search_cls = SearchAlgo
-                    if replay is not None:
-                        from flaml import CFO
-
-                        search_cls = CFO
-                        search_space = {**search_space, "C": replay["C"]}
-                        points_to_evaluate = [replay]
-                    algo = search_cls(
+                if self._hpo_method in ("bs", "cfo", "grid", "cfocat", "random"):
+                    algo = SearchAlgo(
                         metric="val_loss",
                         mode="min",
                         space=search_space,
@@ -3367,7 +3345,7 @@ class AutoML(BaseEstimator):
                         config_constraints=[(learner_class.size, "<=", self._mem_thres)],
                         metric_constraints=self.metric_constraints,
                         seed=self._seed,
-                        allow_empty_config=replay is None and not search_state.replay_points,
+                        allow_empty_config=True,
                         time_budget_s=time_budget_s,
                         num_samples=self._max_iter,
                     )
@@ -3412,14 +3390,7 @@ class AutoML(BaseEstimator):
                 mlflow_exp_name=self._mlflow_exp_name,
                 automl_info=(0,),  # pass automl info to tune.run
                 extra_tag=self.autolog_extra_tag,
-                # A retry could consume a later seed before the next scheduled replay.
-                **({"max_failure": 1} if replay is not None or search_state.replay_points else {}),
             )
-            if replay is not None:
-                search_state.search_alg = normal_search
-            # A rejected seed advances the finite replay schedule, not the model budget.
-            if analysis.trials or (replay is None and not search_state.replay_points):
-                iteration += 1
             time_used = time.time() - start_run_time
             better = False
             (
@@ -3529,11 +3500,7 @@ class AutoML(BaseEstimator):
                         logger.warning("Stopping search as early_stop is set to True.")
                         break
                     self._warn_threshold *= 10
-            elif (
-                replay is not None
-                or search_state.replay_points
-                or (analysis.trials and getattr(analysis.trials[-1], "status", None) == "ERROR")
-            ):
+            elif analysis.trials and getattr(analysis.trials[-1], "status", None) == "ERROR":
                 logger.info(f"Trial failed for learner {estimator}; continuing its remaining configurations.")
             else:
                 logger.info(f"stop trying learner {estimator}")
