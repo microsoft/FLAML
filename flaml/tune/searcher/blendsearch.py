@@ -422,6 +422,9 @@ class BlendSearch(Searcher):
         i = 0
         # config_signature: tuple -> result: Dict
         self._result = {}
+        # signatures whose entry in self._result is a placeholder for a config rejected by
+        # config_constraints, not an evaluation; they go with the results they mark
+        self._config_constraint_signatures = set()
         self._cost_used = 0
         while self._evaluated_rewards:
             # go over the evaluated rewards
@@ -541,6 +544,8 @@ class BlendSearch(Searcher):
             if not error:  # add to result cache
                 self._cost_used += result.get(self.cost_attr, 0)
                 self._result[signature] = result
+                # an evaluation replaces a placeholder for a rejected config
+                getattr(self, "_config_constraint_signatures", set()).discard(signature)
                 # update target metric if improved
                 objective = result.get(self._ls.metric)
                 valid_result = self._valid_result(result)
@@ -880,8 +885,12 @@ class BlendSearch(Searcher):
         return config
 
     def _has_run_trials(self):
-        """Whether a trial is pending or has a result, not counting configs rejected by config_constraints."""
-        if getattr(self, "_trial_proposed_by", None):
+        """Whether a trial is pending or has a result, not counting configs rejected by config_constraints.
+
+        Rewards given with ``evaluated_rewards`` count as results, also before the search space is
+        known, while they wait to be added to the results.
+        """
+        if getattr(self, "_trial_proposed_by", None) or getattr(self, "_evaluated_rewards", None):
             return True
         rejected = getattr(self, "_config_constraint_signatures", ())
         return any(result and signature not in rejected for signature, result in getattr(self, "_result", {}).items())

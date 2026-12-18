@@ -532,6 +532,70 @@ def test_config_rejected_by_config_constraints_is_not_a_trial():
         assert searcher.metric == kwargs.get("metric", "f1")
 
 
+def test_rejected_config_markers_do_not_hide_completed_trials():
+    from flaml import tune
+
+    space = {"x": tune.uniform(-10, 10)}
+    lexico = {"metrics": ["f1", "f2"], "modes": ["min", "min"], "tolerances": {"f1": 0}, "targets": {"f1": 0}}
+
+    def evaluate(config):
+        return {"f1": 0.0, "f2": (config["x"] - 7) ** 2}
+
+    searcher = CFO(
+        metric="f1",
+        mode="min",
+        space=space,
+        points_to_evaluate=[{"x": -10.0}, {"x": 5.0}],
+        config_constraints=[(lambda config: config["x"], ">=", 0)],
+    )
+    assert searcher.suggest("t0") is None
+    # a feasible config follows the rejected one
+    analysis = tune.run(evaluate, config=space, search_alg=searcher, num_samples=3, use_ray=False)
+    assert any(trial.last_result.get("f2") is not None for trial in analysis.trials)
+    assert searcher._has_run_trials()
+    # attaching objectives would restart the search and drop those trials
+    with pytest.raises(ValueError, match="already run trials"):
+        tune.run(evaluate, config=space, search_alg=searcher, lexico_objectives=lexico, num_samples=1, use_ray=False)
+
+    # an evaluation that replaces the placeholder of a rejected config is a trial
+    searcher = CFO(
+        metric="f1",
+        mode="min",
+        space=space,
+        low_cost_partial_config={"x": -10.0},
+        config_constraints=[(lambda config: config["x"], ">=", 0)],
+    )
+    assert searcher.suggest("t0") is None
+    assert not searcher._has_run_trials()
+    (signature,) = searcher._config_constraint_signatures
+    searcher._trial_signatures["t1"] = signature
+    searcher.on_trial_complete("t1", {"f1": 0.0, "config": {"x": -10.0}})
+    assert not searcher._config_constraint_signatures
+    assert searcher._has_run_trials()
+    # resetting the search drops the markers with the results
+    searcher.suggest("t2")
+    searcher._init_search()
+    assert searcher._result == {} and searcher._config_constraint_signatures == set()
+
+
+def test_queued_evaluated_rewards_count_as_trials():
+    from flaml import tune
+
+    lexico = {"metrics": ["f1", "f2"], "modes": ["min", "min"], "tolerances": {"f1": 0}, "targets": {"f1": 0}}
+    # no space yet, so the rewards wait in a queue until the search starts
+    searcher = CFO(metric="f1", mode="min", points_to_evaluate=[{"x": 1.0}], evaluated_rewards=[3.0])
+    assert searcher._has_run_trials()
+    with pytest.raises(ValueError, match="already run trials"):
+        tune.run(
+            lambda config: {"f1": 0.0, "f2": config["x"] ** 2},
+            config={"x": tune.uniform(-10, 10)},
+            search_alg=searcher,
+            lexico_objectives=lexico,
+            num_samples=1,
+            use_ray=False,
+        )
+
+
 def test_lexico_objectives_given_to_tune_run_reach_the_searcher():
     from flaml import BlendSearch, tune
     from flaml.tune.searcher.cfo_cat import CFOCat
