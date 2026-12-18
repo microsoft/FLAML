@@ -601,9 +601,20 @@ def test_logistic_regression_native_c_choice(monkeypatch):
     assert state.init_config == [{"C": "deprecated"}]
 
 
-@pytest.mark.parametrize("target, point", [("C", {"alpha": 1 / 49}), ("alpha", {"C": 1 / 49})])
+def test_logistic_regression_unbounded_c():
+    from flaml.automl.state import _bounded_logistic_c
+
+    domain = tune.randn(2, 0.1)
+    assert _bounded_logistic_c(0.5, domain) == 2.0
+    for strength in (0.0, 1e-320, Fraction(1, 10**400)):
+        with pytest.raises(ValueError, match="finite"):
+            _bounded_logistic_c(strength, domain)
+
+
+@pytest.mark.parametrize("target, source", [("C", "alpha"), ("alpha", "C")])
+@pytest.mark.parametrize("strength", [1 / 49, Fraction(1, 49)])
 @pytest.mark.parametrize("domain", [tune.randint(1, 100), tune.choice([3, 49, 99]), tune.uniform(1.0, 49.0), 49.0])
-def test_logistic_regression_reciprocal_round_trip(monkeypatch, target, point, domain):
+def test_logistic_regression_reciprocal_round_trip(monkeypatch, target, source, strength, domain):
     import flaml.automl.model as model_module
     from flaml.automl.state import SearchState
     from flaml.automl.task.factory import task_factory
@@ -614,7 +625,7 @@ def test_logistic_regression_reciprocal_round_trip(monkeypatch, target, point, d
         data=np.zeros((10, 2)),
         task=task_factory("binary"),
         custom_hp={target: {"domain": domain, "init_value": 3}},
-        starting_point=point,
+        starting_point={source: strength},
         max_iter=2,
         budget=-1,
     )

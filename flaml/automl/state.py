@@ -1,5 +1,6 @@
 import copy
 import inspect
+import sys
 import time
 from numbers import Real
 from typing import Any, Optional
@@ -30,8 +31,10 @@ def _bounded_logistic_c(strength, domain):
         upper = domain.upper if isinstance(domain, sample.Float) else domain
     # The native C sentinel selects the default alpha of 1 in a C-only search.
     bound = 1.0 if upper == "deprecated" else upper
-    if not isinstance(bound, Real) or not bound > 0 or (isinstance(domain, sample.Float) and bound == np.inf):
-        raise ValueError("Converting alpha requires a finite, positive upper bound for C.")
+    if not isinstance(bound, Real) or not bound > 0:
+        raise ValueError("Converting alpha requires a positive upper bound for C.")
+    if isinstance(domain, sample.Float) and bound == np.inf and strength <= 1 / sys.float_info.max:
+        raise ValueError("An unbounded C domain requires a finite reciprocal of alpha.")
     # Use the exact endpoint to avoid rounding 1 / (1 / C_max) above the bound.
     if strength <= 1.0 / bound:
         return upper
@@ -43,7 +46,8 @@ def _bounded_logistic_c(strength, domain):
 def _reciprocal_strength(value, domain):
     from flaml.tune.space import sample
 
-    reciprocal = 1.0 / value
+    # Invert rational inputs before converting to float.
+    reciprocal = float(1 / value)
     # Recover exact choices and endpoints when rounding shifts 1 / (1 / 49) above 49.
     if isinstance(domain, sample.Integer) and np.isfinite(reciprocal):
         nearest = round(reciprocal)
