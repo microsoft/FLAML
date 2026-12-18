@@ -3352,15 +3352,12 @@ class AutoML(BaseEstimator):
                 else:
                     # if self._hpo_method is optuna, sometimes the search space and the initial config dimension do not match
                     # need to remove the extra keys from the search space to be consistent with the initial config
-                    if self._max_iter == 1 and points_to_evaluate:
-                        from flaml.automl.model import LRL1Classifier, LRL2Classifier
-
-                        if issubclass(learner_class, (LRL1Classifier, LRL2Classifier)):
-                            # With autologging a one-shot fit can reach Optuna. Keep its overrides in the trial.
-                            search_space = search_space.copy()
-                            for key, value in points_to_evaluate[0].items():
-                                search_space[key] = tune.choice([value])
-                            points_to_evaluate = []
+                    if search_state.single_logistic_fit and points_to_evaluate:
+                        # Keep overrides when Optuna runs only one trial for this learner.
+                        search_space = search_space.copy()
+                        for key, value in points_to_evaluate[0].items():
+                            search_space[key] = tune.choice([value])
+                        points_to_evaluate = []
                     converted_space = SearchAlgo.convert_search_space(search_space)
                     removed_keys = set(search_space.keys()).difference(converted_space.keys())
                     new_points_to_evaluate = []

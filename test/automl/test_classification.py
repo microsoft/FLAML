@@ -621,7 +621,8 @@ def test_logistic_regression_reciprocal_round_trip(monkeypatch, target, point, d
     assert state.init_config == [{target: 49}]
 
 
-def test_logistic_regression_one_shot_optuna_overrides(monkeypatch):
+@pytest.mark.parametrize("max_iter", [1, 2])
+def test_logistic_regression_one_shot_optuna_overrides(monkeypatch, max_iter):
     from flaml.automl.model import _SKLEARN_RELEASE
 
     pytest.importorskip("optuna")
@@ -641,9 +642,10 @@ def test_logistic_regression_one_shot_optuna_overrides(monkeypatch):
         X_train=X,
         y_train=y,
         task="classification",
-        estimator_list=["lrl1"],
-        starting_points={"lrl1": {"C": 4.0, "solver": "saga"}},
-        max_iter=1,
+        estimator_list=["lrl1", "lrl2"],
+        learner_selector="roundrobin",
+        starting_points={name: {"C": 4.0, "solver": "saga"} for name in ("lrl1", "lrl2")},
+        max_iter=max_iter,
         hpo_method="optuna",
         mlflow_logging=False,
     )

@@ -221,6 +221,10 @@ class SearchState:
                     raise ValueError(f"AutoFE starting choices are incompatible with force mode: {invalid}")
             return point
 
+        # Round-robin search passes the per-learner budget, which can be fractional.
+        self.single_logistic_fit = (
+            logistic and _SKLEARN_RELEASE >= (1, 8) and max_iter is not None and 0 < max_iter <= 1
+        )
         if isinstance(starting_point, dict):
             starting_point = normalize_starting_point(starting_point)
             if max_iter > 1 and not self.valid_starting_point(starting_point, search_space):
@@ -283,7 +287,7 @@ class SearchState:
                         point.setdefault(name, space["init_value"])
             self.init_config = starting_point
         else:
-            if logistic and _SKLEARN_RELEASE >= (1, 8) and max_iter == 1 and starting_point:
+            if self.single_logistic_fit and starting_point:
                 # As with list inputs, keep one-shot solver and penalty overrides even outside the search space.
                 overrides = {k: starting_point[k] for k in ("solver", "penalty", "l1_ratio") if k in starting_point}
                 if overrides:
