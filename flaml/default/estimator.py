@@ -1,12 +1,28 @@
 from copy import copy
 from functools import wraps
 
+import numpy as np
+
 from flaml.automl._lightgbm_compat import patch_lightgbm_sklearn_validation
 from flaml.automl.task.task import CLASSIFICATION
 
 from .suggest import preprocess_and_suggest_hyperparams
 
 DEFAULT_LOCATION = "default_location"
+
+
+def _is_same(a, b):
+    """Check whether two param values are the same, nan included."""
+    if a is b:
+        return True
+    try:
+        return type(a) is type(b) and bool(a == b or (a != a and b != b))
+    except ValueError:  # arrays
+        return False
+
+
+def _get_changed(params, reference):
+    return {k: v for k, v in params.items() if k not in reference or not _is_same(v, reference[k])}
 
 
 def flamlize_estimator(super_class, name: str, task: str, alternatives=None):
@@ -33,9 +49,9 @@ def flamlize_estimator(super_class, name: str, task: str, alternatives=None):
     class EstimatorClass(super_class):
         """**Enhanced with flaml's data-dependent default hyperparameter settings.**"""
 
-        # what fit did to the params: names of the added ones, original values of the replaced ones
-        _added_params = ()
-        _replaced_params = {}
+        # the params before and after the last fit, to tell its changes from the ones made by the user
+        _params_before_fit = {}
+        _params_after_fit = None
 
         @wraps(super_class.__init__)
         def __init__(self, **params):
@@ -53,25 +69,42 @@ def flamlize_estimator(super_class, name: str, task: str, alternatives=None):
             super().set_params(**params)
             # a nested key like estimator__max_depth changes the nested estimator, not a param of this one
             self._params = {**self._params, **{k: v for k, v in params.items() if "__" not in k}}
-            self._added_params = [k for k in self._added_params if k not in params]
-            self._replaced_params = {k: v for k, v in self._replaced_params.items() if k not in params}
+            if self._params_after_fit is not None:
+                self._params_after_fit = {k: v for k, v in self._params_after_fit.items() if k not in params}
             return self
 
+        def _read_params(self):
+            """Get the current params without drawing from random_state, which xgboost's get_params does."""
+            if "random_state" not in vars(self):
+                return self.get_params(deep=False)
+            view = copy(self)
+            view.random_state = None
+            params = view.get_params(deep=False)
+            if "random_state" in params:
+                params["random_state"] = self.random_state
+            return params
+
         def _get_own_params(self):
-            """Get the params as they were before fit changed them."""
-            params = {k: v for k, v in self.get_params(deep=False).items() if k not in self._added_params}
-            return {**params, **self._replaced_params}
+            """Get the params without the changes made by fit, and the ones the user changed after it."""
+            params = self._read_params()
+            if self._params_after_fit is None:
+                return params, {}
+            edited = _get_changed(params, self._params_after_fit)
+            return {**self._params_before_fit, **edited}, edited
 
         if hasattr(super_class, "__sklearn_clone__"):  # scikit-learn >= 1.3
 
             def __sklearn_clone__(self):
                 # the changes made by fit belong to its data
-                own_params = self._get_own_params()
+                own_params, edited = self._get_own_params()
+                if isinstance(own_params.get("random_state"), (np.random.RandomState, np.random.Generator)):
+                    # xgboost clones a random generator as a seed drawn from it
+                    own_params["random_state"] = self.get_params(deep=False)["random_state"]
                 unfitted = copy(self)
                 unfitted.get_params = lambda deep=True: own_params
                 cloned = super(EstimatorClass, unfitted).__sklearn_clone__()
                 # clone passes every param to __init__, keep only the ones set by the user
-                cloned._params = {k: v for k, v in cloned._params.items() if k in self._params}
+                cloned._params = {k: v for k, v in cloned._params.items() if k in self._params or k in edited}
                 cloned._default_location = self._default_location
                 return cloned
 
@@ -128,17 +161,23 @@ def flamlize_estimator(super_class, name: str, task: str, alternatives=None):
 
         @wraps(super_class.fit)
         def fit(self, X, y, *args, **params):
-            own_params = self._get_own_params()
+            own_params, edited = self._get_own_params()
+            self._params = {**self._params, **edited}
             try:
-                return self._fit_suggested(X, y, *args, **params)
+                return self._fit_suggested(X, y, own_params, *args, **params)
             finally:
-                fit_params = self.get_params(deep=False)
-                self._added_params = [k for k in fit_params if k not in own_params]
-                self._replaced_params = {k: v for k, v in own_params.items() if fit_params.get(k) is not v}
+                self._params_before_fit = own_params
+                self._params_after_fit = self._read_params()
 
-        def _fit_suggested(self, X, y, *args, **params):
+        def _fit_suggested(self, X, y, own_params, *args, **params):
             hyperparams, estimator_name, X, y_transformed = self.suggest_hyperparams(X, y)
-            super().set_params(**hyperparams)
+            # undo the changes of an earlier fit, they belong to its suggestion
+            current_params = self._read_params()
+            for k in current_params.keys() - own_params.keys():
+                vars(self).pop(k, None)
+                for extra_params in ("kwargs", "_other_params"):  # xgboost, lightgbm
+                    vars(self).get(extra_params, {}).pop(k, None)
+            super().set_params(**{**_get_changed(own_params, current_params), **hyperparams})
 
             # Transform eval_set if present
             if "eval_set" in params and params["eval_set"] is not None:

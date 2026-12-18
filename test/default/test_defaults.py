@@ -260,6 +260,57 @@ def test_flamlized_clone_drops_earlier_suggestions(estimator_name):
 
 
 @needs_clone_hook
+# lightgbm itself ignores an attribute set after set_params
+@pytest.mark.parametrize("estimator_name", ["RandomForestClassifier", "ExtraTreesClassifier", "XGBClassifier"])
+def test_flamlized_clone_keeps_changes_made_after_fit(estimator_name):
+    import flaml.default
+
+    X, y = load_iris(return_X_y=True, as_frame=True)
+    estimator = getattr(flaml.default, estimator_name)(n_jobs=1).fit(X, y)
+    estimator.n_estimators = 3
+    for model in (clone(estimator), clone(deepcopy(estimator))):
+        assert model._params == {"n_jobs": 1, "n_estimators": 3}
+        assert model.fit(X, y).n_estimators == 3
+    assert estimator.fit(X, y).n_estimators == 3
+
+
+@flamlized_classifiers
+def test_flamlized_refit_drops_earlier_suggestions(estimator_name):
+    import flaml.default
+
+    iris, cancer = load_iris(return_X_y=True, as_frame=True), load_breast_cancer(return_X_y=True, as_frame=True)
+    estimator_class = getattr(flaml.default, estimator_name)
+    refitted = estimator_class(n_jobs=1).fit(*iris).fit(*cancer)
+    assert refitted.get_params() == estimator_class(n_jobs=1).fit(*cancer).get_params()
+
+
+def test_flamlized_xgb_refit_with_another_portfolio():
+    from flaml.default import XGBClassifier
+
+    X, y = load_iris(return_X_y=True, as_frame=True)
+    refitted = XGBClassifier(n_jobs=1, max_depth=0).fit(X, y).set_params(max_depth=6).fit(X, y)
+    assert refitted.get_params() == XGBClassifier(n_jobs=1, max_depth=6).fit(X, y).get_params()
+
+
+@needs_clone_hook
+def test_flamlized_xgb_random_state():
+    import xgboost
+
+    from flaml.default import XGBClassifier
+
+    X, y = load_iris(return_X_y=True, as_frame=True)
+    estimator = XGBClassifier(n_jobs=1, random_state=np.random.RandomState(0))
+    hyperparams, _, X_transformed, y_transformed = estimator.suggest_hyperparams(X, y)
+    native_rng = np.random.RandomState(0)
+    native = xgboost.XGBClassifier(**{**hyperparams, "random_state": native_rng}).fit(X_transformed, y_transformed)
+
+    estimator.fit(X, y)
+    assert estimator.get_booster().save_config() == native.get_booster().save_config()
+    assert estimator.random_state.randint(1000) == native_rng.randint(1000)
+    assert isinstance(clone(estimator).random_state, int)
+
+
+@needs_clone_hook
 def test_flamlized_clone_nested_estimator():
     nested = DecisionTreeClassifier().fit([[0], [1]], [0, 1])
     estimator = flamlize_estimator(BaggingClassifier, "rf", "classification")(estimator=nested)
