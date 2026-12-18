@@ -1,6 +1,7 @@
 import copy
 import inspect
 import time
+from numbers import Real
 from typing import Any, Optional
 
 import numpy as np
@@ -29,7 +30,7 @@ def _logistic_c_max(domain):
         upper = getattr(domain, "upper", domain)
     if upper == np.inf and (not isinstance(domain, sample.Domain) or isinstance(domain, sample.Categorical)):
         return np.inf
-    if not isinstance(upper, (int, float, np.integer, np.floating)) or not 0 < upper < np.inf:
+    if not isinstance(upper, Real) or not 0 < upper < np.inf:
         raise ValueError("Converting alpha requires a finite, positive upper bound for C.")
     return upper
 
@@ -38,14 +39,15 @@ def _reciprocal_strength(value, domain):
     from flaml.tune.space import sample
 
     reciprocal = 1.0 / value
-    # Recover exact discrete values such as 49 when 1 / (1 / 49) rounds above the grid.
+    # Recover exact choices and endpoints when rounding shifts 1 / (1 / 49) above 49.
     if isinstance(domain, sample.Integer) and np.isfinite(reciprocal):
         nearest = round(reciprocal)
         if reciprocal == nearest or (nearest and 1.0 / nearest == value):
             return nearest
-    elif isinstance(domain, sample.Categorical):
-        for choice in domain.categories:
-            if choice == reciprocal or (choice and 1.0 / choice == value):
+    elif isinstance(domain, (sample.Categorical, sample.Float)):
+        choices = domain.categories if isinstance(domain, sample.Categorical) else (domain.lower, domain.upper)
+        for choice in choices:
+            if isinstance(choice, Real) and (choice == reciprocal or (choice and 1.0 / choice == value)):
                 return choice
     return reciprocal
 
@@ -176,16 +178,18 @@ class SearchState:
                 point.setdefault("penalty", penalty)
                 if point["penalty"] in ("l1", "l2"):
                     point.pop("l1_ratio", None)
+            if (logistic_c or logistic_alpha) and point.get("C") == "deprecated":
+                point.pop("C")
             if logistic_alpha:
                 if "C" in point:
                     c = point.pop("C")
-                    if not isinstance(c, (int, float, np.integer, np.floating)) or not c > 0:
+                    if not isinstance(c, Real) or not c > 0:
                         raise ValueError("C must be positive.")
                     point.setdefault("alpha", _reciprocal_strength(c, alpha["domain"]))
                 point.setdefault("alpha", alpha["init_value"])
             elif logistic_c and ("alpha" in point or point.get("C") == np.inf):
                 strength = point.pop("alpha", 0.0)
-                if not isinstance(strength, (int, float, np.integer, np.floating)) or not 0 <= strength < np.inf:
+                if not isinstance(strength, Real) or not 0 <= strength < np.inf:
                     raise ValueError("alpha must be finite and nonnegative.")
                 c_max = _logistic_c_max(c_domain)
                 # Use the exact endpoint to avoid rounding 1 / (1 / C_max) above the bound.

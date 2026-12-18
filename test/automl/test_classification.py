@@ -2,6 +2,7 @@ import platform
 import sys
 import unittest
 from datetime import datetime
+from fractions import Fraction
 from test._artifact_paths import artifact_path
 from test.conftest import evaluate_cv_folds_with_underlying_model
 
@@ -498,6 +499,8 @@ def test_logistic_regression_custom_alpha(estimator, tune_alpha):
         ({}, 1, 0.2),
         ({"C": 4.0}, 1, 0.25),
         ({"C": 4.0, "alpha": 0.4}, 1, 0.4),
+        ({"C": "deprecated", "alpha": 0.4}, 2, 0.4),
+        ({"C": Fraction(5, 2)}, 2, 0.4),
         ({"alpha": 0.0}, 1, 0.0),
         ({"alpha": 0.8}, 1, 0.8),
         ({"alpha": 0.8}, 2, 0.2),
@@ -555,6 +558,7 @@ def test_logistic_regression_bounded_strength(start, expected_c):
         (tune.qrandint(3, 8, 3), 6),
         (tune.choice([3, 1]), 3),
         (tune.choice([1.0, np.inf]), np.inf),
+        (Fraction(5, 2), Fraction(5, 2)),
         (5.0, 5.0),
         (np.inf, np.inf),
     ],
@@ -578,8 +582,8 @@ def test_logistic_regression_custom_c_bound(monkeypatch, domain, maximum):
 
 
 @pytest.mark.parametrize("target, point", [("C", {"alpha": 1 / 49}), ("alpha", {"C": 1 / 49})])
-@pytest.mark.parametrize("domain", [tune.randint(1, 100), tune.choice([3, 49, 99])])
-def test_logistic_regression_integer_reciprocal(monkeypatch, target, point, domain):
+@pytest.mark.parametrize("domain", [tune.randint(1, 100), tune.choice([3, 49, 99]), tune.uniform(1.0, 49.0)])
+def test_logistic_regression_reciprocal_round_trip(monkeypatch, target, point, domain):
     import flaml.automl.model as model_module
     from flaml.automl.state import SearchState
     from flaml.automl.task.factory import task_factory
@@ -595,7 +599,6 @@ def test_logistic_regression_integer_reciprocal(monkeypatch, target, point, doma
         budget=-1,
     )
     assert state.init_config == [{target: 49}]
-    assert isinstance(state.init_config[0][target], int)
 
 
 @pytest.mark.parametrize("as_list", [False, True])
