@@ -558,6 +558,8 @@ def test_logistic_regression_bounded_strength(start, expected_c):
         (tune.qrandint(3, 8, 3), 6),
         (tune.choice([3, 1]), 3),
         (tune.choice([1.0, np.inf]), np.inf),
+        (tune.choice(["deprecated", 2.0]), 2.0),
+        ("deprecated", "deprecated"),
         (Fraction(5, 2), Fraction(5, 2)),
         (5.0, 5.0),
         (np.inf, np.inf),
@@ -582,7 +584,7 @@ def test_logistic_regression_custom_c_bound(monkeypatch, domain, maximum):
 
 
 @pytest.mark.parametrize("target, point", [("C", {"alpha": 1 / 49}), ("alpha", {"C": 1 / 49})])
-@pytest.mark.parametrize("domain", [tune.randint(1, 100), tune.choice([3, 49, 99]), tune.uniform(1.0, 49.0)])
+@pytest.mark.parametrize("domain", [tune.randint(1, 100), tune.choice([3, 49, 99]), tune.uniform(1.0, 49.0), 49.0])
 def test_logistic_regression_reciprocal_round_trip(monkeypatch, target, point, domain):
     import flaml.automl.model as model_module
     from flaml.automl.state import SearchState

@@ -18,21 +18,26 @@ except ImportError:
     parse_autofe_config = None
 
 
-def _logistic_c_max(domain):
+def _bounded_logistic_c(strength, domain):
     from flaml.tune.space import sample
 
     if isinstance(domain, sample.Categorical):
-        upper = max(domain.categories)
+        upper = max(domain.categories, key=lambda c: 1.0 if c == "deprecated" else c)
     elif isinstance(domain, sample.Integer):
         sampler = domain.get_sampler()
         upper = domain.upper // sampler.q * sampler.q if isinstance(sampler, sample.Quantized) else domain.upper - 1
     else:
-        upper = getattr(domain, "upper", domain)
-    if upper == np.inf and (not isinstance(domain, sample.Domain) or isinstance(domain, sample.Categorical)):
-        return np.inf
-    if not isinstance(upper, Real) or not 0 < upper < np.inf:
+        upper = domain.upper if isinstance(domain, sample.Float) else domain
+    # The native C sentinel selects the default alpha of 1 in a C-only search.
+    bound = 1.0 if upper == "deprecated" else upper
+    if not isinstance(bound, Real) or not bound > 0 or (isinstance(domain, sample.Float) and bound == np.inf):
         raise ValueError("Converting alpha requires a finite, positive upper bound for C.")
-    return upper
+    # Use the exact endpoint to avoid rounding 1 / (1 / C_max) above the bound.
+    if strength <= 1.0 / bound:
+        return upper
+    if strength == 1 and isinstance(domain, sample.Categorical) and "deprecated" in domain.categories:
+        return "deprecated"
+    return _reciprocal_strength(strength, domain)
 
 
 def _reciprocal_strength(value, domain):
@@ -44,8 +49,12 @@ def _reciprocal_strength(value, domain):
         nearest = round(reciprocal)
         if reciprocal == nearest or (nearest and 1.0 / nearest == value):
             return nearest
-    elif isinstance(domain, (sample.Categorical, sample.Float)):
-        choices = domain.categories if isinstance(domain, sample.Categorical) else (domain.lower, domain.upper)
+    else:
+        choices = (
+            (domain.lower, domain.upper)
+            if isinstance(domain, sample.Float)
+            else getattr(domain, "categories", [domain])
+        )
         for choice in choices:
             if isinstance(choice, Real) and (choice == reciprocal or (choice and 1.0 / choice == value)):
                 return choice
@@ -191,9 +200,7 @@ class SearchState:
                 strength = point.pop("alpha", 0.0)
                 if not isinstance(strength, Real) or not 0 <= strength < np.inf:
                     raise ValueError("alpha must be finite and nonnegative.")
-                c_max = _logistic_c_max(c_domain)
-                # Use the exact endpoint to avoid rounding 1 / (1 / C_max) above the bound.
-                point["C"] = c_max if strength <= 1.0 / c_max else _reciprocal_strength(strength, c_domain)
+                point["C"] = _bounded_logistic_c(strength, c_domain)
             disabled = [name for name in point if name.startswith("fe.") and name not in search_space]
             if disabled:
                 logger.warning(
