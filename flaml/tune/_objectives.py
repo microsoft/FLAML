@@ -1,8 +1,9 @@
 """Shared score eligibility and lexicographic comparison rules."""
 
 import math
-import sys
-from numbers import Number
+from decimal import Decimal
+from fractions import Fraction
+from numbers import Integral, Number, Real
 
 import numpy as np
 
@@ -42,6 +43,37 @@ def _check_metric_constraints(metric_constraints):
             )
 
 
+_SMALLEST_POSITIVE = math.ulp(0.0)
+
+
+def _exact(x):
+    """``x`` as a Fraction, or None if it can't be represented exactly (infinite, or not a real number)."""
+    try:
+        if isinstance(x, (Integral, Fraction)):
+            return Fraction(int(x)) if not isinstance(x, Fraction) else x
+        if isinstance(x, Decimal):
+            return Fraction(x)
+        if isinstance(x, Real):
+            return Fraction(float(x))
+    except (OverflowError, TypeError, ValueError):
+        pass
+    return None
+
+
+def _difference(a, b):
+    """``a - b`` as a float, computed exactly for mixed int, float, Decimal and numpy values, and
+    ``inf`` or ``-inf`` when it is too large for a float."""
+    exact_a, exact_b = _exact(a), _exact(b)
+    if exact_a is None or exact_b is None:
+        # an infinite operand; a == b was handled by the caller, so the result is infinite
+        return math.inf if a > b else -math.inf
+    difference = exact_a - exact_b
+    try:
+        return float(difference)
+    except OverflowError:
+        return math.inf if difference > 0 else -math.inf
+
+
 def _metric_constraint_violations(result, metric_constraints):
     """Return how much ``result`` violates each ``(metric, sign, threshold)`` constraint.
 
@@ -66,15 +98,15 @@ def _metric_constraint_violations(result, metric_constraints):
             # also for an infinite threshold, where value - threshold is NaN
             violations.append(0)
         else:
-            # whether the constraint holds comes from the exact comparison, the difference only
-            # gives the size, which can round to zero as a float
+            # whether the constraint holds comes from the exact comparison, the size of the gap from
+            # an exact difference, as float subtraction can round it to zero or overflow
             holds = value <= threshold if sign == "<=" else value >= threshold
-            violation = float((value - threshold) * (1 if sign == "<=" else -1))
+            gap = _difference(value, threshold) if sign == "<=" else _difference(threshold, value)
             if holds:
-                violations.append(min(violation, 0))
+                violations.append(min(gap, 0))
             else:
-                # e.g. float(2**60) against 2**60 + 1
-                violations.append(max(violation, sys.float_info.min))
+                # the smallest positive float, if the gap underflows
+                violations.append(max(gap, _SMALLEST_POSITIVE))
     return violations
 
 

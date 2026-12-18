@@ -5,6 +5,8 @@ import math
 import os
 import sys
 import time
+from decimal import Decimal
+from fractions import Fraction
 
 import numpy as np
 import pytest
@@ -575,6 +577,23 @@ def test_metric_constraint_violations_of_special_values():
     assert _metric_constraint_violations({"p": float(2**60)}, [("p", ">=", 2**60 + 1)])[0] > 0
     assert _metric_constraint_violations({"p": float(2**60)}, [("p", "<=", 2**60 - 1)])[0] > 0
     assert _metric_constraint_violations({"p": float(2**60)}, [("p", "<=", 2**60 + 1)])[0] <= 0
+    # numerically equal values give the same, exact violation
+    assert _metric_constraint_violations({"p": 2**60}, [("p", ">=", 2**60 + 1)]) == [1.0]
+    assert _metric_constraint_violations({"p": float(2**60)}, [("p", ">=", 2**60 + 1)]) == [1.0]
+    # a satisfied constraint whose gap doesn't fit in a float
+    n = 2**1023
+    assert _metric_constraint_violations({"p": -n}, [("p", "<=", n)]) == [-float("inf")]
+    assert _metric_constraint_violations({"p": n}, [("p", ">=", -n)]) == [-float("inf")]
+    assert _metric_constraint_violations({"p": n}, [("p", "<=", -n)]) == [float("inf")]
+    # mixed Decimal and float
+    assert _metric_constraint_violations({"p": Decimal("0")}, [("p", "<=", 0.5)]) == [-0.5]
+    assert _metric_constraint_violations({"p": Decimal("1")}, [("p", "<=", 0.5)]) == [0.5]
+    # tiny positive gaps keep their size
+    assert _metric_constraint_violations({"p": 1e-310}, [("p", "<=", 0)]) == [1e-310]
+    assert _metric_constraint_violations({"p": 1e-309}, [("p", "<=", 0)]) == [1e-309]
+    # an exact gap too small for a float still counts as a violation
+    assert _metric_constraint_violations({"p": Fraction(1, 10**400)}, [("p", "<=", 0)])[0] > 0
+    assert _metric_constraint_violations({"p": np.float32(0.75)}, [("p", "<=", 0.5)]) == [0.25]
 
 
 def test_large_constraint_violation_is_not_penalized_more_than_a_missing_value():
