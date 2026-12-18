@@ -653,6 +653,54 @@ def test_logistic_regression_one_shot_optuna_overrides(monkeypatch, max_iter):
     assert automl.best_config["solver"] == automl.model.estimator.solver == "saga"
 
 
+@pytest.mark.parametrize("tune_tol", [False, True])
+def test_logistic_optuna_fixed_alpha(tune_tol):
+    from flaml.automl.model import _SKLEARN_RELEASE
+
+    pytest.importorskip("optuna")
+    if _SKLEARN_RELEASE < (1, 10):
+        pytest.skip("LogisticRegression added alpha in scikit-learn 1.10")
+    hp = {"alpha": {"domain": 0.25}}
+    if tune_tol:
+        hp["tol"] = {"domain": tune.loguniform(1e-5, 1e-3)}
+    X, y = load_breast_cancer(return_X_y=True)
+    automl = AutoML()
+    automl.fit(
+        X, y, estimator_list=["lrl1"], custom_hp={"lrl1": hp}, max_iter=2, hpo_method="optuna", mlflow_logging=False
+    )
+    assert automl.best_config["alpha"] == automl.model.estimator.alpha == 0.25
+    if tune_tol:
+        assert 1e-5 <= automl.best_config["tol"] <= 1e-3
+
+
+def test_logistic_optuna_retry_uses_next_seed(monkeypatch):
+    pytest.importorskip("optuna")
+    run = tune.run
+    strengths = []
+
+    def fail_first_trial(*args, **kwargs):
+        analysis = run(*args, **kwargs)
+        trial = analysis.trials[-1]
+        strengths.append(trial.config["C"])
+        if len(strengths) == 1:
+            trial.set_status("ERROR")
+        return analysis
+
+    monkeypatch.setattr(tune, "run", fail_first_trial)
+    X, y = load_breast_cancer(return_X_y=True)
+    AutoML().fit(
+        X,
+        y,
+        estimator_list=["lrl1", "lrl2"],
+        learner_selector="roundrobin",
+        starting_points={"lrl1": [{"C": 2.0}, {"C": 3.0}]},
+        max_iter=2,
+        hpo_method="optuna",
+        mlflow_logging=False,
+    )
+    assert strengths == [2.0, 3.0]
+
+
 @pytest.mark.parametrize("as_list", [False, True])
 @pytest.mark.parametrize(
     "hp",

@@ -3352,12 +3352,20 @@ class AutoML(BaseEstimator):
                 else:
                     # if self._hpo_method is optuna, sometimes the search space and the initial config dimension do not match
                     # need to remove the extra keys from the search space to be consistent with the initial config
-                    if search_state.single_logistic_fit and points_to_evaluate:
-                        # Keep overrides when Optuna runs only one trial for this learner.
+                    from flaml.automl.model import LRL1Classifier, LRL2Classifier
+                    from flaml.tune.space import sample
+
+                    if issubclass(learner_class, (LRL1Classifier, LRL2Classifier)):
                         search_space = search_space.copy()
-                        for key, value in points_to_evaluate[0].items():
-                            search_space[key] = tune.choice([value])
-                        points_to_evaluate = []
+                        # Optuna drops constants. Preserve them without freezing tunable dimensions.
+                        fixed = {k: v for k, v in search_space.items() if not isinstance(v, sample.Domain)}
+                        search_space.update({k: tune.choice([v]) for k, v in fixed.items()})
+                        points_to_evaluate = [{**fixed, **point} for point in points_to_evaluate]
+                        if search_state.single_logistic_fit and points_to_evaluate:
+                            # Enqueue every starting point so a failed trial can advance to the next seed.
+                            for key in set.intersection(*(set(p) for p in points_to_evaluate)):
+                                if key not in search_space or key in fixed:
+                                    search_space[key] = tune.choice([p[key] for p in points_to_evaluate])
                     converted_space = SearchAlgo.convert_search_space(search_space)
                     removed_keys = set(search_space.keys()).difference(converted_space.keys())
                     new_points_to_evaluate = []
