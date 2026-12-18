@@ -2050,8 +2050,9 @@ def _logistic_regression_params(params, default_penalty):
     # scikit-learn 1.8 and 1.9 use "deprecated" for an unspecified penalty.
     penalty = params.pop("penalty", "deprecated")
     if penalty == "deprecated":
-        if _SKLEARN_RELEASE >= (1, 10) and params.get("l1_ratio", 0.0) is None:
-            params["l1_ratio"] = 0.0
+        # None is the pre-1.8 unset value. Use the wrapper's own penalty.
+        if params.get("l1_ratio", 0.0) is None:
+            params["l1_ratio"] = 1.0 if default_penalty == "l1" else 0.0
         elif default_penalty == "l1":
             params.setdefault("l1_ratio", 1.0)
     elif penalty in ("l1", "l2"):
