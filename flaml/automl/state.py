@@ -160,11 +160,14 @@ class SearchState:
 
             logistic = issubclass(learner_class, (LRL1Classifier, LRL2Classifier))
             penalty = search_space.get("penalty", {}).get("domain")
+            singleton = isinstance(penalty, sample.Categorical) and len(penalty.categories) == 1
+            if singleton:
+                penalty = penalty.categories[0]
             fixed_penalty = logistic and _SKLEARN_RELEASE >= (1, 8) and penalty in ("l1", "l2")
             if fixed_penalty:
                 search_space["penalty"] = {**search_space["penalty"], "init_value": penalty}
             supports_alpha = logistic and _SKLEARN_RELEASE >= (1, 10)
-            unregularized = supports_alpha and isinstance(penalty, sample.Categorical) and penalty.categories == [None]
+            unregularized = supports_alpha and singleton and penalty is None
             if unregularized and one_shot and starting_point:
                 first = starting_point[0] if isinstance(starting_point, list) else starting_point
                 unregularized = first.get("penalty") is None

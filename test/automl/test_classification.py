@@ -623,8 +623,10 @@ def test_logistic_regression_fixed_settings(monkeypatch, as_list):
     assert state.init_config == [{"alpha": 0.25, "class_weight": "balanced", "l1_ratio": 0.3, "solver": "saga"}]
 
 
-@pytest.mark.parametrize("override", [None, {"penalty": "l2", "alpha": 0.25}])
-def test_logistic_regression_unregularized_search(monkeypatch, override):
+@pytest.mark.parametrize(
+    "penalty, override", [("l1", None), ("l2", None), (None, None), (None, {"penalty": "l2", "alpha": 0.25})]
+)
+def test_logistic_regression_singleton_penalty(monkeypatch, penalty, override):
     import flaml.automl.model as model_module
     from flaml.automl.state import SearchState
     from flaml.automl.task.factory import task_factory
@@ -634,14 +636,24 @@ def test_logistic_regression_unregularized_search(monkeypatch, override):
         LRL2Classifier,
         data=np.zeros((10, 2)),
         task=task_factory("binary"),
-        custom_hp={"penalty": {"domain": tune.choice([None])}, "alpha": {"domain": tune.uniform(0.1, 0.5)}},
+        custom_hp={
+            "penalty": {"domain": tune.choice([penalty])},
+            "alpha": {"domain": tune.uniform(0.1, 0.5)},
+            "l1_ratio": {"domain": tune.uniform(0.0, 1.0)},
+        },
         starting_point=override,
         max_iter=1 if override else 2,
         budget=-1,
     )
-    if not override:
+    if penalty is not None:
+        assert "l1_ratio" not in state.search_space
+        assert "alpha" in state.search_space
+        assert state.init_config[0]["penalty"] == penalty
+    elif not override:
         assert not {"C", "alpha"}.intersection(state.search_space)
-    assert state.init_config == [override or {"penalty": None}]
+        assert state.init_config == [{"penalty": None}]
+    else:
+        assert state.init_config == [override]
 
 
 def test_logistic_regression_unbounded_c():
