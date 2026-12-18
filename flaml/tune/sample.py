@@ -497,9 +497,12 @@ class Quantized(Sampler):
             # instead of via np.asarray(..., dtype=np.int64) * q.
             return [int(i) * q for i in indices]
 
+        # The grid is the same for -q, so work with |q| (a negative step was accepted before).
+        step_q = abs(self.q)
+
         def grid_point(index):
             # As samples are built: a float64 index times q (float64, so a numpy int q cannot overflow).
-            return np.float64(index) * self.q
+            return np.float64(index) * step_q
 
         def exact(x):
             # Ints stay exact past 2**53 (as Python ints: a numpy numerator overflows in Fraction
@@ -511,14 +514,20 @@ class Quantized(Sampler):
                 return bound
             # Exact ratio of the binary values: every index it admits gives a grid point inside the
             # bound, since rounding k * q to float cannot cross a bound that is itself a float.
-            exact_bound, exact_q = exact(bound), exact(self.q)
+            exact_bound, exact_q = exact(bound), exact(step_q)
             index = round_bound(exact_bound / exact_q)
             if exact_bound.denominator == exact_q.denominator == 1:
                 return index
             # One more index is the bound itself if k * q rounds onto it (3 * 0.3 == 0.8999999999999999)
             # or if the bound and q as written divide exactly (0.3 / 0.1 == 2.9999999999999996 in floats).
             outer = index + step
-            if grid_point(outer) == bound or Fraction(str(bound)) / Fraction(str(self.q)) == outer:
+            # A float32 bound such as np.float32(9) * np.float32(0.1) is rounded in float32, not float64.
+            in_dtype = isinstance(bound, np.floating) and type(bound)(outer) * step_q == bound
+            # The written decimal only counts if it sits within float rounding of the bound: at 1e15 the
+            # string '1000000000000000.4' is 0.025 away from the float 1000000000000000.375.
+            written = Fraction(str(bound))
+            as_written = abs(written - exact_bound) < exact_q / 100 and written / Fraction(str(step_q)) == outer
+            if in_dtype or grid_point(outer) == bound or as_written:
                 return outer
             return index
 
@@ -530,7 +539,7 @@ class Quantized(Sampler):
         values = self.sampler.sample(quantized_domain, spec, size, random_state=random_state)
         # Clip the index, since a sampler can return a value just outside its bounds (qloguniform at
         # 1e15), then the value: the top point 3 * 0.1 == 0.30000000000000004 must come back as 0.3.
-        indices = np.clip(np.round(np.divide(values, self.q)), float(lower_index), float(upper_index))
+        indices = np.clip(np.round(np.divide(values, step_q)), float(lower_index), float(upper_index))
         quantized = np.clip(grid_point(indices), domain.lower, domain.upper)
 
         if not isinstance(quantized, np.ndarray):

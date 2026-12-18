@@ -341,3 +341,21 @@ def test_quniform_and_qloguniform_numpy_integer_bounds_match_python_ints():
             assert len(set(samples)) > 1, domain
             assert all(1 <= s <= 1000 for s in samples), domain
             assert samples == sampler(1, 1000, 0.1).sample(size=20, random_state=np.random.RandomState(0)), domain
+
+
+def test_quantized_float32_singleton_and_negative_step_keep_their_domains():
+    q = np.float32(0.1)
+    b = np.float32(9) * q  # rounded in float32, so not 9 * float64(q)
+    for sampler in (quniform, qloguniform):
+        samples = sampler(b, b, q).sample(size=3, random_state=np.random.default_rng(0))
+        assert len(set(samples)) == 1 and abs(samples[0] - 0.9) < 1e-6
+    # The grid is the same for -q: 2, 4, 6.
+    samples = quniform(2, 6, -2).sample(size=50, random_state=np.random.RandomState(0))
+    assert set(samples) == {2.0, 4.0, 6.0}
+    assert len(qrandn(0, 1, -2).sample(size=3, random_state=np.random.RandomState(0))) == 3
+
+
+def test_quniform_does_not_admit_a_written_decimal_far_from_its_float_bound():
+    # str(1000000000000000.375) is '1000000000000000.4', 0.025 away: that is not on the 0.2 grid.
+    samples = quniform(1e15, 1000000000000000.375, 0.2).sample(size=200, random_state=np.random.RandomState(0))
+    assert max(samples) <= 1000000000000000.2
