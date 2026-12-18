@@ -3364,7 +3364,9 @@ class AutoML(BaseEstimator):
                         if search_state.single_logistic_fit and points_to_evaluate:
                             # Enqueue every starting point so a failed trial can advance to the next seed.
                             keys = set().union(*points_to_evaluate)
-                            defaults = learner_class(task=self._state.task).params
+                            # Registered subclasses can require arguments supplied only at training time.
+                            base = LRL1Classifier if issubclass(learner_class, LRL1Classifier) else LRL2Classifier
+                            defaults = base(task=self._state.task).params
                             defaults.setdefault("l1_ratio", 0.0)
                             defaults.setdefault("penalty", "deprecated")
                             defaults.update({"C": 1.0, "alpha": 1.0})

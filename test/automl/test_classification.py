@@ -674,7 +674,16 @@ def test_logistic_optuna_fixed_alpha(tune_tol):
 
 
 def test_logistic_optuna_retry_uses_next_seed(monkeypatch):
+    from flaml.automl.model import _SKLEARN_RELEASE
+
     pytest.importorskip("optuna")
+    if _SKLEARN_RELEASE < (1, 8):
+        pytest.skip("Logistic override normalization requires scikit-learn 1.8+")
+
+    class CustomLR(LRL2Classifier):
+        def __init__(self, n_jobs, **kwargs):
+            super().__init__(n_jobs=n_jobs, **kwargs)
+
     run = tune.run
     strengths = []
 
@@ -688,12 +697,14 @@ def test_logistic_optuna_retry_uses_next_seed(monkeypatch):
 
     monkeypatch.setattr(tune, "run", fail_first_trial)
     X, y = load_breast_cancer(return_X_y=True)
-    AutoML().fit(
+    automl = AutoML()
+    automl.add_learner("custom_lr", CustomLR)
+    automl.fit(
         X,
         y,
-        estimator_list=["lrl2", "lrl1"],
+        estimator_list=["custom_lr", "lrl1"],
         learner_selector="roundrobin",
-        starting_points={"lrl2": [{"C": 2.0, "solver": "saga"}, {"C": 3.0}]},
+        starting_points={"custom_lr": [{"C": 2.0, "solver": "saga"}, {"C": 3.0}]},
         max_iter=2,
         hpo_method="optuna",
         mlflow_logging=False,
