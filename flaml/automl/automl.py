@@ -25,7 +25,7 @@ from flaml.automl.ml import (
     spark_metric_name_dict,
     train_estimator,
 )
-from flaml.automl.spark import DataFrame, Series, psDataFrame, psSeries
+from flaml.automl.spark import DataFrame, Series, pd, psDataFrame, psSeries
 from flaml.automl.state import AutoMLState, SearchState
 from flaml.automl.task.factory import task_factory
 
@@ -888,8 +888,6 @@ class AutoML(BaseEstimator):
             logger.warning("No estimator is trained. Please run fit with enough budget.")
             return None
         orig_index = getattr(X, "index", None)
-        if callable(orig_index):
-            orig_index = None
         X = self._state.task.preprocess(X, self._transformer)
         y_pred = estimator.predict(X, **pred_kwargs)
 
@@ -898,7 +896,8 @@ class AutoML(BaseEstimator):
         if self._label_transformer:
             y_pred = self._label_transformer.inverse_transform(Series(y_pred.astype(int)))
         if (
-            orig_index is not None
+            isinstance(orig_index, pd.DatetimeIndex)
+            and self._state.task.is_ts_forecast()
             and not self._state.task.is_ts_forecastpanel()
             and isinstance(y_pred, (Series, DataFrame))
             and len(y_pred) == len(orig_index)

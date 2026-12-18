@@ -21,6 +21,7 @@ from flaml.automl.task.task import (
 from flaml.automl.time_series.ts_data import (
     DataTransformerTS,
     TimeSeriesDataset,
+    has_datetime_feature_name_collision,
     normalize_ts_data,
 )
 
@@ -136,8 +137,7 @@ class TimeSeriesTask(Task):
                         self.time_col = X_train_all.columns[0]
                 elif dataframe is not None:
                     assert X_train_all is None, "One of dataframe and X arguments must be None"
-                    if len(dataframe.columns) > 0:
-                        self.time_col = dataframe.columns[0]
+                    self.time_col = next((col for col in dataframe.columns if col not in target_names), None)
                 else:
                     self.time_col = "ds"
 
@@ -204,7 +204,7 @@ class TimeSeriesTask(Task):
                 raise ValueError("Must supply either X_train_all and y_train_all, or dataframe and label")
 
             if self.time_col is None:
-                self.time_col = "ds"
+                raise ValueError(f"For '{TS_FORECAST}' task, a timestamp column or DatetimeIndex is required.")
 
             try:
                 dataframe = dataframe.copy()
@@ -592,13 +592,11 @@ class TimeSeriesTask(Task):
 
         if is_inferred:
             base_name = "ds" if df.index.name is None else df.index.name
-            promoted_col = base_name
-            # Guarantee unique column name avoiding collisions with existing columns and reserved names
-            reserved = set(reserved_cols) if reserved_cols else set()
-            target_col = promoted_col
+            reserved = set(df.columns).union(reserved_cols or ())
+            target_col = base_name
             i = 1
-            while target_col in df.columns or target_col in reserved:
-                target_col = f"{promoted_col}_{i}"
+            while target_col in reserved or has_datetime_feature_name_collision(target_col, reserved):
+                target_col = f"{base_name}_{i}"
                 i += 1
         else:
             target_col = time_col

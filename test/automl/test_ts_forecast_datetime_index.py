@@ -84,6 +84,48 @@ def test_timestamp_column_input_is_unchanged():
     assert len(automl.predict(df[["ds"]].tail(12))) == 12
 
 
+def test_arima_preserves_forecast_dates_for_timestamp_column_input():
+    pytest.importorskip("statsmodels")
+    df = _make_train_df().rename_axis("ds").reset_index()
+    automl = AutoML()
+    _fit(automl, dataframe=df, estimator_list=["arima"], period=3, max_iter=1)
+
+    dates = pd.date_range("2028-01-01", periods=3, freq="MS")
+    from_column = automl.predict(pd.DataFrame({"ds": dates}))
+    from_index = automl.predict(pd.DataFrame(index=dates.rename("when")))
+
+    pd.testing.assert_index_equal(from_column.index, dates)
+    pd.testing.assert_index_equal(from_index.index, dates.rename("when"))
+    np.testing.assert_allclose(from_column, from_index)
+
+
+@pytest.mark.parametrize("has_timestamp_column", [False, True])
+def test_date_like_target_is_excluded_from_timestamp_inference(has_timestamp_column):
+    df = _make_train_df(periods=40)
+    df["y"] = np.array([str(year) for year in range(1980, 2020)], dtype=object)
+    if has_timestamp_column:
+        df["when"] = df.index + pd.offsets.MonthBegin(12)
+
+    automl = AutoML()
+    _fit(automl, dataframe=df, period=3, max_iter=1, keep_search_state=True)
+
+    expected_col = "when" if has_timestamp_column else "ds"
+    expected_dates = df["when"] if has_timestamp_column else df.index
+    assert automl._state.task.time_col == expected_col
+    assert automl.data_size_full == len(df)
+    pd.testing.assert_index_equal(
+        pd.DatetimeIndex(automl._X_train_all[expected_col]), pd.DatetimeIndex(expected_dates, name=expected_col)
+    )
+    np.testing.assert_array_equal(automl._label_transformer.classes_, df["y"].to_numpy())
+
+
+def test_default_timestamp_name_does_not_consume_the_target():
+    df = _make_train_df(periods=40).reset_index(drop=True).rename(columns={"y": "ds"})
+
+    with pytest.raises(ValueError, match="a timestamp column or DatetimeIndex is required"):
+        _fit(AutoML(), dataframe=df, label="ds", period=3)
+
+
 def test_index_name_collision_resolves_to_unique_column():
     """When dataframe already has a column named 'ds' (or 'index') that is not datetime,
     promoting an unnamed DatetimeIndex must not overwrite or conflict with the existing column."""
@@ -98,6 +140,20 @@ def test_index_name_collision_resolves_to_unique_column():
     assert "ds_1" in automl._feature_names_in_
     assert "ds_2" in automl._feature_names_in_
     assert automl.data_size_full == len(df)
+
+
+def test_promoted_timestamp_avoids_generated_feature_names():
+    df = _make_train_df(periods=40)
+    for col in ["ds_month_sin", "ds_1_cos1", "ds_2_weather"]:
+        df[col] = np.arange(len(df), dtype=float)
+
+    automl = AutoML()
+    _fit(automl, dataframe=df, period=3, max_iter=1)
+
+    assert automl._state.task.time_col == "ds_2"
+    assert set(df.columns.drop("y")) <= set(automl._feature_names_in_)
+    future = df.drop(columns="y").tail(3).set_axis(pd.date_range("2021-05-01", periods=3, freq="MS"))
+    assert np.isfinite(automl.predict(future)).all()
 
 
 def test_validation_data_with_datetime_index():
@@ -682,6 +738,7 @@ def _make_predict_only_automl(predictions, is_panel=False):
     automl._state = SimpleNamespace(
         task=SimpleNamespace(
             preprocess=lambda X, transformer: X,
+            is_ts_forecast=lambda: True,
             is_ts_forecastpanel=lambda: is_panel,
         )
     )
@@ -708,7 +765,7 @@ def test_predict_preserves_panel_group_time_index():
     expected = pd.Series([2.0, 1.0], index=panel_index, name="y")
     automl = _make_predict_only_automl(expected, is_panel=True)
 
-    actual = automl.predict(pd.DataFrame({"store": ["store_a", "store_b"]}))
+    actual = automl.predict(pd.DataFrame({"store": ["store_a", "store_b"]}, index=panel_index.get_level_values("ds")))
 
     pd.testing.assert_series_equal(actual, expected)
 
@@ -739,7 +796,6 @@ def test_prophet_predict_restores_unsorted_input_timestamp_order(monkeypatch):
     expected = pd.Series([3.0, 1.0, 2.0], index=dates, name="y")
 
     pd.testing.assert_series_equal(actual, expected)
-
 
 
 def test_fit_dataframe_preserves_string_timestamp_ownership():
@@ -808,6 +864,27 @@ def test_predict_permuted_lgbm_datetime_index_restores_order():
 
     np.testing.assert_allclose(p_perm, p_ord[[2, 0, 1]])
 
+
+@pytest.mark.parametrize("offsets", [[2, 0, 1], [1, 0, 1]])
+def test_sklearn_forecaster_restores_rows_and_index_after_sorting(offsets):
+    from flaml.automl.time_series.ts_model import TS_SKLearn
+
+    dates = pd.Timestamp("2028-01-01") + pd.to_timedelta(offsets, unit="D")
+    index = pd.Index(["c", "a", "a"], name="row")
+    X = pd.DataFrame({"ds": dates, "value": [10.0, 20.0, 30.0]}, index=index)
+    estimator = TS_SKLearn(monthly_fourier_degree=0)
+    estimator.time_col = "ds"
+    estimator.regressors = ["value"]
+    estimator.target_names = ["y"]
+
+    def predict(sorted_features):
+        expected_order = [1, 2, 0] if offsets[0] == 2 else [1, 0, 2]
+        pd.testing.assert_series_equal(sorted_features["value"], X["value"].iloc[expected_order])
+        return sorted_features["value"] * 2
+
+    estimator._model = SimpleNamespace(predict=predict)
+
+    pd.testing.assert_series_equal(estimator.predict(X), pd.Series([20.0, 40.0, 60.0], index=index, name="y"))
 
 
 def test_predict_series_of_iso_date_strings():

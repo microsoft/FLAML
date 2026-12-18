@@ -1,6 +1,7 @@
 import copy
 import datetime
 import math
+import re
 from dataclasses import dataclass, field
 from typing import Callable, Dict, Generator, List, Optional, Union
 
@@ -291,6 +292,17 @@ def enrich_dataframe(
     return pd.concat([df] + new_cols, axis=1, verify_integrity=True)
 
 
+def has_datetime_feature_name_collision(column, existing_columns):
+    """Check the calendar and monthly Fourier feature names for a datetime column."""
+    calendar_names = date_feature_dict(pd.Series(dtype="datetime64[ns]", name=column))
+    if not existing_columns.isdisjoint(calendar_names):
+        return True
+
+    # The estimator can configure the monthly Fourier degree.
+    monthly_pattern = re.compile(rf"{re.escape(str(column))}_(?:sin|cos)[1-9][0-9]*")
+    return any(isinstance(name, str) and monthly_pattern.fullmatch(name) for name in existing_columns)
+
+
 def enrich_dataset(
     X: TimeSeriesDataset,
     fourier_degree: int = 0,
@@ -470,7 +482,10 @@ class DataTransformerTS:
             else:
                 raise ValueError("y must be either a pd.Series or a pd.DataFrame at this stage")
             y_tr = self.label_transformer.transform(ycol)
-            y.iloc[:] = y_tr.reshape(y.shape)
+            if isinstance(y, pd.Series):
+                y = pd.Series(y_tr, index=y.index, name=y.name)
+            else:
+                y = pd.DataFrame(y_tr.reshape(y.shape), index=y.index, columns=y.columns)
 
         X.drop(columns=self.drop_columns, inplace=True)
 

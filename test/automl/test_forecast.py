@@ -427,6 +427,7 @@ def test_statsmodels_automl_predict_restores_unsorted_timestamps_with_real_model
     X = pd.DataFrame({"ds": requested_dates}, index=requested_dates)
     task = SimpleNamespace(
         preprocess=lambda frame, transformer: frame,
+        is_ts_forecast=lambda: True,
         is_ts_forecastpanel=lambda: False,
     )
     automl = AutoML()
