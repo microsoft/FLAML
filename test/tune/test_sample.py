@@ -329,3 +329,15 @@ def test_quniform_and_qloguniform_bounds_need_exact_binary_ratio():
     for domain in (quniform(2.0, upper, np.int64(2)), qloguniform(2.0, upper, np.int64(2))):
         samples = domain.sample(size=200, random_state=np.random.RandomState(0))
         assert all(2.0 <= s <= upper for s in samples), domain
+
+
+def test_quniform_and_qloguniform_numpy_integer_bounds_match_python_ints():
+    # Fraction(np.int64(1)) keeps a numpy numerator, which overflowed against the binary
+    # denominator of 0.1: quniform only returned the lower bound and qloguniform raised.
+    for int_type in (np.int32, np.int64):
+        for sampler in (quniform, qloguniform):
+            domain = sampler(int_type(1), int_type(1000), 0.1)
+            samples = domain.sample(size=20, random_state=np.random.RandomState(0))
+            assert len(set(samples)) > 1, domain
+            assert all(1 <= s <= 1000 for s in samples), domain
+            assert samples == sampler(1, 1000, 0.1).sample(size=20, random_state=np.random.RandomState(0)), domain

@@ -502,8 +502,9 @@ class Quantized(Sampler):
             return np.float64(index) * self.q
 
         def exact(x):
-            # Python and numpy ints stay exact past 2**53; floats (float32 too) widen exactly.
-            return Fraction(x) if isinstance(x, (int, np.integer)) else Fraction(float(x))
+            # Ints stay exact past 2**53 (as Python ints: a numpy numerator overflows in Fraction
+            # arithmetic); floats (float32 too) widen exactly.
+            return Fraction(int(x)) if isinstance(x, (int, np.integer)) else Fraction(float(x))
 
         def bound_index(bound, round_bound, step):
             if not isfinite(bound):
