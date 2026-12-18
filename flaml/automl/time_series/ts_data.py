@@ -397,6 +397,7 @@ def enrich_dataframe(
     fourier_degree: int,
     remove_constants: bool = False,
     fourier_time: bool = True,
+    reserved_names=None,
 ) -> pd.DataFrame:
     if isinstance(df, pd.Series):
         df = pd.DataFrame(df)
@@ -404,8 +405,13 @@ def enrich_dataframe(
     new_cols = []
     # Generated names (e.g. "time_month") can collide with an existing user
     # regressor of the same name; the user column wins and the generated one
-    # is dropped instead of failing the concat below.
-    taken = set(df.columns)
+    # is dropped instead of failing the concat below. ``reserved_names``
+    # carries that ownership decision across partitions: names owned by the
+    # target or by original training columns must never be synthesized in a
+    # frame where they are absent (e.g. a timestamp-only test partition),
+    # or generated calendar values would silently pose as validation labels
+    # or missing user regressors.
+    taken = set(df.columns) | set(reserved_names or ())
     for col in df.columns:
         if is_datetime64_any_dtype is not None and is_datetime64_any_dtype(df[col]):
             extras = monthly_fourier_features(df[col], fourier_degree)
@@ -434,9 +440,14 @@ def enrich_dataset(
     remove_constants: bool = False,
     fourier_time: bool = True,
 ) -> TimeSeriesDataset:
-    new_train = enrich_dataframe(X.train_data, fourier_degree, remove_constants, fourier_time)
+    # Decide generated-name ownership once, from the training partition and
+    # the target names, and apply the same mapping to both partitions.
+    reserved = set(X.train_data.columns) | set(X.target_names)
+    new_train = enrich_dataframe(X.train_data, fourier_degree, remove_constants, fourier_time, reserved)
     new_test = (
-        None if X.test_data is None else enrich_dataframe(X.test_data, fourier_degree, remove_constants, fourier_time)
+        None
+        if X.test_data is None
+        else enrich_dataframe(X.test_data, fourier_degree, remove_constants, fourier_time, reserved)
     )
     return TimeSeriesDataset(
         train_data=new_train,

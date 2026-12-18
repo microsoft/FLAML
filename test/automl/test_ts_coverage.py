@@ -272,6 +272,48 @@ class TestEnrichDataframe:
         assert "time_dayofweek" in result.columns
         assert not result.columns.duplicated().any()
 
+    def test_enrich_dataset_timestamp_only_test_synthesizes_nothing(self):
+        # Name ownership is decided on the training partition and carried
+        # into the test partition: with a timestamp-only test frame,
+        # enrichment must not synthesize validation labels (target named
+        # like a generated feature) or missing user regressors.
+        from flaml.automl.time_series.ts_data import TimeSeriesDataset, enrich_dataset
+
+        dates = pd.date_range("2020-01-01", periods=400, freq="D")
+        test = pd.DataFrame({"time": pd.to_datetime(["2021-02-04", "2021-02-05"])})
+
+        df = pd.DataFrame({"time": dates, "time_month": np.arange(400, dtype=float)})
+        dataset = TimeSeriesDataset(df, time_col="time", target_names="time_month", test_data=test)
+        enriched = enrich_dataset(dataset, fourier_degree=0, fourier_time=False)
+        assert "time_month" not in enriched.test_data.columns
+        with pytest.raises(KeyError):
+            enriched.y_val  # no validation labels were supplied or synthesized
+        assert "time_dayofweek" in enriched.test_data.columns
+
+        df = pd.DataFrame({"time": dates, "y": np.arange(400, dtype=float), "time_month": np.arange(400, dtype=float)})
+        dataset = TimeSeriesDataset(df, time_col="time", target_names="y", test_data=test.copy())
+        enriched = enrich_dataset(dataset, fourier_degree=0, fourier_time=False)
+        assert "time_month" not in enriched.test_data.columns
+        assert enriched.train_data["time_month"].tolist() == list(range(400))
+
+    def test_enrich_prediction_rejects_missing_user_regressor(self):
+        # The fitted mapping carries into prediction: a missing user
+        # regressor named like a generated feature is an error, not silently
+        # replaced by calendar values.
+        from flaml.automl.time_series.ts_model import TimeSeriesEstimator
+
+        estimator = TimeSeriesEstimator()
+        estimator.time_col = "time"
+        estimator.target_names = ["y"]
+        estimator.user_regressors = ["time_month"]
+        estimator.params = {"monthly_fourier_degree": 0, "fourier_time_features": 0}
+        frame = pd.DataFrame({"time": pd.to_datetime(["2021-02-04", "2021-02-05"])})
+        with pytest.raises(ValueError, match="Missing user regressor"):
+            estimator.enrich(frame)
+        frame["time_month"] = [10.0, 11.0]
+        result = estimator.enrich(frame)
+        assert result["time_month"].tolist() == [10.0, 11.0]
+
     def test_enrich_remove_constants(self):
         from flaml.automl.time_series.ts_data import enrich_dataframe
 

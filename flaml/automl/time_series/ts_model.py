@@ -75,11 +75,23 @@ class TimeSeriesEstimator(SKLearnEstimator):
                 fourier_time=self.params.get("fourier_time_features"),
             )
 
+        # Carry the fitted name-ownership mapping into prediction: generated
+        # calendar/Fourier features must never substitute for a missing user
+        # regressor (or pose as the target) just because the prediction
+        # frame does not contain that column.
+        missing = [name for name in self.user_regressors if name not in X.columns]
+        if missing:
+            raise ValueError(
+                f"Missing user regressor(s) {missing} required by the fitted model; "
+                "provide their values for the prediction period."
+            )
+        target_names = [self.target_names] if isinstance(self.target_names, str) else list(self.target_names or [])
         return enrich_dataframe(
             X,
             fourier_degree,
             remove_constants=remove_constants,
             fourier_time=self.params.get("fourier_time_features"),
+            reserved_names=set(self.user_regressors) | set(target_names),
         )
 
     @classmethod
