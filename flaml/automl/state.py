@@ -145,6 +145,7 @@ class SearchState:
             search_space.update(custom_hp)
         logistic_alpha = False
         logistic_c = False
+        logistic = False
         fixed_penalty = False
         if "alpha" in search_space or "penalty" in search_space or "C" in search_space:
             from flaml.automl.model import _SKLEARN_RELEASE, LRL1Classifier, LRL2Classifier
@@ -222,10 +223,6 @@ class SearchState:
 
         if isinstance(starting_point, dict):
             starting_point = normalize_starting_point(starting_point)
-            if fixed_penalty and max_iter == 1 and starting_point.get("penalty") == "elasticnet":
-                # A one-shot override can supply its ratio without declaring a search dimension.
-                if "l1_ratio" in starting_point:
-                    self.init_config = {"l1_ratio": starting_point["l1_ratio"]}
             if max_iter > 1 and not self.valid_starting_point(starting_point, search_space):
                 # If the number of iterations is larger than 1, remove invalid point
                 logger.warning(f"Starting point {starting_point} removed because it is outside of the search space")
@@ -286,6 +283,11 @@ class SearchState:
                         point.setdefault(name, space["init_value"])
             self.init_config = starting_point
         else:
+            if logistic and _SKLEARN_RELEASE >= (1, 8) and max_iter == 1 and starting_point:
+                # As with list inputs, keep one-shot solver and penalty overrides even outside the search space.
+                overrides = {k: starting_point[k] for k in ("solver", "penalty", "l1_ratio") if k in starting_point}
+                if overrides:
+                    self.init_config = {**(self.init_config or {}), **overrides}
             self.init_config = [] if self.init_config is None else [self.init_config]
 
         self._hp_names = list(self._search_space_domain.keys())
