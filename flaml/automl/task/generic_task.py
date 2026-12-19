@@ -5,7 +5,7 @@ from typing import List, Optional
 import numpy as np
 from sklearn.base import BaseEstimator as SKLearnBaseEstimator
 
-from flaml.automl.data import TS_TIMESTAMP_COL, concat
+from flaml.automl.data import TS_TIMESTAMP_COL, _group_label_array, concat, group_split_codes
 from flaml.automl.ml import EstimatorSubclass, default_cv_score_agg_func, get_val_loss
 from flaml.automl.spark import _spark_ansi_guard, pd, ps, psDataFrame, psSeries
 from flaml.automl.spark.utils import (
@@ -312,6 +312,14 @@ class GenericTask(Task):
         else:
             state.groups_val = groups_val
             state.groups = groups
+        # positional indexing of the group labels (holdout and CV splits) needs an ndarray:
+        # a list has no iloc and a Series with a non-default index would be indexed by label
+        # (labels of mixed types, e.g. 1 and "1", stay distinct: np.asarray would turn both into "1")
+        # (missing labels are rejected here, once, rather than inside a metric where the error would be swallowed)
+        if isinstance(state.groups, (list, tuple, np.ndarray, pd.Series)):
+            state.groups = _group_label_array(state.groups)
+        if isinstance(state.groups_val, (list, tuple, np.ndarray, pd.Series)):
+            state.groups_val = _group_label_array(state.groups_val)
 
         automl.data_size_full = len(automl._y_train_all)
 
@@ -1004,7 +1012,7 @@ class GenericTask(Task):
                     X_train, X_val, y_train, y_val = self._split_pyspark(state, X_train_all, y_train_all, split_ratio)
             elif split_type == "group":
                 gss = GroupShuffleSplit(n_splits=1, test_size=split_ratio, random_state=RANDOM_SEED)
-                for train_idx, val_idx in gss.split(X_train_all, y_train_all, state.groups_all):
+                for train_idx, val_idx in gss.split(X_train_all, y_train_all, group_split_codes(state.groups_all)):
                     if data_is_df:
                         X_train = X_train_all.iloc[train_idx]
                         X_val = X_train_all.iloc[val_idx]
@@ -1119,7 +1127,7 @@ class GenericTask(Task):
             # logger.info("Using GroupKFold")
             assert len(state.groups_all) == y_train_all_size, "the length of groups must match the number of examples"
             assert (
-                len_labels(state.groups_all) >= n_splits
+                len_labels(group_split_codes(state.groups_all)) >= n_splits
             ), "the number of groups must be equal or larger than n_splits"
             state.kf = GroupKFold(n_splits)
         elif split_type == "stratified":
@@ -1283,7 +1291,7 @@ class GenericTask(Task):
                 kf = kf.split(X_train_split, y_train_split)
             elif isinstance(kf, (GroupKFold, StratifiedGroupKFold)):
                 groups = kf.groups
-                kf = kf.split(X_train_split, y_train_split, groups)
+                kf = kf.split(X_train_split, y_train_split, group_split_codes(groups))
                 shuffle = False
             elif isinstance(kf, TimeSeriesSplit):
                 kf = kf.split(X_train_split, y_train_split)
