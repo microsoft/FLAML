@@ -24,4 +24,7 @@ jobs:
         with:
           path: ~/.cache/pre-commit
           key: pre-commit|${{ env.PY }}|${{ hashFiles('.pre-commit-config.yaml') }}
-      - uses: pre-commit/action@2c7b3805fd2a0fd8c1884dcaebf91fc102a13ecd # v3.0.1
+      # pre-commit/action runs actions/cache@v4 by tag, which the SHA-pinning policy rejects,
+      # so run its steps directly; the pinned cache step above already caches the hooks.
+      - run: python -m pip install pre-commit==4.7.0
+      - run: pre-commit run --show-diff-on-failure --color=always --all-files
