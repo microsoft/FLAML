@@ -1,6 +1,7 @@
 import logging
 import math
 import os
+import re
 import time
 from datetime import datetime
 from typing import List, Optional, Union
@@ -55,32 +56,215 @@ class TimeSeriesEstimator(SKLearnEstimator):
         self.train_end_date: Optional[datetime] = None
         self.regressors: Optional[List[str]] = None
         self.user_regressors: List[str] = []
+        self.generated_features: List[str] = []
+
+    def _required_user_regressors(self) -> List[str]:
+        # Only user regressors the fitted model actually consumes are
+        # required at prediction time. Estimators that ignore covariates
+        # (Holt-Winters, Naive family) set ``self.regressors = []``; their
+        # original column names are still reserved against generated-name
+        # collisions, but missing values must not block prediction.
+        # ``self.regressors is None`` means the estimator tracks consumed
+        # features elsewhere (Prophet, TCN, Orbit), so all user regressors
+        # are required.
+        generated = set(getattr(self, "generated_features", None) or ())
+        candidates = [name for name in self.user_regressors if name not in generated]
+        if self.regressors is None:
+            # Legacy TCN models track consumed features in ``feature_cols``
+            # instead of ``regressors``; only those inputs (and the datetime
+            # sources their generated derivatives are rebuilt from) are
+            # required, not unused integer/string covariates.
+            feature_cols = list(getattr(self, "feature_cols", None) or [])
+            if feature_cols:
+                return [
+                    name
+                    for name in candidates
+                    if name in feature_cols
+                    or any(col in generated and col.startswith(name + "_") for col in feature_cols)
+                ]
+            return candidates
+        return [name for name in candidates if name in self.regressors]
+
+    def _legacy_generated_features(self) -> List[str]:
+        # Estimators pickled before ``generated_features`` existed do not
+        # call ``__init__`` on unpickling. Infer the enrichment-owned names
+        # from the fitted schema by deriving exactly what the feature
+        # generator would have produced from each datetime source (the
+        # time column, plus original regressors that are datetime columns
+        # in the saved training data -- Prophet's legacy schema keeps its
+        # generated names in ``user_regressors`` too), rather than matching
+        # a suffix pattern that would also claim legitimate regressors
+        # such as ``promotion_sin1``. A numeric regressor is never a
+        # source: treating ``promotion`` as one would claim and drop a
+        # genuine ``promotion_sin1`` that enrichment cannot regenerate.
+        fitted = (
+            list(self.regressors or [])
+            + list(getattr(self, "feature_cols", None) or [])
+            + list(getattr(self, "user_regressors", None) or [])
+        )
+        try:
+            degree = int(self.params.get("monthly_fourier_degree", 4))
+        except (AttributeError, TypeError, ValueError):
+            degree = 4
+        sources = {self.time_col}
+        train_data = getattr(getattr(self, "X_train", None), "train_data", None)
+        if train_data is not None:
+            sources |= {
+                name
+                for name in getattr(self, "user_regressors", None) or []
+                if name in train_data.columns and pd.api.types.is_datetime64_any_dtype(train_data[name])
+            }
+        # A fitted name that merely *looks* generated may be a genuine
+        # user column: e.g. legacy ARIMA fits with ``remove_constants=True``
+        # dropped the generated constant ``time_month_cos``/``time_hour_sin``
+        # and consumed the user's varying columns of those names instead.
+        # Estimators that track consumed features in ``regressors`` save the
+        # *unenriched* training data, so any candidate already present
+        # there is user-owned. Prophet/TCN save enriched data (and leave
+        # ``regressors`` as None), so for them compare the saved values
+        # against what enrichment would have generated from the source
+        # timestamps -- a mismatch means the column was user-supplied.
+        unenriched_saved = train_data is not None and self.regressors is not None
+        expected = []
+        if train_data is not None and not unenriched_saved:
+            source_cols = [source for source in sources if source and source in train_data.columns]
+            if source_cols:
+                for fourier_time, legacy_calendar in ((True, False), (False, True)):
+                    expected.append(
+                        enrich_dataframe(
+                            train_data[source_cols],
+                            degree,
+                            fourier_time=fourier_time,
+                            legacy_calendar_fourier=legacy_calendar,
+                        )
+                    )
+
+        def is_user_owned(name: str) -> bool:
+            if train_data is None or name not in train_data.columns:
+                return False
+            if unenriched_saved:
+                return True
+            try:
+                saved = pd.to_numeric(train_data[name], errors="raise").to_numpy(dtype=float)
+            except (TypeError, ValueError):
+                return True
+            return not any(
+                name in frame.columns
+                and np.allclose(saved, frame[name].to_numpy(dtype=float), rtol=1e-9, atol=1e-12, equal_nan=True)
+                for frame in expected
+            )
+
+        generated = set()
+        for source in sources:
+            if not source:
+                continue
+            names = {
+                f"{source}_{component}_{suffix}"
+                for component in ("month", "hour", "minute", "second", "dayofweek", "dayofyear", "quarter")
+                for suffix in ("sin", "cos")
+            } | {f"{source}_{suffix}{d}" for d in range(1, degree + 1) for suffix in ("cos", "sin")}
+            generated |= {name for name in names & set(fitted) if not is_user_owned(name)}
+        return sorted(generated)
+
+    def _target_name_list(self) -> List[str]:
+        if isinstance(self.target_names, str):
+            return [self.target_names]
+        return list(self.target_names or [])
 
     def enrich(
         self,
         X: Union[int, TimeSeriesDataset, DataFrame],
         remove_constants: bool = False,
+        fresh_fit: bool = False,
+        validate_prediction: bool = True,
     ):
         X = normalize_ts_data(X, None, self.time_col, None)
         if isinstance(X, int):
             X = create_forward_frame(self.frequency, X, self.end_date, self.time_col)
+        if isinstance(X, Series):
+            # enrich_dataframe supports Series inputs; convert before the
+            # column validation/bookkeeping below accesses ``X.columns``.
+            X = DataFrame(X)
 
         fourier_degree = self.params.get("monthly_fourier_degree", 4)
+        fourier_time = self.params.get("fourier_time_features")
+
+        # Estimators unpickled from before ``generated_features`` existed
+        # lack the attribute; infer it from the fitted schema. A legacy
+        # non-Fourier model references the old calendar ``_sin``/``_cos``
+        # columns, so preserve that encoding for it while new fits use the
+        # raw calendar features.
+        legacy = not hasattr(self, "generated_features") and not fresh_fit
+        if fresh_fit:
+            # A fresh fit re-decides name ownership from its own training
+            # columns; ownership left over from an earlier fit must not
+            # reclaim a column the user now supplies as a regressor.
+            # (Prophet/TCN enrich before the base fit, which therefore
+            # must not reset the mapping they just established.)
+            self.generated_features = []
+        elif legacy:
+            self.generated_features = self._legacy_generated_features()
+        # New non-Fourier fits never generate calendar ``_sin``/``_cos``
+        # names, so their presence in the fitted mapping identifies the
+        # legacy encoding on every enrich call, not just the first.
+        legacy_calendar_fourier = not fourier_time and any(
+            re.match(r"^.+_(?:month|hour|minute|second|dayofweek|dayofyear|quarter)_(?:sin|cos)$", name)
+            for name in self.generated_features
+        )
+
+        # Carry the fitted name-ownership mapping into prediction: generated
+        # calendar/Fourier features must never substitute for a missing user
+        # regressor (or pose as the target) just because the prediction
+        # frame does not contain that column, and a supplied column whose
+        # name enrichment owns is regenerated rather than consumed as-is.
+        reserved = (set(self.user_regressors) - set(self.generated_features)) | set(self._target_name_list())
+        generated = set(self.generated_features) - reserved
+        required = self._required_user_regressors()
 
         if isinstance(X, TimeSeriesDataset):
-            return enrich_dataset(
+            # Validate the partition used for prediction: the test partition
+            # when it is nonempty, otherwise the training partition (the
+            # training-metrics fallback). A required regressor present only
+            # in training cannot be supplied for the prediction period, and
+            # enrichment must not synthesize it.
+            prediction = X.test_data if X.test_data is not None and len(X.test_data) else X.train_data
+            missing = [name for name in required if name not in prediction.columns]
+            if missing and validate_prediction:
+                raise ValueError(
+                    f"Missing user regressor(s) {missing} required by the fitted model; "
+                    "provide their values for the prediction period."
+                )
+            enriched = enrich_dataset(
                 X,
                 fourier_degree,
                 remove_constants=remove_constants,
-                fourier_time=self.params.get("fourier_time_features"),
+                fourier_time=fourier_time,
+                reserved_names=reserved,
+                generated_names=generated,
+                legacy_calendar_fourier=legacy_calendar_fourier,
             )
+            self.generated_features = sorted(
+                set(self.generated_features) | (set(enriched.train_data.columns) - set(X.train_data.columns))
+            )
+            return enriched
 
-        return enrich_dataframe(
+        missing = [name for name in required if name not in X.columns]
+        if missing and validate_prediction:
+            raise ValueError(
+                f"Missing user regressor(s) {missing} required by the fitted model; "
+                "provide their values for the prediction period."
+            )
+        enriched = enrich_dataframe(
             X,
             fourier_degree,
             remove_constants=remove_constants,
-            fourier_time=self.params.get("fourier_time_features"),
+            fourier_time=fourier_time,
+            reserved_names=reserved,
+            generated_names=generated,
+            legacy_calendar_fourier=legacy_calendar_fourier,
         )
+        self.generated_features = sorted(set(self.generated_features) | (set(enriched.columns) - set(X.columns)))
+        return enriched
 
     @classmethod
     def search_space(cls, data: TimeSeriesDataset, task: Task, pred_horizon: int):
@@ -268,8 +452,24 @@ class Prophet(TimeSeriesEstimator):
     def fit(self, X_train, y_train=None, budget=None, **kwargs):
         from prophet import Prophet
 
-        X_train = self.enrich(X_train)
+        # Enrichment runs before the base fit here, so capture the original
+        # user regressors first; otherwise generated calendar/Fourier
+        # columns would be recorded as user-owned and timestamp-only
+        # prediction frames would be rejected as missing regressors.
+        original_regressors = list(X_train.regressors) if isinstance(X_train, TimeSeriesDataset) else []
+        self.user_regressors = original_regressors
+        self.regressors = None
+        if isinstance(X_train, TimeSeriesDataset):
+            # Reserve the current target, not a previous fit's, during
+            # enrichment (the base fit that sets it runs afterwards).
+            self.target_names = X_train.target_names
+            self.time_col = X_train.time_col
+        # Prophet fits only train_data, so a future partition missing a
+        # training regressor must not block fitting; that check belongs
+        # to predict(), as in the ARIMA/SARIMAX fit paths.
+        X_train = self.enrich(X_train, fresh_fit=True, validate_prediction=False)
         super().fit(X_train, y_train, budget=budget, **kwargs)
+        self.user_regressors = original_regressors
 
         current_time = time.time()
 
@@ -530,7 +730,7 @@ class ARIMA(StatsModelsEstimator):
         import warnings
 
         super().fit(X_train, y_train, budget=budget, **kwargs)
-        X_train = self.enrich(X_train, remove_constants=True)
+        X_train = self.enrich(X_train, remove_constants=True, fresh_fit=True, validate_prediction=False)
 
         warnings.filterwarnings("ignore")
         from statsmodels.tsa.arima.model import ARIMA as ARIMA_estimator
@@ -630,7 +830,9 @@ class SARIMAX(StatsModelsEstimator):
         import warnings
 
         super().fit(X_train, y_train, budget=budget, **kwargs)
-        X_train = self.enrich(X_train)
+        # Training-only fit: prediction inputs are validated at predict
+        # time, not against a possibly regressor-less test partition here.
+        X_train = self.enrich(X_train, fresh_fit=True, validate_prediction=False)
 
         warnings.filterwarnings("ignore")
         from statsmodels.tsa.statespace.sarimax import SARIMAX as SARIMAX_estimator
@@ -719,9 +921,11 @@ class HoltWinters(StatsModelsEstimator):
 
         current_time = time.time()
         super().fit(X_train, y_train, budget=budget, **kwargs)
-        X_train = self.enrich(X_train)
-
+        # Covariates are ignored; declare that before enrichment so missing
+        # values in a validation partition do not block fitting.
         self.regressors = []
+        X_train = self.enrich(X_train, fresh_fit=True)
+
         if isinstance(X_train, TimeSeriesDataset):
             data = X_train
             target_col = data.target_names[0]
@@ -785,9 +989,10 @@ class SimpleForecaster(StatsModelsEstimator):
 
     def joint_preprocess(self, X_train, y_train=None):
         super().fit(X_train, y_train)
-        X_train = self.enrich(X_train)
-
+        # Covariates are ignored; declare that before enrichment so missing
+        # values in a validation partition do not block fitting.
         self.regressors = []
+        X_train = self.enrich(X_train, fresh_fit=True)
 
         if isinstance(X_train, TimeSeriesDataset):
             data = X_train
@@ -947,7 +1152,8 @@ class TS_SKLearn(TimeSeriesEstimator):
 
     def fit(self, X_train, y_train=None, budget=None, **kwargs):
         super().fit(X_train, y_train, budget=budget, **kwargs)
-        X_train = self.enrich(X_train)
+        # Training-only fit: defer prediction-input validation to predict.
+        X_train = self.enrich(X_train, fresh_fit=True, validate_prediction=False)
 
         current_time = time.time()
         if isinstance(X_train, TimeSeriesDataset):

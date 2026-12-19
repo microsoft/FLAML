@@ -397,24 +397,62 @@ def enrich_dataframe(
     fourier_degree: int,
     remove_constants: bool = False,
     fourier_time: bool = True,
+    reserved_names=None,
+    generated_names=None,
+    legacy_calendar_fourier: bool = False,
 ) -> pd.DataFrame:
     if isinstance(df, pd.Series):
         df = pd.DataFrame(df)
 
     new_cols = []
+    # Generated names (e.g. "time_month") can collide with an existing user
+    # regressor of the same name; the user column wins and the generated one
+    # is dropped instead of failing the concat below. ``reserved_names``
+    # carries that ownership decision across partitions: names owned by the
+    # target or by original training columns must never be synthesized in a
+    # frame where they are absent (e.g. a timestamp-only test partition),
+    # or generated calendar values would silently pose as validation labels
+    # or missing user regressors. Conversely, ``generated_names`` are owned
+    # by enrichment (training generated them), so an incoming column with
+    # such a name is dropped and regenerated from the timestamps instead of
+    # silently changing the meaning of a fitted feature. Reserved names
+    # always win over generated names.
+    reserved = set(reserved_names or ())
+    # Only drop conflicting columns when they can actually be regenerated,
+    # i.e. the frame carries a datetime column (an empty frame with
+    # pre-generated columns passes through unchanged).
+    has_datetime = is_datetime64_any_dtype is not None and any(is_datetime64_any_dtype(df[col]) for col in df.columns)
+    conflicting = (
+        [c for c in df.columns if c in set(generated_names or ()) and c not in reserved] if has_datetime else []
+    )
+    if conflicting:
+        df = df.drop(columns=conflicting)
+    taken = set(df.columns) | reserved
     for col in df.columns:
         if is_datetime64_any_dtype is not None and is_datetime64_any_dtype(df[col]):
             extras = monthly_fourier_features(df[col], fourier_degree)
             extras.columns = [f"{col}_{c}" for c in extras.columns]
             extras.index = df.index
+            extras = extras[[c for c in extras.columns if c not in taken]]
+            taken.update(extras.columns)
             new_cols.append(extras)
-            date_feat = date_feature_dict_fourier(df[col]) if fourier_time else date_feature_dict(df[col])
+            if fourier_time:
+                date_feat = date_feature_dict_fourier(df[col])
+            elif legacy_calendar_fourier:
+                # Estimators fitted before raw calendar features were
+                # introduced reference the old ``_sin``/``_cos`` columns;
+                # reproduce that encoding so saved models keep working.
+                date_feat = date_feature_dict_legacy(df[col])
+            else:
+                date_feat = date_feature_dict(df[col])
             if remove_constants:
                 re_date_feat = {k: v for k, v in date_feat.items() if v.nunique(dropna=False) >= 2}
             else:
                 re_date_feat = date_feat
 
             date_feat = pd.DataFrame(re_date_feat, index=df.index)
+            date_feat = date_feat[[c for c in date_feat.columns if c not in taken]]
+            taken.update(date_feat.columns)
             new_cols.append(date_feat)
 
     return pd.concat([df] + new_cols, axis=1, verify_integrity=True)
@@ -425,10 +463,30 @@ def enrich_dataset(
     fourier_degree: int = 0,
     remove_constants: bool = False,
     fourier_time: bool = True,
+    reserved_names=None,
+    generated_names=None,
+    legacy_calendar_fourier: bool = False,
 ) -> TimeSeriesDataset:
-    new_train = enrich_dataframe(X.train_data, fourier_degree, remove_constants, fourier_time)
+    # Decide generated-name ownership once, from the training partition and
+    # the target names, and apply the same mapping to both partitions.
+    # ``reserved_names``/``generated_names`` additionally carry a fitted
+    # estimator's ownership mapping into prediction datasets. Target names
+    # and explicit reservations always win over generated names: only
+    # ordinary training columns may be reclaimed for regeneration, never a
+    # label or an explicitly reserved column.
+    explicit = set(X.target_names) | set(reserved_names or ())
+    generated = set(generated_names or ()) - explicit
+    reserved = (set(X.train_data.columns) - generated) | explicit
+    new_train = enrich_dataframe(
+        X.train_data, fourier_degree, remove_constants, fourier_time, reserved, generated, legacy_calendar_fourier
+    )
+    generated |= set(new_train.columns) - set(X.train_data.columns)
     new_test = (
-        None if X.test_data is None else enrich_dataframe(X.test_data, fourier_degree, remove_constants, fourier_time)
+        None
+        if X.test_data is None
+        else enrich_dataframe(
+            X.test_data, fourier_degree, remove_constants, fourier_time, reserved, generated, legacy_calendar_fourier
+        )
     )
     return TimeSeriesDataset(
         train_data=new_train,
@@ -454,10 +512,21 @@ def date_feature_dict(timestamps: pd.Series) -> dict:
         f"{column}_quarter": tmp_dt.quarter,
     }
 
-    new_columns_dict = {}
-    for k, v in pre_columns_dict.items():
-        new_columns_dict.update(fourier_series(v, k))
+    # Non-Fourier encoding: return the raw calendar values. Passing the raw
+    # integers through fourier_series would give sin(2*pi*k) ~= 0 and
+    # cos(2*pi*k) == 1 for every integer k, i.e. constant features. Cast to
+    # float so TimeSeriesDataset classifies them as known reals (only
+    # floating columns qualify), matching the Fourier encoding's output.
+    return {k: v.astype(float) for k, v in pre_columns_dict.items()}
 
+
+def date_feature_dict_legacy(timestamps: pd.Series) -> dict:
+    # Pre-raw-calendar encoding: Fourier series of the raw integers. Only
+    # used to keep estimators fitted before the raw encoding working, since
+    # their fitted feature schema references these ``_sin``/``_cos`` columns.
+    new_columns_dict = {}
+    for k, v in date_feature_dict(timestamps).items():
+        new_columns_dict.update(fourier_series(v, k))
     return new_columns_dict
 
 
