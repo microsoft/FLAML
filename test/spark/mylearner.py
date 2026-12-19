@@ -17,3 +17,22 @@ class MyLargeLGBM(LGBMEstimator):
                 "low_cost_init_value": 4,
             },
         }
+
+
+class MinEstimatorsLGBM(LGBMEstimator):
+    """LGBM estimator that requires n_estimators >= 16 via config_constraints.
+
+    The low-cost initial n_estimators (4) violates the constraint.
+    """
+
+    @classmethod
+    def config_constraints(cls):
+        return [(lambda config: config["n_estimators"], ">=", 16)]
+
+
+class UnselectedConstrainedLGBM(LGBMEstimator):
+    """LGBM estimator whose config_constraints fail, to check that only selected learners' constraints are used."""
+
+    @classmethod
+    def config_constraints(cls):
+        raise RuntimeError("the constraints of an unselected learner were used")

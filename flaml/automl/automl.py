@@ -28,7 +28,7 @@ from flaml.automl.ml import (
 )
 from flaml.automl.pipeline import make_automl_feature_transformer, make_automl_pipeline
 from flaml.automl.spark import DataFrame, Series, pd, psDataFrame, psSeries
-from flaml.automl.state import AutoMLState, SearchState
+from flaml.automl.state import AutoMLState, SearchState, describe_config_constraints, estimator_constraints
 from flaml.automl.task.factory import task_factory
 
 # TODO check to see when we can remove these
@@ -203,6 +203,18 @@ def size(learner_classes: dict, config: dict) -> float:
     estimator = config["learner"]
     learner_class = learner_classes.get(estimator)
     return learner_class.size(config)
+
+
+def _joint_config_constraints(learner_classes: dict) -> list:
+    """Collect per-estimator config constraints for a joint search space.
+
+    Each constraint only applies to configs whose selected learner is that
+    estimator, and is picklable (see ``EstimatorConstraint``).
+    """
+    constraints = []
+    for estimator, learner_class in learner_classes.items():
+        constraints.extend(estimator_constraints(learner_class, estimator))
+    return constraints
 
 
 # metrics that sklearn only computes for binary targets
@@ -1877,6 +1889,7 @@ class AutoML(BaseEstimator):
                         AutoMLState._compute_with_config_base,
                         state=automl._state,
                         estimator=est_name,
+                        fixed_hps=getattr(ss, "fixed_hps", None),
                     )
         except Exception:
             # Best-effort; training_function is only needed for re-searching.
@@ -2910,6 +2923,7 @@ class AutoML(BaseEstimator):
                 custom_hp=custom_hp and custom_hp.get(estimator_name),
                 max_iter=max_iter / len(estimator_list) if self._learner_selector == "roundrobin" else max_iter,
                 budget=self._state.time_budget,
+                seed=self._seed,
                 featurization=featurization,
                 estimator_name=estimator_name,
             )
@@ -3084,7 +3098,8 @@ class AutoML(BaseEstimator):
                 resource_attr=self.resource_attr,
                 min_resource=min_resource_all_estimator,
                 max_resource=self.max_resource,
-                config_constraints=[(partial(size, self._state.learner_classes), "<=", self._mem_thres)],
+                config_constraints=[(partial(size, self._state.learner_classes), "<=", self._mem_thres)]
+                + _joint_config_constraints({name: self._state.learner_classes[name] for name in self.estimator_list}),
                 metric_constraints=self.metric_constraints,
                 seed=self._seed,
                 time_budget_s=time_budget_s,
@@ -3199,12 +3214,15 @@ class AutoML(BaseEstimator):
                     self._time_taken_best_iter = self._state.time_from_start
                     better = True
                     self._search_states[estimator].best_config = config
-                if better or self._log_type == "all":
-                    self._log_trial(search_state, estimator)
-                if self.mlflow_integration:
-                    self.mlflow_integration.record_state(
-                        self, search_state, estimator, better or self._log_type == "all"
-                    )
+                # a config that violates the estimator's constraints was not
+                # trained: keep it out of the training log and MLflow
+                if not search_state.config_rejected:
+                    if better or self._log_type == "all":
+                        self._log_trial(search_state, estimator)
+                    if self.mlflow_integration:
+                        self.mlflow_integration.record_state(
+                            self, search_state, estimator, better or self._log_type == "all"
+                        )
 
     def _log_trial(self, search_state, estimator):
         if self._training_log:
@@ -3296,6 +3314,7 @@ class AutoML(BaseEstimator):
                     AutoMLState._compute_with_config_base,
                     state=self._state,
                     estimator=estimator,
+                    fixed_hps=search_state.fixed_hps,
                 )
                 search_space = search_state.search_space
                 if self._sample:
@@ -3342,10 +3361,13 @@ class AutoML(BaseEstimator):
                         resource_attr=resource_attr,
                         min_resource=min_resource,
                         max_resource=max_resource,
-                        config_constraints=[(learner_class.size, "<=", self._mem_thres)],
+                        config_constraints=[(learner_class.size, "<=", self._mem_thres)]
+                        + estimator_constraints(learner_class),
                         metric_constraints=self.metric_constraints,
                         seed=self._seed,
-                        allow_empty_config=True,
+                        # an empty config trains the estimator's defaults,
+                        # which its config constraints can't be checked on
+                        allow_empty_config=not learner_class.config_constraints(),
                         time_budget_s=time_budget_s,
                         num_samples=self._max_iter,
                     )
@@ -3466,12 +3488,15 @@ class AutoML(BaseEstimator):
                     and search_state.trained_estimator != self._trained_estimator
                 ):
                     search_state.trained_estimator.cleanup()
-                if better or self._log_type == "all":
-                    self._log_trial(search_state, estimator)
-                if self.mlflow_integration:
-                    self.mlflow_integration.record_state(
-                        self, search_state, estimator, better or self._log_type == "all"
-                    )
+                # a config that violates the estimator's constraints was not
+                # trained: keep it out of the training log and MLflow
+                if not search_state.config_rejected:
+                    if better or self._log_type == "all":
+                        self._log_trial(search_state, estimator)
+                    if self.mlflow_integration:
+                        self.mlflow_integration.record_state(
+                            self, search_state, estimator, better or self._log_type == "all"
+                        )
 
                 logger.info(
                     " at {:.1f}s,\testimator {}'s best error={:.4e},\tbest estimator {}'s best error={:.4e}".format(
@@ -3563,6 +3588,11 @@ class AutoML(BaseEstimator):
             self._max_iter = 0
             self._best_estimator = estimator = self.estimator_list[0]
             self._selected = state = self._search_states[estimator]
+            if not state.init_config and state.learner_class.config_constraints():
+                raise ValueError(
+                    f"No config of estimator {estimator} satisfying its config constraints "
+                    f"({describe_config_constraints(state.learner_class)}) was found to train."
+                )
             state.best_config_sample_size = self._state.data_size[0]
             state.best_config = state.init_config[0] if state.init_config else {}
             self._track_iter = 0
