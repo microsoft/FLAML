@@ -66,21 +66,25 @@ class TimeSeriesEstimator(SKLearnEstimator):
             X = create_forward_frame(self.frequency, X, self.end_date, self.time_col)
 
         fourier_degree = self.params.get("monthly_fourier_degree", 4)
-
-        if isinstance(X, TimeSeriesDataset):
-            return enrich_dataset(
-                X,
-                fourier_degree,
-                remove_constants=remove_constants,
-                fourier_time=self.params.get("fourier_time_features"),
-            )
-
-        return enrich_dataframe(
-            X,
-            fourier_degree,
+        # the training frame's own columns keep their names, also when they are missing at prediction
+        # time; and a model saved before the non-Fourier calendar features were raw values still gets
+        # the features it was trained on
+        enrich_kwargs = dict(
             remove_constants=remove_constants,
             fourier_time=self.params.get("fourier_time_features"),
+            reserved_columns=getattr(self, "_input_columns", ()),
+            required_columns=[*(getattr(self, "regressors", None) or ()), *(getattr(self, "feature_cols", None) or ())],
         )
+
+        if isinstance(X, TimeSeriesDataset):
+            return enrich_dataset(X, fourier_degree, **enrich_kwargs)
+
+        return enrich_dataframe(X, fourier_degree, **enrich_kwargs)
+
+    def _remember_input_columns(self, X):
+        # the columns given for training, before calendar features are added
+        data = X.train_data if isinstance(X, TimeSeriesDataset) else X
+        self._input_columns = list(getattr(data, "columns", ()))
 
     @classmethod
     def search_space(cls, data: TimeSeriesDataset, task: Task, pred_horizon: int):
@@ -141,6 +145,8 @@ class TimeSeriesEstimator(SKLearnEstimator):
         self.time_col = X_train.time_col
         self.target_names = X_train.target_names
         self.X_train = X_train
+        self.regressors = None
+        self._remember_input_columns(X_train)
         self.frequency = self.X_train.frequency
         self.end_date = self.X_train.end_date
         self.train_end_date = self.X_train.train_data.iloc[-1][self.time_col]
@@ -654,9 +660,22 @@ class SARIMAX(StatsModelsEstimator):
         # regressors = list(train_df)
         # regressors.remove(target_col)
         if self.regressors:
+            # With fourier_time_features off, the calendar features once included cosines of whole
+            # turns, constant 1, that gave an undifferenced model its intercept; the raw calendar
+            # values don't, so ask for the constant when no regressor provides one.
+            exog = train_df[self.regressors]
+            trend = (
+                "c"
+                if not self.params.get("fourier_time_features")
+                and self.params["d"] == 0
+                and self.params["D"] == 0
+                and not ((exog.nunique(dropna=False) == 1) & exog.iloc[0].ne(0)).any()
+                else None
+            )
             model = SARIMAX_estimator(
                 train_df[[target_col]],
-                exog=train_df[self.regressors],
+                exog=exog,
+                trend=trend,
                 order=(self.params["p"], self.params["d"], self.params["q"]),
                 seasonal_order=(
                     self.params["P"],

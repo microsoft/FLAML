@@ -230,6 +230,60 @@ class TestEnrichDataframe:
         result = enrich_dataframe(df, fourier_degree=2, fourier_time=False)
         assert result.shape[1] > 2
 
+    def test_enrich_non_fourier_time_keeps_calendar_values(self):
+        # without the Fourier encoding, the calendar features are the raw values, as floats; going
+        # through fourier_series turned each integer into sin 0 and cos 1, i.e. constants
+        from flaml.automl.time_series.ts_data import enrich_dataframe
+
+        dates = pd.date_range("2020-01-01", periods=400, freq="D")
+        result = enrich_dataframe(pd.DataFrame({"time": dates}), 0, remove_constants=True, fourier_time=False)
+        features = result.drop(columns="time")
+        assert sorted(features.columns) == ["time_dayofweek", "time_dayofyear", "time_month", "time_quarter"]
+        assert (features.dtypes == float).all()
+        assert features["time_month"].tolist() == dates.month.astype(float).tolist()
+        assert features["time_dayofweek"].tolist() == dates.dayofweek.astype(float).tolist()
+        assert features.nunique().to_dict() == {
+            "time_month": 12,
+            "time_dayofweek": 7,
+            "time_dayofyear": 366,
+            "time_quarter": 4,
+        }
+
+    def test_enrich_keeps_user_columns_named_like_calendar_features(self):
+        # a regressor that happens to have a generated feature's name is kept, not duplicated
+        from flaml.automl.time_series.ts_data import enrich_dataframe
+
+        dates = pd.date_range("2020-01-01", periods=400, freq="D")
+        user = np.arange(400.0) + 100
+        df = pd.DataFrame({"time": dates, "time_month": user, "time_sin1": user})
+        result = enrich_dataframe(df, 2, remove_constants=True, fourier_time=False)
+        assert result.columns.is_unique
+        assert result["time_month"].tolist() == user.tolist()
+        assert result["time_sin1"].tolist() == user.tolist()
+        assert {"time_dayofweek", "time_dayofyear", "time_quarter", "time_cos1"} <= set(result.columns)
+
+    def test_enrich_skips_reserved_columns(self):
+        # a training column missing at prediction time isn't replaced by calendar values
+        from flaml.automl.time_series.ts_data import enrich_dataframe
+
+        df = pd.DataFrame({"time": pd.date_range("2020-01-01", periods=40, freq="D")})
+        result = enrich_dataframe(df, 0, fourier_time=False, reserved_columns=["time", "time_month"])
+        assert "time_month" not in result.columns
+        assert "time_dayofweek" in result.columns
+
+    def test_enrich_adds_legacy_features_a_model_requires(self):
+        # models saved when date_feature_dict returned Fourier pairs of the integers ask for them by name
+        from flaml.automl.time_series.ts_data import enrich_dataframe
+
+        dates = pd.date_range("2020-01-01", periods=40, freq="D")
+        df = pd.DataFrame({"time": dates})
+        result = enrich_dataframe(df, 0, fourier_time=False, required_columns=["time_month_sin", "time_hour_cos"])
+        assert np.allclose(result["time_month_sin"], np.sin(2 * math.pi * dates.month))
+        assert result["time_hour_cos"].tolist() == [1.0] * 40
+        assert "time_month" in result.columns
+        assert not {"time_month_cos", "time_hour_sin"} & set(result.columns)
+        assert "time_month_sin" not in enrich_dataframe(df, 0, fourier_time=False).columns
+
     def test_enrich_remove_constants(self):
         from flaml.automl.time_series.ts_data import enrich_dataframe
 
@@ -248,6 +302,18 @@ class TestEnrichDataframe:
 
 
 class TestEnrichDataset:
+    def test_non_fourier_calendar_features_are_known_reals(self):
+        # TCN uses time_varying_known_reals as its features, and integer columns would be categoricals
+        from flaml.automl.time_series.ts_data import enrich_dataset
+
+        ds = _make_ts_dataset(60, test_len=10)
+        result = enrich_dataset(ds, remove_constants=True, fourier_time=False)
+        calendar = {c for c in result.train_data.columns if c.startswith(f"{ds.time_col}_")}
+        # 50 training days in January and February 2020: the quarter is constant
+        assert calendar == {"date_month", "date_dayofweek", "date_dayofyear"}
+        assert calendar <= set(result.time_varying_known_reals)
+        assert not calendar & set(result.time_varying_known_categoricals)
+
     def test_enrich_dataset(self):
         from flaml.automl.time_series.ts_data import enrich_dataset
 
@@ -640,6 +706,41 @@ class TestSARIMAX:
         est.fit(ds, budget=10)
         preds = est.predict(ds)
         assert len(preds) == 10
+
+    @pytest.mark.skipif(
+        not _can_import("statsmodels"),
+        reason="statsmodels not installed",
+    )
+    def test_regressor_named_like_a_calendar_feature(self):
+        from flaml.automl.time_series.ts_data import TimeSeriesDataset
+        from flaml.automl.time_series.ts_model import SARIMAX
+
+        df, targets = _make_daily_df(80)
+        df["date_month"] = np.random.randn(80)
+        ds = TimeSeriesDataset(df.iloc[:70], "date", targets, test_data=df.iloc[70:].reset_index(drop=True))
+        est = SARIMAX(task="ts_forecast", p=1, d=0, q=0, P=0, D=0, Q=0, s=7, fourier_time_features=0)
+        est.fit(ds, budget=10)
+        assert est.regressors.count("date_month") == 1
+        assert len(est.predict(ds)) == 10
+        # without the regressor, prediction doesn't fill it in with calendar months
+        assert "date_month" not in est.enrich(df[["date"]].iloc[70:]).columns
+
+    @pytest.mark.skipif(
+        not _can_import("statsmodels"),
+        reason="statsmodels not installed",
+    )
+    def test_non_fourier_calendar_features_keep_an_intercept(self):
+        # the cosines of whole turns used to be a constant regressor; the raw calendar values aren't
+        from flaml.automl.time_series.ts_data import TimeSeriesDataset
+        from flaml.automl.time_series.ts_model import SARIMAX
+
+        dates = pd.date_range("2020-01-01", periods=400, freq="D")
+        df = pd.DataFrame({"date": dates, "y": 5.0})
+        ds = TimeSeriesDataset(df.iloc[:380], "date", "y", test_data=df.iloc[380:].reset_index(drop=True))
+        params = dict(p=0, d=0, q=0, P=0, D=0, Q=0, s=7, monthly_fourier_degree=0, fourier_time_features=0)
+        est = SARIMAX(task="ts_forecast", **params)
+        est.fit(ds, budget=10)
+        assert np.allclose(est.predict(ds), 5.0, atol=0.25)  # without the constant: 3 to 4.7
 
 
 class TestStatsModelsEstimator:
