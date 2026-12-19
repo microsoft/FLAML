@@ -920,6 +920,83 @@ class TestEnrichDataframe:
         estimator.params.update({"monthly_fourier_degree": 0, "fourier_time_features": 0})
         estimator.fit(short, period=30, max_epochs=1, is_retrain=True)
 
+    def test_retrain_from_log_passes_is_retrain(self, tmp_path, monkeypatch):
+        # retrain_from_log(train_full=True) refits on the full history
+        # with the test partition cleared; it must pass is_retrain=True
+        # like the final retraining does, or TCN drops the newest
+        # window into its fallback holdout (and short histories fail).
+        from flaml import AutoML
+        from flaml.automl.state import AutoMLState
+
+        calls = []
+        original = AutoMLState._train_with_config
+
+        def recording(self, estimator, config, sample_size=None, is_retrain=False):
+            calls.append((estimator, sample_size, is_retrain))
+            return original(self, estimator, config, sample_size=sample_size, is_retrain=is_retrain)
+
+        monkeypatch.setattr(AutoMLState, "_train_with_config", recording)
+        frame = pd.DataFrame({"date": pd.date_range("2026-01-01", periods=60), "target": np.arange(60.0)})
+        log = str(tmp_path / "training.log")
+        automl = AutoML(
+            estimator_list=["naive"],
+            max_iter=2,
+            n_jobs=1,
+            mlflow_logging=False,
+            verbose=0,
+            eval_method="holdout",
+            retrain_full=False,
+        )
+        automl.fit(dataframe=frame, label="target", task="ts_forecast", period=3, log_file_name=log)
+        assert calls == []
+        restored = AutoML(n_jobs=1, mlflow_logging=False, verbose=0)
+        restored.retrain_from_log(log, dataframe=frame, label="target", task="ts_forecast", period=3, train_full=True)
+        assert calls == [("naive", 60, True)]
+
+    def test_in_budget_retraining_passes_is_retrain(self, monkeypatch):
+        # In-budget retraining (retrain_full="budget") refits the best
+        # config on the full data mid-search; it must also pass
+        # is_retrain=True. The timing estimates are patched so the
+        # retrain window is hit deterministically instead of depending
+        # on wall-clock trial durations.
+        from flaml import AutoML
+        from flaml.automl.state import AutoMLState, SearchState
+
+        calls = []
+        original = AutoMLState._train_with_config
+
+        def recording(self, estimator, config, sample_size=None, is_retrain=False):
+            calls.append((estimator, sample_size, is_retrain))
+            return original(self, estimator, config, sample_size=sample_size, is_retrain=is_retrain)
+
+        monkeypatch.setattr(AutoMLState, "_train_with_config", recording)
+        monkeypatch.setattr(SearchState, "est_retrain_time", lambda self, n: 1.0)
+        original_update = SearchState.update
+
+        def update_with_large_next_trial(self, *args, **kwargs):
+            result = original_update(self, *args, **kwargs)
+            self.time2eval_best = 1000.0
+            return result
+
+        monkeypatch.setattr(SearchState, "update", update_with_large_next_trial)
+        rng = np.random.RandomState(0)
+        X = rng.randn(200, 5)
+        y = X[:, 0] * 2 + rng.randn(200) * 0.1
+        automl = AutoML(
+            estimator_list=["rf"],
+            max_iter=6,
+            time_budget=15,
+            n_jobs=1,
+            mlflow_logging=False,
+            verbose=0,
+            eval_method="holdout",
+            retrain_full="budget",
+            learner_selector="roundrobin",
+        )
+        automl.fit(X, y, task="regression")
+        assert calls
+        assert all(sample_size == 200 and is_retrain for _, sample_size, is_retrain in calls)
+
     @pytest.mark.skipif(
         not _can_import("statsmodels"),
         reason="statsmodels not installed",
