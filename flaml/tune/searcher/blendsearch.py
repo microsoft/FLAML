@@ -716,6 +716,9 @@ class BlendSearch(Searcher):
             self._started_from_given = True
             del self._candidate_start_points[best_trial_id]
             self._create_thread(config, result, self._subspace.get(best_trial_id, self._ls.space))
+            # the start points are used up: CFO resets this flag while it has no local thread, and a start point
+            # that was rejected after that reset must not send the next suggestions back to the initial point
+            self._init_used = True
 
     def _expand_admissible_region(self, lower, upper, space):
         """expand the admissible region for the subspace `space`"""
@@ -784,6 +787,8 @@ class BlendSearch(Searcher):
                 config, space = self._ls.complete_config({})
                 skip = self._should_skip(-1, trial_id, config, space)
                 if skip:
+                    # nothing is run: a proposal of the global search that is still outstanding is retired
+                    self._search_thread_pool[choice].retire_proposal(trial_id)
                     return
                 use_rs = 1
             if choice or self._valid(
@@ -794,6 +799,9 @@ class BlendSearch(Searcher):
                 self._gs_admissible_max,
             ):
                 # LS or valid or no backup choice
+                if use_rs:
+                    # a random config runs instead of the proposal of the global search, if it is still outstanding
+                    self._search_thread_pool[choice].retire_proposal(trial_id, replaced=True)
                 self._trial_proposed_by[trial_id] = choice
                 self._search_thread_pool[choice].running += use_rs
             else:  # invalid config proposed by GS
@@ -801,9 +809,18 @@ class BlendSearch(Searcher):
                     # use CFO's init point
                     init_config = self._ls.init_config
                     config, space = self._ls.complete_config(init_config, self._ls_bound_min, self._ls_bound_max)
+                    config_signature = self._ls.config_signature(config, space)
+                    if self._violate_config_constriants(config, config_signature):
+                        # nothing is run: retire the global proposal, its trial is never registered for completion
+                        self._search_thread_pool[choice].retire_proposal(trial_id)
+                        return
+                    # the init point runs instead of the proposal: retire it and count the trial once
+                    self._search_thread_pool[choice].retire_proposal(trial_id, replaced=True)
                     self._trial_proposed_by[trial_id] = choice
                     self._search_thread_pool[choice].running += 1
                 else:
+                    # the trial is given to the backup thread: the global proposal is dropped
+                    self._search_thread_pool[choice].retire_proposal(trial_id)
                     thread = self._search_thread_pool[backup]
                     config = thread.suggest(trial_id)
                     space = thread.space
@@ -853,14 +870,17 @@ class BlendSearch(Searcher):
             if reward is None:
                 result = self._result.get(config_signature)
                 if result:  # tried before
+                    self._drop_rejected_start_point(trial_id)
                     return
                 elif result is None:  # not tried before
                     if self._violate_config_constriants(config, config_signature):
                         # violate config constraints
+                        self._drop_rejected_start_point(trial_id)
                         return
                     self._result[config_signature] = {}
                     self._trial_signatures[trial_id] = config_signature
                 else:  # running but no result yet
+                    self._drop_rejected_start_point(trial_id)
                     return
             self._init_used = True
             self._trial_proposed_by[trial_id] = 0
@@ -876,6 +896,16 @@ class BlendSearch(Searcher):
                 choice_thread = self._search_thread_pool[self._trial_proposed_by[trial_id]]
                 config[INCUMBENT_RESULT] = choice_thread.best_result
         return config
+
+    def _drop_rejected_start_point(self, trial_id):
+        """A start point that is not evaluated will never complete: it must not keep the other candidate start
+        points from creating the first local search thread."""
+        if not self._candidate_start_points or trial_id not in self._candidate_start_points:
+            return
+        del self._candidate_start_points[trial_id]
+        if len(self._search_thread_pool) < 2 and not self._points_to_evaluate:
+            # this was the last start point still to come: nothing else will trigger the thread creation
+            self._create_thread_from_best_candidate()
 
     def _violate_config_constriants(self, config, config_signature):
         """check if config violates config constraints.
@@ -894,7 +924,7 @@ class BlendSearch(Searcher):
                 or sign == ">"
                 and value <= threshold
                 or sign == "<"
-                and value > threshold
+                and value >= threshold
             ):
                 self._result[config_signature] = {
                     self._metric: np.inf * self._ls.metric_op,
