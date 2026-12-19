@@ -194,8 +194,12 @@ class TCNEstimator(TimeSeriesEstimator):
             deltabudget = datetime.timedelta(seconds=budget)
         else:
             deltabudget = None
+        self.regressors = self.feature_cols = None
+        self._remember_input_columns(X_train)
+        input_columns = self._input_columns
         X_train = self.enrich(X_train)
         super().fit(X_train, y_train, budget, **kwargs)
+        self._input_columns = input_columns
 
         self.batch_size = kwargs.get("batch_size", 64)
         self.horizon = kwargs.get("period", 1)
