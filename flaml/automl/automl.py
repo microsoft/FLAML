@@ -50,7 +50,7 @@ from flaml.default import suggest_learner
 from flaml.fabric import is_fabric_runtime
 from flaml.fabric.logger import init_kusto_logger
 from flaml.fabric.telemetry import log_telemetry
-from flaml.tune.logger import _logging_scope
+from flaml.tune.logger import _configure_logging, _logging_scope
 from flaml.tune.logger import logger as tune_logger
 from flaml.tune.spark.utils import check_spark, get_broadcast_data
 from flaml.version import __version__ as flaml_version
@@ -2536,12 +2536,13 @@ class AutoML(BaseEstimator):
                 raise spark_error_msg
 
         self.verbose = verbose
-        package_logger.setLevel(max(logging.DEBUG, logging.CRITICAL - verbose * 10))
-        if not package_logger.hasHandlers():
-            # Add the console handler.
-            _ch = logging.StreamHandler(stream=sys.stdout)
-            _ch.setFormatter(logger_formatter)
-            package_logger.handlers = [_ch]
+        with _configure_logging():
+            package_logger.setLevel(max(logging.DEBUG, logging.CRITICAL - verbose * 10))
+            if not package_logger.hasHandlers():
+                # Add the console handler.
+                _ch = logging.StreamHandler(stream=sys.stdout)
+                _ch.setFormatter(logger_formatter)
+                package_logger.handlers = [_ch]
         if disabled_featurization:
             logger.warning("AutoFE is not supported with ensembles; featurization is disabled.")
         if model_history:
@@ -3542,7 +3543,8 @@ class AutoML(BaseEstimator):
     @_logging_scope(tune_logger)
     def _search(self):
         # Searchers can log during construction, before tune.run sets its own level.
-        tune_logger.setLevel(max(logging.DEBUG, logging.CRITICAL - self.verbose * 10))
+        with _configure_logging():
+            tune_logger.setLevel(max(logging.DEBUG, logging.CRITICAL - self.verbose * 10))
         # initialize the search_states
         self._eci = []
         self._state.best_loss = float("+inf")

@@ -9,7 +9,7 @@ import os
 import sys
 import time
 from collections import defaultdict
-from contextlib import closing, contextmanager
+from contextlib import ExitStack, closing, contextmanager
 from contextvars import ContextVar
 from importlib import import_module
 from numbers import Number
@@ -36,7 +36,7 @@ from flaml.tune.spark.utils import PySparkOvertimeMonitor, check_spark
 
 from ._objectives import _is_valid_score, _lexico_best_index
 from .analysis import ExperimentAnalysis as LocalExperimentAnalysis
-from .logger import _logging_scope, logger, logger_formatter
+from .logger import _configure_logging, _logging_scope, logger, logger_formatter
 from .result import (
     AUTO_RESULT_KEYS,
     CONFIG_PREFIX,
@@ -485,9 +485,9 @@ def _tuning_runtime():
     state = {"handlers": [], "cleanup": None, "runner": None, "release_model_payload": False}
     token = _run_context.set(state)
     primary_error = None
+    logging_stack = ExitStack()
+    logging_stack.enter_context(_logging_scope(logger))
     try:
-        # Worker threads may have no outer ContextVar, even though they share the logger.
-        logger.handlers = [handler for handler in logger.handlers if not getattr(handler, "_flaml_run_handler", False)]
         yield
     except BaseException as error:
         primary_error = error
@@ -501,6 +501,7 @@ def _tuning_runtime():
                 ),
                 lambda: _finish_batches(state["runner"]),
                 lambda: state["cleanup"](primary_error) if state["cleanup"] is not None else None,
+                logging_stack.close,
             )
             for cleanup in cleanups:
                 try:
@@ -514,6 +515,7 @@ def _tuning_runtime():
             _run_context.reset(token)
             for handler in state["handlers"]:
                 try:
+                    logger.removeHandler(handler)
                     handler.close()
                 except BaseException as error:
                     errors.append(error)
@@ -523,7 +525,6 @@ def _tuning_runtime():
 
 
 @_isolate_nested_reporting
-@_logging_scope(logger)
 @_tuning_runtime()
 def run(
     evaluation_function,
@@ -822,25 +823,34 @@ def run(
         log_file_name = os.path.join(local_dir, "tune_" + str(datetime.datetime.now()).replace(":", "-") + ".log")
     if use_ray and use_spark:
         raise ValueError("use_ray and use_spark cannot be both True.")
-    if verbose is not None:
-        if verbose <= 0:
-            logger.setLevel(logging.CRITICAL)
-        elif verbose <= 2:
-            logger.setLevel(logging.INFO)
-        else:
-            logger.setLevel(logging.DEBUG)
     if not use_ray:
         _use_ray = False
         _verbose = verbose
         global _runner
         old_runner = _runner
         assert not ray_args, "ray_args is only valid when use_ray=True"
-        if verbose > 0 and (log_file_name or not logger.hasHandlers()):
-            handler = logging.FileHandler(log_file_name) if log_file_name else logging.StreamHandler(stream=sys.stdout)
-            if not log_file_name:
-                handler.setFormatter(logger_formatter)
-            handler._flaml_run_handler = True
+
+    handler = None
+    if not use_ray and verbose > 0 and log_file_name:
+        handler = logging.FileHandler(log_file_name)
+        _run_context.get()["handlers"].append(handler)
+
+    with _configure_logging():
+        # Worker threads may have no outer ContextVar, even though they share the logger.
+        logger.handlers = [handler for handler in logger.handlers if not getattr(handler, "_flaml_run_handler", False)]
+        if verbose is not None:
+            if verbose <= 0:
+                logger.setLevel(logging.CRITICAL)
+            elif verbose <= 2:
+                logger.setLevel(logging.INFO)
+            else:
+                logger.setLevel(logging.DEBUG)
+        if not use_ray and verbose > 0 and handler is None and not logger.hasHandlers():
+            handler = logging.StreamHandler(stream=sys.stdout)
+            handler.setFormatter(logger_formatter)
             _run_context.get()["handlers"].append(handler)
+        if handler is not None:
+            handler._flaml_run_handler = True
             logger.addHandler(handler)
 
     _internal_mlflow = False

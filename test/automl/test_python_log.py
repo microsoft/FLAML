@@ -163,6 +163,73 @@ def test_overlapping_fits_restore_logger_in_completion_order(monkeypatch):
     assert logger.level == logging.WARNING
 
 
+def test_overlapping_fits_restore_after_interleaved_setup(monkeypatch):
+    import flaml.automl.automl as automl
+
+    logger = logging.getLogger("flaml.automl")
+    handlers = []
+    monkeypatch.setattr(logger, "level", logging.WARNING)
+    monkeypatch.setattr(logger, "handlers", handlers)
+    monkeypatch.setattr(logger, "propagate", False)
+    entered, both_started, debug_ready, quiet_done = Event(), Event(), Event(), Event()
+    task_factory = automl.task_factory
+
+    def setup(task, *args):
+        # Both fits enter before either has applied its verbosity.
+        if task == "classification":
+            entered.set()
+            assert both_started.wait(timeout=10)
+        else:
+            both_started.set()
+            assert debug_ready.wait(timeout=10)
+        return task_factory(task, *args)
+
+    def fit(task, verbose):
+        def stop(*args, **kwargs):
+            if verbose == 4:
+                debug_ready.set()
+                assert quiet_done.wait(timeout=10)
+                assert logger.level == logging.DEBUG
+                assert logger.handlers
+            raise RuntimeError("stop before training")
+
+        model = AutoML()
+        model._validate_resampler = stop
+        with pytest.raises(RuntimeError, match="stop before training"):
+            model.fit([[0], [1]], [0, 1], task=task, verbose=verbose, mlflow_logging=False)
+
+    monkeypatch.setattr(automl, "task_factory", setup)
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        debug = pool.submit(fit, "classification", 4)
+        assert entered.wait(timeout=10)
+        try:
+            fit("regression", 0)
+        finally:
+            quiet_done.set()
+        debug.result()
+    assert logger.level == logging.WARNING
+    assert logger.handlers is handlers
+
+
+def test_tune_detaches_log_before_close(tmp_path, monkeypatch):
+    logger = logging.getLogger("flaml.tune")
+    path = tmp_path / "run.log"
+    close = logging.FileHandler.close
+    reopened = []
+
+    def close_and_log(handler):
+        close(handler)
+        if handler.baseFilename == str(path):
+            logger.info("during close")
+            reopened.append(handler.stream is not None)
+            close(handler)
+
+    monkeypatch.setattr(logging.FileHandler, "close", close_and_log)
+    tune.run(lambda config: 1, config={}, num_samples=1, log_file_name=str(path), mlflow_logging=False)
+    assert reopened == [False]
+    assert "during close" not in path.read_text()
+
+
 def test_quiet_fit_silences_searcher_setup_in_outer_run(tmp_path):
     X, y = load_iris(return_X_y=True)
     path = tmp_path / "outer.log"
@@ -181,21 +248,21 @@ def test_quiet_fit_silences_searcher_setup_in_outer_run(tmp_path):
 
 
 def test_failed_fit_keeps_quiet_verbosity_through_cleanup(caplog):
-    from flaml.automl.automl import _restore_mlflow_after_fit
-
     package_logger = logging.getLogger("flaml.automl")
     caplog.set_level(logging.WARNING, logger=package_logger.name)
 
-    def fail(instance):
-        package_logger.setLevel(logging.CRITICAL)
+    def fail(*args, **kwargs):
+        instance.mlflow_integration = SimpleNamespace(resume_mlflow=cleanup)
         raise RuntimeError("training failed")
 
     def cleanup():
         logging.getLogger("flaml.automl.cleanup").warning("during cleanup")
 
-    instance = SimpleNamespace(wait_futures=cleanup, mlflow_integration=SimpleNamespace(resume_mlflow=cleanup))
+    instance = AutoML()
+    instance.wait_futures = cleanup
+    instance._validate_resampler = fail
     with pytest.raises(RuntimeError, match="training failed"):
-        _restore_mlflow_after_fit(fail)(instance)
+        instance.fit([[0], [1]], [0, 1], task="classification", verbose=0, mlflow_logging=False)
     assert "during cleanup" not in caplog.messages
     assert package_logger.level == logging.WARNING
 
