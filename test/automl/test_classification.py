@@ -15,7 +15,7 @@ from sklearn.model_selection import (
 )
 
 from flaml import AutoML, tune
-from flaml.automl.model import LGBMEstimator
+from flaml.automl.model import LGBMEstimator, LRL2Classifier
 
 if sys.version_info >= (3, 11):
     skip_py311 = True
@@ -439,6 +439,14 @@ class TestClassification(unittest.TestCase):
         print(automl_experiment.best_estimator)
 
 
+@pytest.fixture
+def unlimited_lrl2(estimator, monkeypatch):
+    if estimator == "lrl2":
+        # A memory limit can replace logistic regression with a dummy classifier on only some CV folds.
+        monkeypatch.setattr(LRL2Classifier, "limit_resource", False)
+
+
+@pytest.mark.usefixtures("unlimited_lrl2")
 @pytest.mark.parametrize(
     "estimator",
     [
@@ -505,6 +513,7 @@ def test_reproducibility_of_classification_models(estimator: str):
     assert pytest.approx(val_loss_flaml) == reproduced_val_loss
 
 
+@pytest.mark.usefixtures("unlimited_lrl2")
 @pytest.mark.parametrize(
     "estimator",
     [
