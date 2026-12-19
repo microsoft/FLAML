@@ -400,6 +400,35 @@ def test_violation_is_exact():
     assert result["loss_lagrange"] > 1.1
 
 
+def test_penalty_keeps_the_order_of_large_violations():
+    # before a feasible trial the penalty coefficient is 1e10; violations of 49 and 39 billion
+    # stay apart instead of both hitting a cap
+    from flaml.tune.searcher.blendsearch import CFO
+
+    searcher = CFO(metric="loss", mode="min", space={"x": tune.uniform(-5, 5)}, metric_constraints=[("m", "<=", 0)])
+    objectives = []
+    for i, m in enumerate([49e9, 39e9]):
+        config = searcher.suggest(f"t{i}")
+        result = {"loss": 1.0, "m": m, "config": config}
+        searcher.on_trial_complete(f"t{i}", result)
+        objectives.append(result["loss_lagrange"])
+    assert np.isfinite(objectives).all() and objectives[0] > objectives[1]
+
+
+def test_intermediate_results_are_penalized():
+    # an infeasible intermediate report doesn't reach a local search as a plain loss
+    from flaml.tune.searcher.blendsearch import CFO
+
+    searcher = CFO(metric="loss", mode="min", space={"x": tune.uniform(-5, 5)}, metric_constraints=[("m", "<=", 0)])
+    searcher.suggest("t0")
+    result = {"loss": 0.05, "m": 1.0}
+    searcher.on_trial_result("t0", result)
+    assert result["loss_lagrange"] > 0.2
+    feasible = {"loss": 0.05, "m": 0.0}
+    searcher.on_trial_result("t0", feasible)
+    assert feasible["loss_lagrange"] == 0.05
+
+
 @pytest.mark.parametrize("start_value", [2.0, float(2**60)])
 def test_cfo_moves_away_from_an_infeasible_categorical_start(start_value):
     from flaml import tune

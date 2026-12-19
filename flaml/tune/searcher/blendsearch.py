@@ -528,6 +528,33 @@ class BlendSearch(Searcher):
         # e.g. float(2**60) against 2**60 + 1, whose difference rounds to zero
         return max(violation, sys.float_info.min)
 
+    def _penalized_objective(self, result, update_penalty):
+        """Return the objective of a result plus its constraint penalty, and whether it is feasible.
+
+        Only completed trials update the penalty coefficients (``update_penalty``); intermediate
+        reports are penalized the same way, so that a local search doesn't take an infeasible
+        intermediate result as its incumbent.
+        """
+        objective = result[self._metric]
+        satisfied = True
+        for i, (metric_constraint, sign, threshold) in enumerate(self._metric_constraints):
+            value = result.get(metric_constraint)
+            if value is None:
+                continue
+            violation = self._constraint_violation(value, sign, threshold)
+            if violation is None:
+                continue
+            # the comparison failed, so the trial is infeasible whatever the size of the penalty
+            satisfied = False
+            objective += self._metric_constraint_penalty[i] * violation * self._ls.metric_op
+            if update_penalty and self._metric_constraint_penalty[i] < self.penalty:
+                self._metric_constraint_penalty[i] += violation
+        if not np.isfinite(objective):
+            # the weighted penalty can overflow even for a finite violation; the largest finite
+            # objective keeps the result valid, and only ties violations that big
+            objective = sys.float_info.max * self._ls.metric_op
+        return objective, satisfied
+
     def on_trial_complete(self, trial_id: str, result: Optional[Dict] = None, error: bool = False):
         """search thread updater and cleaner."""
         reserved_signature = self._trial_signatures.pop(trial_id, None)
@@ -536,23 +563,7 @@ class BlendSearch(Searcher):
         metric_constraint_satisfied = True
         if result and not error and self._metric_constraints and FLOW2._valid_objective(result.get(self._metric)):
             # account for metric constraints if any
-            objective = result[self._metric]
-            for i, constraint in enumerate(self._metric_constraints):
-                metric_constraint, sign, threshold = constraint
-                value = result.get(metric_constraint)
-                if value is None:
-                    continue
-                violation = self._constraint_violation(value, sign, threshold)
-                if violation is None:
-                    continue
-                # the comparison failed, so the trial is infeasible whatever the size of the penalty
-                metric_constraint_satisfied = False
-                # add penalty term to the metric; the weighted term can overflow even for a finite
-                # violation, so it is capped, which keeps the penalized objective finite
-                term = self._metric_constraint_penalty[i] * violation
-                objective += min(term, self.penalty**2) * self._ls.metric_op
-                if self._metric_constraint_penalty[i] < self.penalty:
-                    self._metric_constraint_penalty[i] += violation
+            objective, metric_constraint_satisfied = self._penalized_objective(result, update_penalty=True)
             result[self._metric + self.lagrange] = objective
             if metric_constraint_satisfied and not self._metric_constraint_satisfied:
                 # found a feasible point
@@ -787,7 +798,7 @@ class BlendSearch(Searcher):
         if thread_id not in self._search_thread_pool:
             return
         if result and self._metric_constraints and FLOW2._valid_objective(result.get(self._metric)):
-            result[self._metric + self.lagrange] = result[self._metric]
+            result[self._metric + self.lagrange] = self._penalized_objective(result, update_penalty=False)[0]
         self._search_thread_pool[thread_id].on_trial_result(trial_id, result)
 
     def suggest(self, trial_id: str) -> Optional[Dict]:
