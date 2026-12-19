@@ -4,6 +4,7 @@
 
 import datetime
 import logging
+import math
 import time
 
 import pandas as pd
@@ -238,6 +239,11 @@ class TCNEstimator(TimeSeriesEstimator):
         self.regressors = list(self.feature_cols) + datetime_sources
         self.target_col = X_train.target_names[0]
 
+        if len(X_train.train_data) < self.horizon:
+            raise ValueError(
+                f"TCN requires at least {self.horizon} training rows to form one "
+                f"sequence of length period={self.horizon}, got {len(X_train.train_data)}."
+            )
         train_dataset = DataframeDataset(
             X_train.train_data,
             self.target_col,
@@ -245,7 +251,11 @@ class TCNEstimator(TimeSeriesEstimator):
             self.horizon,
         )
         train_loader = DataLoader(train_dataset, batch_size=self.batch_size, shuffle=False)
-        if not X_train.test_data.empty and self.target_col in X_train.test_data.columns:
+        if (
+            not X_train.test_data.empty
+            and self.target_col in X_train.test_data.columns
+            and len(X_train.test_data) >= self.horizon
+        ):
             val_dataset = DataframeDataset(
                 X_train.test_data,
                 self.target_col,
@@ -253,12 +263,16 @@ class TCNEstimator(TimeSeriesEstimator):
                 self.horizon,
             )
         else:
-            # No labeled validation partition: the test frame is either
-            # empty or an unlabeled prediction frame (timestamps and
-            # regressors only), which must not be read as validation data.
-            # Validate on a training split instead.
+            # No usable labeled validation partition: the test frame is
+            # empty, an unlabeled prediction frame (timestamps and
+            # regressors only, which must not be read as validation data),
+            # or shorter than the forecast horizon. Validate on the most
+            # recent training rows instead, sized to at least the horizon
+            # so the dataset holds at least one full sequence (a plain
+            # 20% split of 120 rows is 24 rows, shorter than period=30).
+            val_size = min(len(X_train.train_data), max(math.ceil(0.2 * len(X_train.train_data)), self.horizon))
             val_dataset = DataframeDataset(
-                X_train.train_data.sample(frac=0.2, random_state=kwargs.get("random_state", 0)),
+                X_train.train_data.iloc[-val_size:],
                 self.target_col,
                 self.feature_cols,
                 self.horizon,

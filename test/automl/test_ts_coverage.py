@@ -579,6 +579,80 @@ class TestEnrichDataframe:
         assert result["promotion_sin1"].tolist() == [7.0]
         assert "promotion_sin1" not in estimator.generated_features
 
+    def test_enrich_legacy_arima_keeps_user_generated_name_columns(self):
+        # Legacy ARIMA (``remove_constants=True``) dropped the generated
+        # constant ``time_month_cos``/``time_hour_sin`` and consumed the
+        # user's varying columns of those names. It saves the unenriched
+        # training data, so legacy inference must preserve that ownership
+        # instead of claiming the columns from their names alone and
+        # replacing supplied prediction values with 1/0.
+        from flaml.automl.time_series.ts_data import TimeSeriesDataset
+        from flaml.automl.time_series.ts_model import TimeSeriesEstimator
+
+        dates = pd.date_range("2020-01-01", periods=31, freq="D")
+        train = pd.DataFrame(
+            {
+                "time": dates,
+                "y": np.arange(31, dtype=float),
+                "time_month_cos": np.linspace(10.0, 20.0, 31),
+                "time_hour_sin": np.linspace(-5.0, 5.0, 31),
+            }
+        )
+        estimator = TimeSeriesEstimator()
+        del estimator.generated_features
+        estimator.time_col = "time"
+        estimator.target_names = ["y"]
+        estimator.user_regressors = ["time_month_cos", "time_hour_sin"]
+        estimator.regressors = ["time_month_cos", "time_hour_sin"]
+        estimator.params = {"monthly_fourier_degree": 0, "fourier_time_features": 0}
+        estimator.X_train = TimeSeriesDataset(train, time_col="time", target_names="y")
+        frame = pd.DataFrame(
+            {
+                "time": pd.to_datetime(["2020-02-01", "2020-02-02"]),
+                "time_month_cos": [100.0, 101.0],
+                "time_hour_sin": [7.0, 8.0],
+            }
+        )
+        result = estimator.enrich(frame)
+        assert result["time_month_cos"].tolist() == [100.0, 101.0]
+        assert result["time_hour_sin"].tolist() == [7.0, 8.0]
+
+    def test_enrich_legacy_enriched_saved_keeps_differing_user_column(self):
+        # Prophet/TCN save enriched training data with ``regressors`` as
+        # None; a saved column whose values differ from what enrichment
+        # generates from the timestamps was user-supplied and must keep
+        # its supplied prediction values, while a column matching the
+        # generated values is still claimed and regenerated.
+        from flaml.automl.time_series.ts_data import TimeSeriesDataset
+        from flaml.automl.time_series.ts_model import TimeSeriesEstimator
+
+        dates = pd.date_range("2020-01-01", periods=31, freq="D")
+        train = pd.DataFrame(
+            {
+                "time": dates,
+                "y": np.arange(31, dtype=float),
+                "time_month_cos": np.linspace(10.0, 20.0, 31),
+                "time_month_sin": np.zeros(31),
+            }
+        )
+        estimator = TimeSeriesEstimator()
+        del estimator.generated_features
+        estimator.time_col = "time"
+        estimator.target_names = ["y"]
+        estimator.user_regressors = ["time_month_cos", "time_month_sin"]
+        estimator.regressors = None
+        estimator.params = {"monthly_fourier_degree": 0, "fourier_time_features": 0}
+        estimator.X_train = TimeSeriesDataset(train, time_col="time", target_names="y")
+        frame = pd.DataFrame(
+            {
+                "time": pd.to_datetime(["2020-02-01", "2020-02-02"]),
+                "time_month_cos": [100.0, 101.0],
+            }
+        )
+        result = estimator.enrich(frame)
+        assert result["time_month_cos"].tolist() == [100.0, 101.0]
+        assert "time_month_sin" in result.columns
+
     @pytest.mark.skipif(
         not _can_import("statsmodels"),
         reason="statsmodels not installed",
@@ -668,6 +742,35 @@ class TestEnrichDataframe:
         estimator.fit(dataset, period=2, max_epochs=1)
         assert "count" not in estimator.feature_cols
         assert "label" not in estimator.feature_cols
+
+    @pytest.mark.skipif(
+        not (_can_import("torch") and _can_import("pytorch_lightning")),
+        reason="torch/pytorch_lightning not installed",
+    )
+    def test_tcn_unlabeled_fallback_validation_covers_horizon(self, tmp_path, monkeypatch):
+        # 120 training rows with period=30: a plain 20% validation split
+        # is 24 rows, shorter than the horizon, so the fallback window
+        # must be sized up to at least one full sequence. A history
+        # shorter than the horizon is rejected with a clear message.
+        from flaml.automl.time_series.tcn import TCNEstimator
+        from flaml.automl.time_series.ts_data import TimeSeriesDataset
+
+        monkeypatch.chdir(tmp_path)
+        dates = pd.date_range("2020-01-01", periods=120, freq="D")
+        df = pd.DataFrame({"time": dates, "y": np.arange(120, dtype=float), "price": np.linspace(1.0, 2.0, 120)})
+        test = pd.DataFrame(
+            {"time": pd.date_range("2020-04-30", periods=10, freq="D"), "price": np.linspace(2.0, 3.0, 10)}
+        )
+        dataset = TimeSeriesDataset(df, time_col="time", target_names="y", test_data=test)
+        estimator = TCNEstimator(num_levels=1, num_hidden=2, kernel_size=2, dropout=0.0, learning_rate=1e-3)
+        estimator.params.update({"monthly_fourier_degree": 0, "fourier_time_features": 0})
+        estimator.fit(dataset, period=30, max_epochs=1)
+
+        short = TimeSeriesDataset(df.iloc[:20], time_col="time", target_names="y", test_data=test)
+        estimator = TCNEstimator(num_levels=1, num_hidden=2, kernel_size=2, dropout=0.0, learning_rate=1e-3)
+        estimator.params.update({"monthly_fourier_degree": 0, "fourier_time_features": 0})
+        with pytest.raises(ValueError, match="at least 30 training rows"):
+            estimator.fit(short, period=30, max_epochs=1)
 
     @pytest.mark.skipif(
         not _can_import("statsmodels"),

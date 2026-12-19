@@ -114,6 +114,46 @@ class TimeSeriesEstimator(SKLearnEstimator):
                 for name in getattr(self, "user_regressors", None) or []
                 if name in train_data.columns and pd.api.types.is_datetime64_any_dtype(train_data[name])
             }
+        # A fitted name that merely *looks* generated may be a genuine
+        # user column: e.g. legacy ARIMA fits with ``remove_constants=True``
+        # dropped the generated constant ``time_month_cos``/``time_hour_sin``
+        # and consumed the user's varying columns of those names instead.
+        # Estimators that track consumed features in ``regressors`` save the
+        # *unenriched* training data, so any candidate already present
+        # there is user-owned. Prophet/TCN save enriched data (and leave
+        # ``regressors`` as None), so for them compare the saved values
+        # against what enrichment would have generated from the source
+        # timestamps -- a mismatch means the column was user-supplied.
+        unenriched_saved = train_data is not None and self.regressors is not None
+        expected = []
+        if train_data is not None and not unenriched_saved:
+            source_cols = [source for source in sources if source and source in train_data.columns]
+            if source_cols:
+                for fourier_time, legacy_calendar in ((True, False), (False, True)):
+                    expected.append(
+                        enrich_dataframe(
+                            train_data[source_cols],
+                            degree,
+                            fourier_time=fourier_time,
+                            legacy_calendar_fourier=legacy_calendar,
+                        )
+                    )
+
+        def is_user_owned(name: str) -> bool:
+            if train_data is None or name not in train_data.columns:
+                return False
+            if unenriched_saved:
+                return True
+            try:
+                saved = pd.to_numeric(train_data[name], errors="raise").to_numpy(dtype=float)
+            except (TypeError, ValueError):
+                return True
+            return not any(
+                name in frame.columns
+                and np.allclose(saved, frame[name].to_numpy(dtype=float), rtol=1e-9, atol=1e-12, equal_nan=True)
+                for frame in expected
+            )
+
         generated = set()
         for source in sources:
             if not source:
@@ -123,7 +163,7 @@ class TimeSeriesEstimator(SKLearnEstimator):
                 for component in ("month", "hour", "minute", "second", "dayofweek", "dayofyear", "quarter")
                 for suffix in ("sin", "cos")
             } | {f"{source}_{suffix}{d}" for d in range(1, degree + 1) for suffix in ("cos", "sin")}
-            generated |= names & set(fitted)
+            generated |= {name for name in names & set(fitted) if not is_user_owned(name)}
         return sorted(generated)
 
     def _target_name_list(self) -> List[str]:
