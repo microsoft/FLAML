@@ -5,6 +5,7 @@
 import pickle
 import sys
 import time
+from fractions import Fraction
 from typing import Callable, Dict, List, Optional, Tuple, Union
 
 import numpy as np
@@ -507,13 +508,19 @@ class BlendSearch(Searcher):
 
         The bound is checked by comparing ``value`` with ``threshold`` directly, which is exact
         for any mix of int, float and other real numbers. The size of a violation is only used
-        for the penalty: when it can't be represented as a finite float (an overflow, or a NaN
-        value) it is ``self.penalty``, and when it rounds to zero it is the smallest positive float.
+        for the penalty. It is computed exactly where the numbers are rational, so float(2**60)
+        against 2**60 + 1 is a violation of 1, not 0; when it can't be represented as a finite float
+        (an overflow, or a NaN value) it is ``self.penalty``, and when it rounds to zero it is the
+        smallest positive float.
         """
         if value <= threshold if sign == "<=" else value >= threshold:
             return None
         try:
-            violation = float((value - threshold) * (1 if sign == "<=" else -1))
+            try:
+                difference = Fraction(value) - Fraction(threshold)
+            except (OverflowError, TypeError, ValueError):
+                difference = value - threshold
+            violation = float(difference * (1 if sign == "<=" else -1))
         except (OverflowError, TypeError, ValueError):
             return float(self.penalty)
         if not np.isfinite(violation):

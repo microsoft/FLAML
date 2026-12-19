@@ -232,6 +232,38 @@ def test_non_finite_loss_is_never_the_best(caplog, monkeypatch):
     assert "metric_constraints are not checked when max_iter < 2" in caplog.text
 
 
+@pytest.mark.parametrize("offset", [Fraction(1, 2), 10**20])
+def test_custom_loss_of_any_real_type(offset):
+    # a custom metric can return any real number, also one that np.isfinite rejects
+    def metric(X_val, y_val, estimator, *args):
+        n_trees = estimator.params["n_estimators"]
+        return offset + n_trees, {"n_trees": n_trees}
+
+    automl = _fit_with_metric(metric, None, max_iter=3)
+    assert automl.best_loss == offset + automl.model.estimator.n_estimators
+
+
+def test_retained_model_is_checked_like_the_selection(monkeypatch):
+    # a logged metric named trained_estimator is looked up in metric_for_logging for both
+    from types import SimpleNamespace
+
+    from flaml.automl.state import SearchState
+
+    automl = AutoML()
+    automl.mlflow_integration = SimpleNamespace(manual_log=True, _do_log_model=True, wait_model_futures=lambda: None)
+    automl._log_type = "better"
+    automl._state = SimpleNamespace(model_history=True, best_feasible=True, best_loss=0.5)
+    retained = []
+    search_state = SearchState.__new__(SearchState)
+    search_state.metric_constraints = [("trained_estimator", "<=", 1)]
+    monkeypatch.setattr(
+        SearchState, "update", lambda self, result, time_used, retain_trial_model: retained.append(retain_trial_model)
+    )
+    result = {"val_loss": 0.4, "trained_estimator": object(), "metric_for_logging": {"trained_estimator": 0}}
+    automl._update_search_state(search_state, result, 1.0)
+    assert retained == [True]
+
+
 @pytest.mark.parametrize(
     "result, satisfied",
     [
@@ -350,6 +382,22 @@ def test_search_handles_violated_extreme_threshold(loss, constraint):
     assert np.isfinite(result["loss_lagrange"])
     assert result["loss_lagrange"] >= loss
     assert searcher._valid_result(result)
+
+
+def test_violation_is_exact():
+    # float(2**60) against 2**60 + 1 is short by 1, not by the 0 that float subtraction gives
+    from flaml.tune.searcher.blendsearch import CFO
+
+    searcher = CFO(
+        metric="loss", mode="min", space={"x": tune.uniform(-5, 5)}, metric_constraints=[("m", ">=", 2**60 + 1)]
+    )
+    assert searcher._constraint_violation(float(2**60), ">=", 2**60 + 1) == 1.0
+    assert searcher._constraint_violation(Fraction(1, 3), "<=", 0) == 1 / 3
+    config = searcher.suggest("t0")
+    result = {"loss": 1.0, "m": float(2**60), "config": config}
+    searcher.on_trial_complete("t0", result)
+    # the infeasible loss of 1 doesn't beat a feasible loss of 1.1
+    assert result["loss_lagrange"] > 1.1
 
 
 @pytest.mark.parametrize("start_value", [2.0, float(2**60)])

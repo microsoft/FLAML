@@ -10,6 +10,7 @@ from flaml.automl.logger import logger
 from flaml.automl.ml import compute_estimator, train_estimator
 from flaml.automl.spark import DataFrame, Series, psDataFrame, psSeries
 from flaml.automl.time_series.ts_data import TimeSeriesDataset
+from flaml.tune._objectives import _is_valid_score
 
 try:
     from flaml.fabric.autofe import parse_autofe_config
@@ -262,7 +263,7 @@ class SearchState:
             self.base_eci = time_used
         # prefer results that satisfy the metric constraints, then a lower loss
         feasible = bool(result) and satisfies_metric_constraints(result, self.metric_constraints)
-        if obj is not None and np.isfinite(obj) and (not feasible, obj) < (not self.best_feasible, self.best_loss):
+        if obj is not None and _is_valid_score(obj) and (not feasible, obj) < (not self.best_feasible, self.best_loss):
             first = self.best_loss == np.inf or feasible != self.best_feasible
             self.best_loss_old = 2 * obj if first else self.best_loss
             self.best_feasible = feasible

@@ -30,6 +30,7 @@ from flaml.automl.ml import (
 from flaml.automl.pipeline import make_automl_feature_transformer, make_automl_pipeline
 from flaml.automl.spark import DataFrame, Series, pd, psDataFrame, psSeries
 from flaml.automl.state import AutoMLState, SearchState, satisfies_metric_constraints
+from flaml.tune._objectives import _is_valid_score
 from flaml.automl.task.factory import task_factory
 
 # TODO check to see when we can remove these
@@ -3606,7 +3607,7 @@ class AutoML(BaseEstimator):
             self._search_sequential()
         else:
             self._search_parallel()
-        if self._metric_constraints and np.isfinite(self._state.best_loss) and not self._state.best_feasible:
+        if self._metric_constraints and _is_valid_score(self._state.best_loss) and not self._state.best_feasible:
             logger.warning("No trial satisfied metric_constraints; the best model is chosen among all the trials.")
         # Add a checkpoint for the current best config to the log.
         if self._training_log:
@@ -3785,16 +3786,22 @@ class AutoML(BaseEstimator):
 
     def _update_search_state(self, search_state, result, time_used):
         integration = self.mlflow_integration
+        logged_result = {key: value for key, value in (result or {}).items() if key != "trained_estimator"}
         retain_model = bool(
             result
             and integration
             and integration.manual_log
             and integration._do_log_model
             and self._state.model_history
-            and np.isfinite(result["val_loss"])
+            and _is_valid_score(result["val_loss"])
             and (
                 self._log_type == "all"
-                or (not satisfies_metric_constraints(result, search_state.metric_constraints), result["val_loss"])
+                # without the model, as SearchState.update checks it: a metric named trained_estimator
+                # is then looked up in metric_for_logging
+                or (
+                    not satisfies_metric_constraints(logged_result, search_state.metric_constraints),
+                    result["val_loss"],
+                )
                 < (not self._state.best_feasible, self._state.best_loss)
             )
         )
