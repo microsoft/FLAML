@@ -398,6 +398,7 @@ def enrich_dataframe(
     remove_constants: bool = False,
     fourier_time: bool = True,
     reserved_names=None,
+    generated_names=None,
 ) -> pd.DataFrame:
     if isinstance(df, pd.Series):
         df = pd.DataFrame(df)
@@ -410,8 +411,22 @@ def enrich_dataframe(
     # target or by original training columns must never be synthesized in a
     # frame where they are absent (e.g. a timestamp-only test partition),
     # or generated calendar values would silently pose as validation labels
-    # or missing user regressors.
-    taken = set(df.columns) | set(reserved_names or ())
+    # or missing user regressors. Conversely, ``generated_names`` are owned
+    # by enrichment (training generated them), so an incoming column with
+    # such a name is dropped and regenerated from the timestamps instead of
+    # silently changing the meaning of a fitted feature. Reserved names
+    # always win over generated names.
+    reserved = set(reserved_names or ())
+    # Only drop conflicting columns when they can actually be regenerated,
+    # i.e. the frame carries a datetime column (an empty frame with
+    # pre-generated columns passes through unchanged).
+    has_datetime = is_datetime64_any_dtype is not None and any(is_datetime64_any_dtype(df[col]) for col in df.columns)
+    conflicting = (
+        [c for c in df.columns if c in set(generated_names or ()) and c not in reserved] if has_datetime else []
+    )
+    if conflicting:
+        df = df.drop(columns=conflicting)
+    taken = set(df.columns) | reserved
     for col in df.columns:
         if is_datetime64_any_dtype is not None and is_datetime64_any_dtype(df[col]):
             extras = monthly_fourier_features(df[col], fourier_degree)
@@ -439,15 +454,21 @@ def enrich_dataset(
     fourier_degree: int = 0,
     remove_constants: bool = False,
     fourier_time: bool = True,
+    reserved_names=None,
+    generated_names=None,
 ) -> TimeSeriesDataset:
     # Decide generated-name ownership once, from the training partition and
     # the target names, and apply the same mapping to both partitions.
-    reserved = set(X.train_data.columns) | set(X.target_names)
-    new_train = enrich_dataframe(X.train_data, fourier_degree, remove_constants, fourier_time, reserved)
+    # ``reserved_names``/``generated_names`` additionally carry a fitted
+    # estimator's ownership mapping into prediction datasets.
+    generated = set(generated_names or ())
+    reserved = (set(X.train_data.columns) | set(X.target_names) | set(reserved_names or ())) - generated
+    new_train = enrich_dataframe(X.train_data, fourier_degree, remove_constants, fourier_time, reserved, generated)
+    generated |= set(new_train.columns) - set(X.train_data.columns)
     new_test = (
         None
         if X.test_data is None
-        else enrich_dataframe(X.test_data, fourier_degree, remove_constants, fourier_time, reserved)
+        else enrich_dataframe(X.test_data, fourier_degree, remove_constants, fourier_time, reserved, generated)
     )
     return TimeSeriesDataset(
         train_data=new_train,

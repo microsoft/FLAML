@@ -314,6 +314,84 @@ class TestEnrichDataframe:
         result = estimator.enrich(frame)
         assert result["time_month"].tolist() == [10.0, 11.0]
 
+    def test_enrich_generated_feature_ownership_regenerates_conflicting_column(self):
+        # Training generated "time_month", so a validation/prediction frame
+        # supplying an unrelated column with that name must not change the
+        # fitted feature's meaning: enrichment regenerates it.
+        from flaml.automl.time_series.ts_data import TimeSeriesDataset, enrich_dataset
+
+        dates = pd.date_range("2020-01-01", periods=400, freq="D")
+        df = pd.DataFrame({"time": dates, "y": np.arange(400, dtype=float)})
+        test = pd.DataFrame({"time": pd.to_datetime(["2021-02-04", "2021-02-05"]), "time_month": [99.0, 98.0]})
+        dataset = TimeSeriesDataset(df, time_col="time", target_names="y", test_data=test)
+        enriched = enrich_dataset(dataset, fourier_degree=0, fourier_time=False)
+        assert enriched.test_data["time_month"].tolist() == [2.0, 2.0]
+
+    def test_enrich_dataset_prediction_rejects_missing_user_regressor(self):
+        # Dataset inputs get the same fitted reservations/checks as frames:
+        # a user regressor missing from both partitions is an error, not
+        # silently generated under its name.
+        from flaml.automl.time_series.ts_data import TimeSeriesDataset
+        from flaml.automl.time_series.ts_model import TimeSeriesEstimator
+
+        dates = pd.date_range("2020-01-01", periods=400, freq="D")
+        estimator = TimeSeriesEstimator()
+        estimator.time_col = "time"
+        estimator.target_names = ["y"]
+        estimator.user_regressors = ["time_month"]
+        estimator.params = {"monthly_fourier_degree": 0, "fourier_time_features": 0}
+        dataset = TimeSeriesDataset(
+            pd.DataFrame({"time": dates, "y": np.arange(400, dtype=float)}),
+            time_col="time",
+            target_names="y",
+            test_data=pd.DataFrame({"time": pd.to_datetime(["2021-02-04"])}),
+        )
+        with pytest.raises(ValueError, match="Missing user regressor"):
+            estimator.enrich(dataset)
+
+    def test_enrich_first_fit_keeps_generated_features_out_of_user_regressors(self):
+        # Prophet/TCN enrich before the base fit; capturing the original
+        # regressors first keeps generated columns from being treated as
+        # user-owned, so timestamp-only prediction frames are accepted.
+        from flaml.automl.time_series.ts_data import TimeSeriesDataset
+        from flaml.automl.time_series.ts_model import TimeSeriesEstimator
+
+        dates = pd.date_range("2020-01-01", periods=400, freq="D")
+        df = pd.DataFrame({"time": dates, "y": np.arange(400, dtype=float)})
+        dataset = TimeSeriesDataset(df, time_col="time", target_names="y")
+        estimator = TimeSeriesEstimator()
+        estimator.params = {"monthly_fourier_degree": 0, "fourier_time_features": 0}
+        original_regressors = list(dataset.regressors)
+        estimator.user_regressors = original_regressors
+        estimator.generated_features = []
+        enriched = estimator.enrich(dataset)
+        estimator.fit(enriched)
+        estimator.user_regressors = original_regressors
+        assert estimator.user_regressors == []
+        assert "time_month" in estimator.generated_features
+        frame = pd.DataFrame({"time": pd.to_datetime(["2021-02-04", "2021-02-05"])})
+        result = estimator.enrich(frame)
+        assert result["time_month"].tolist() == [2.0, 2.0]
+        # A conflicting supplied column is regenerated, not consumed.
+        frame["time_month"] = [99.0, 98.0]
+        result = estimator.enrich(frame)
+        assert result["time_month"].tolist() == [2.0, 2.0]
+
+    def test_naive_ignores_unused_covariate_at_prediction(self):
+        # Naive trains only on the target (regressors == []), so an extra
+        # training covariate must not be required to predict.
+        from flaml.automl.time_series.ts_data import TimeSeriesDataset
+        from flaml.automl.time_series.ts_model import Naive
+
+        dates = pd.date_range("2020-01-01", periods=400, freq="D")
+        df = pd.DataFrame({"time": dates, "y": np.arange(400, dtype=float), "promotion": np.ones(400)})
+        dataset = TimeSeriesDataset(df, time_col="time", target_names="y")
+        estimator = Naive()
+        estimator.params = {"monthly_fourier_degree": 0, "fourier_time_features": 0, "season": 1}
+        estimator.fit(dataset)
+        forecast = estimator.predict(5)
+        assert len(forecast) == 5
+
     def test_enrich_remove_constants(self):
         from flaml.automl.time_series.ts_data import enrich_dataframe
 

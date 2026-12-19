@@ -55,6 +55,25 @@ class TimeSeriesEstimator(SKLearnEstimator):
         self.train_end_date: Optional[datetime] = None
         self.regressors: Optional[List[str]] = None
         self.user_regressors: List[str] = []
+        self.generated_features: List[str] = []
+
+    def _required_user_regressors(self) -> List[str]:
+        # Only user regressors the fitted model actually consumes are
+        # required at prediction time. Estimators that ignore covariates
+        # (Holt-Winters, Naive family) set ``self.regressors = []``; their
+        # original column names are still reserved against generated-name
+        # collisions, but missing values must not block prediction.
+        # ``self.regressors is None`` means the estimator tracks consumed
+        # features elsewhere (Prophet, TCN, Orbit), so all user regressors
+        # are required.
+        if self.regressors is None:
+            return list(self.user_regressors)
+        return [name for name in self.user_regressors if name in self.regressors]
+
+    def _target_name_list(self) -> List[str]:
+        if isinstance(self.target_names, str):
+            return [self.target_names]
+        return list(self.target_names or [])
 
     def enrich(
         self,
@@ -67,32 +86,56 @@ class TimeSeriesEstimator(SKLearnEstimator):
 
         fourier_degree = self.params.get("monthly_fourier_degree", 4)
 
+        # Carry the fitted name-ownership mapping into prediction: generated
+        # calendar/Fourier features must never substitute for a missing user
+        # regressor (or pose as the target) just because the prediction
+        # frame does not contain that column, and a supplied column whose
+        # name enrichment owns is regenerated rather than consumed as-is.
+        reserved = set(self.user_regressors) | set(self._target_name_list())
+        generated = set(self.generated_features) - reserved
+        required = self._required_user_regressors()
+
         if isinstance(X, TimeSeriesDataset):
-            return enrich_dataset(
+            # A required regressor absent from both partitions can never be
+            # supplied by enrichment; absent only from the test partition is
+            # the unlabeled-validation case, where reservation above already
+            # prevents synthesizing it.
+            partitions = [X.train_data] + ([X.test_data] if X.test_data is not None else [])
+            missing = [name for name in required if all(name not in part.columns for part in partitions)]
+            if missing:
+                raise ValueError(
+                    f"Missing user regressor(s) {missing} required by the fitted model; "
+                    "provide their values for the prediction period."
+                )
+            enriched = enrich_dataset(
                 X,
                 fourier_degree,
                 remove_constants=remove_constants,
                 fourier_time=self.params.get("fourier_time_features"),
+                reserved_names=reserved,
+                generated_names=generated,
             )
+            self.generated_features = sorted(
+                set(self.generated_features) | (set(enriched.train_data.columns) - set(X.train_data.columns))
+            )
+            return enriched
 
-        # Carry the fitted name-ownership mapping into prediction: generated
-        # calendar/Fourier features must never substitute for a missing user
-        # regressor (or pose as the target) just because the prediction
-        # frame does not contain that column.
-        missing = [name for name in self.user_regressors if name not in X.columns]
+        missing = [name for name in required if name not in X.columns]
         if missing:
             raise ValueError(
                 f"Missing user regressor(s) {missing} required by the fitted model; "
                 "provide their values for the prediction period."
             )
-        target_names = [self.target_names] if isinstance(self.target_names, str) else list(self.target_names or [])
-        return enrich_dataframe(
+        enriched = enrich_dataframe(
             X,
             fourier_degree,
             remove_constants=remove_constants,
             fourier_time=self.params.get("fourier_time_features"),
-            reserved_names=set(self.user_regressors) | set(target_names),
+            reserved_names=reserved,
+            generated_names=generated,
         )
+        self.generated_features = sorted(set(self.generated_features) | (set(enriched.columns) - set(X.columns)))
+        return enriched
 
     @classmethod
     def search_space(cls, data: TimeSeriesDataset, task: Task, pred_horizon: int):
@@ -280,8 +323,16 @@ class Prophet(TimeSeriesEstimator):
     def fit(self, X_train, y_train=None, budget=None, **kwargs):
         from prophet import Prophet
 
+        # Enrichment runs before the base fit here, so capture the original
+        # user regressors first; otherwise generated calendar/Fourier
+        # columns would be recorded as user-owned and timestamp-only
+        # prediction frames would be rejected as missing regressors.
+        original_regressors = list(X_train.regressors) if isinstance(X_train, TimeSeriesDataset) else []
+        self.user_regressors = original_regressors
+        self.generated_features = []
         X_train = self.enrich(X_train)
         super().fit(X_train, y_train, budget=budget, **kwargs)
+        self.user_regressors = original_regressors
 
         current_time = time.time()
 

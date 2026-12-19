@@ -194,8 +194,16 @@ class TCNEstimator(TimeSeriesEstimator):
             deltabudget = datetime.timedelta(seconds=budget)
         else:
             deltabudget = None
+        # Enrichment runs before the base fit here, so capture the original
+        # user regressors first; otherwise generated calendar/Fourier
+        # columns would be recorded as user-owned and timestamp-only
+        # prediction frames would be rejected as missing regressors.
+        original_regressors = list(X_train.regressors)
+        self.user_regressors = original_regressors
+        self.generated_features = []
         X_train = self.enrich(X_train)
         super().fit(X_train, y_train, budget, **kwargs)
+        self.user_regressors = original_regressors
 
         self.batch_size = kwargs.get("batch_size", 64)
         self.horizon = kwargs.get("period", 1)
