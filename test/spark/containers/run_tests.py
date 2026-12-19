@@ -163,11 +163,24 @@ def main():
     if not master.startswith("spark://") or worker_count < 2:
         raise RuntimeError("Container tests require FLAML_TEST_SPARK_MASTER and at least two FLAML_TEST_SPARK_WORKERS")
     guard = ClusterTests(master, worker_count)
+    paths = ["test/"]
+    if sys.version_info[:2] == (3, 15):
+        # Fail instead of skipping the cancellation tests if pandas-on-Spark cannot load.
+        import pyspark.pandas
+
+        paths = [
+            "test/spark/test_tune.py",
+            "test/spark/test_utils.py::test_overtime_monitor_requires_a_real_spark_cancellation",
+            "test/spark/test_utils.py::test_requested_cancellation_does_not_hide_a_real_spark_worker_failure",
+            "test/spark/test_utils.py::test_automl_spark_data_entry_preserves_ansi_options",
+            "test/spark/test_utils.py::test_concat_scopes_ansi_compatibility",
+            "test/spark/test_dtype_contracts.py",
+        ]
     try:
         return pytest.main(
             sys.argv[1:]
             or [
-                "test/",
+                *paths,
                 "--ignore=test/autogen",
                 "--ignore=test/nlp",
                 "--reruns",

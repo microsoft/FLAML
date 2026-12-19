@@ -18,7 +18,9 @@
   <b>English</b> · <a href="https://github.com/microsoft/FLAML/blob/main/README.zh.md">简体中文</a>
 </p>
 
-:fire: **FLAML 3.0** brings previously Fabric-only features into the public library: tunable feature engineering (AutoFE), exportable scikit-learn pipelines, expanded MLflow integration, and interactive visualization. Public Python and [Microsoft Fabric Data Science](https://learn.microsoft.com/en-us/fabric/data-science/automated-machine-learning-fabric) now share one implementation. Python 3.10–3.14 is supported, with Spark 4.2/4.3 covered on Python 3.14. See [what's new and how to get started](https://microsoft.github.io/FLAML/docs/Use-Cases/Fabric-Integration).
+:fire: **FLAML 3.1.0** adds Python 3.15 support. We test PySpark 4.3 on Python 3.15 and PySpark 4.2 and 4.3 on Python 3.14. See the [Spark installation guide](https://microsoft.github.io/FLAML/docs/Installation#distributed-tuning).
+
+:fire: **FLAML 3.0** brings previously Fabric-only features into the public library: tunable feature engineering (AutoFE), exportable scikit-learn pipelines, expanded MLflow integration, and interactive visualization. Public Python and [Microsoft Fabric Data Science](https://learn.microsoft.com/en-us/fabric/data-science/automated-machine-learning-fabric) now share one implementation. See [what's new and how to get started](https://microsoft.github.io/FLAML/docs/Use-Cases/Fabric-Integration).
 
 :fire: Heads-up: [AutoGen](https://microsoft.github.io/autogen/) has moved to a dedicated [GitHub repository](https://github.com/microsoft/autogen). FLAML no longer includes the `autogen` module—please use AutoGen directly.
 
@@ -38,7 +40,7 @@ FLAML has a .NET implementation in [ML.NET](http://dot.net/ml), an open-source, 
 
 ## Installation
 
-FLAML supports **Python 3.10 through 3.14**. Other Python versions may work for core components, but full model support is not guaranteed. FLAML can be installed via `pip`:
+FLAML supports **Python 3.10 through 3.15**. Other Python versions may work for core components, but full model support is not guaranteed. FLAML can be installed via `pip`:
 
 ```bash
 pip install flaml
