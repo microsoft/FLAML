@@ -1,14 +1,203 @@
 import io
 import logging
 import os
+import sys
 import tempfile
 import unittest
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
 from test._artifact_paths import TEST_DATA_HOME, artifact_path
+from threading import Event
+from types import SimpleNamespace
 
-from sklearn.datasets import fetch_california_housing
+import pytest
+from sklearn.datasets import fetch_california_housing, load_iris
 
-from flaml import AutoML
+from flaml import AutoML, tune
 from flaml.tune.space import unflatten_hierarchical
+
+
+@pytest.mark.parametrize("verbose", [0, 3, 4, 5])
+def test_automl_module_verbosity(verbose, caplog):
+    X, y = load_iris(return_X_y=True)
+    AutoML().fit(
+        X_train=X,
+        y_train=y,
+        task="classification",
+        estimator_list=["rf"],
+        eval_method="holdout",
+        max_iter=1,
+        n_jobs=1,
+        verbose=verbose,
+    )
+    records = {(r.name, r.levelno) for r in caplog.records}
+    assert (("flaml.automl.automl", logging.INFO) in records) == (verbose >= 3)
+    assert (("flaml.automl.model", logging.DEBUG) in records) == (verbose >= 4)
+
+
+@pytest.mark.parametrize("verbose", [0, 2, 3])
+def test_tune_module_verbosity(verbose, caplog):
+    tune.run(
+        lambda config: {"score": config["x"]},
+        config={"x": tune.randint(1, 5)},
+        metric="score",
+        mode="max",
+        num_samples=1,
+        verbose=verbose,
+    )
+    records = {(r.name, r.levelno) for r in caplog.records}
+    assert (("flaml.tune.searcher.blendsearch", logging.INFO) in records) == (verbose > 0)
+    assert (("flaml.tune.tune", logging.DEBUG) in records) == (verbose == 3)
+
+
+def test_automl_restores_logger_after_invalid_metric():
+    package_logger = logging.getLogger("flaml.automl")
+    level, handlers = package_logger.level, package_logger.handlers
+    X, y = load_iris(return_X_y=True)
+    with pytest.raises(ValueError, match="only supports binary classification"):
+        AutoML().fit(X_train=X, y_train=y, task="classification", metric="roc_auc", verbose=4)
+    assert package_logger.level == level
+    assert package_logger.handlers is handlers
+
+
+def test_tune_restores_logger_after_invalid_ray_argument():
+    package_logger = logging.getLogger("flaml.tune")
+    level, handlers = package_logger.level, package_logger.handlers
+    with pytest.raises(AssertionError, match="ray_args"):
+        tune.run(lambda config: 1, use_ray=False, checkpoint_at_end=True)
+    assert package_logger.level == level
+    assert package_logger.handlers is handlers
+
+
+@pytest.mark.parametrize("worker", [False, True])
+def test_nested_tune_logs_reach_caller_and_current_run_handlers(tmp_path, monkeypatch, worker):
+    package_logger = logging.getLogger("flaml.tune")
+    child = logging.getLogger("flaml.tune.objective")
+    stream = io.StringIO()
+    caller_log, outer_log, inner_log = (tmp_path / name for name in ("caller.log", "outer.log", "inner.log"))
+
+    def inner(config):
+        child.info("inner objective")
+        return 1
+
+    def nested_search():
+        tune.run(inner, config={}, num_samples=1, log_file_name=str(inner_log))
+
+    def outer(config):
+        if worker:
+            with ThreadPoolExecutor(max_workers=1) as pool:
+                pool.submit(nested_search).result()
+        else:
+            nested_search()
+        child.info("outer objective")
+        return 1
+
+    with closing(logging.FileHandler(caller_log)) as handler:
+        handlers = [handler, logging.StreamHandler(stream)]
+        monkeypatch.setattr(package_logger, "handlers", handlers)
+        tune.run(outer, config={}, num_samples=1, log_file_name=str(outer_log))
+        assert package_logger.handlers is handlers
+        assert handler.stream is not None
+    for text in (caller_log.read_text(), stream.getvalue()):
+        assert text.count("inner objective") == text.count("outer objective") == 1
+    assert "inner objective" in inner_log.read_text()
+    assert "outer objective" in outer_log.read_text()
+    assert "inner objective" not in outer_log.read_text()
+
+
+@pytest.mark.parametrize("verbose", [0, None])
+def test_ray_setup_respects_quiet_verbosity(caplog, monkeypatch, verbose, tmp_path):
+    caplog.set_level(logging.INFO, logger="flaml.tune")
+    monkeypatch.setitem(sys.modules, "ray", None)
+    with pytest.raises(ImportError, match="Failed to import ray tune"):
+        tune.run(lambda config: 1, config={}, search_alg="CFO", verbose=verbose, use_ray=True, local_dir=str(tmp_path))
+    assert any("Using search algorithm" in message for message in caplog.messages) == (verbose is None)
+
+
+def test_automl_progress_reaches_configured_logger(monkeypatch):
+    from flaml.automl.logger import init_logger, logger
+
+    stream = io.StringIO()
+    monkeypatch.setattr(logger, "handlers", [logging.StreamHandler(stream)])
+    monkeypatch.setattr(logger, "propagate", False)
+    assert init_logger() is logger
+    X, y = load_iris(return_X_y=True)
+    AutoML().fit(X, y, task="classification", estimator_list=["rf"], max_iter=1, n_jobs=1, verbose=3)
+    assert "task = classification" in stream.getvalue()
+
+
+def test_overlapping_fits_restore_logger_in_completion_order(monkeypatch):
+    logger = logging.getLogger("flaml.automl")
+    handlers = []
+    monkeypatch.setattr(logger, "handlers", handlers)
+    monkeypatch.setattr(logger, "propagate", False)
+    monkeypatch.setattr(logger, "level", logging.WARNING)
+    X, y = load_iris(return_X_y=True)
+
+    def fit(verbose, ready, finish):
+        def stop(*args, **kwargs):
+            ready.set()
+            assert finish.wait(timeout=10)
+            raise RuntimeError("stop before training")
+
+        model = AutoML()
+        model._validate_resampler = stop
+        with pytest.raises(RuntimeError, match="stop before training"):
+            model.fit(X, y, task="classification", verbose=verbose)
+
+    first, second, finish_first, finish_second = Event(), Event(), Event(), Event()
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        try:
+            debug = pool.submit(fit, 4, first, finish_first)
+            assert first.wait(timeout=10)
+            quiet = pool.submit(fit, 0, second, finish_second)
+            assert second.wait(timeout=10)
+            finish_first.set()
+            debug.result()
+            assert logger.level == logging.CRITICAL
+        finally:
+            finish_first.set()
+            finish_second.set()
+        quiet.result()
+    assert logger.handlers is handlers
+    assert logger.level == logging.WARNING
+
+
+def test_quiet_fit_silences_searcher_setup_in_outer_run(tmp_path):
+    X, y = load_iris(return_X_y=True)
+    path = tmp_path / "outer.log"
+
+    def objective(config):
+        child = logging.getLogger("flaml.tune.objective")
+        child.info("starting fit")
+        AutoML().fit(X, y, task="regression", estimator_list=["enet"], max_iter=2, n_jobs=1, verbose=0)
+        child.info("back in outer run")
+        return 1
+
+    tune.run(objective, config={}, num_samples=1, log_file_name=str(path), verbose=2)
+    output = path.read_text().split("starting fit")[1]
+    assert "No low-cost partial config" not in output
+    assert "back in outer run" in output
+
+
+def test_failed_fit_keeps_quiet_verbosity_through_cleanup(caplog):
+    from flaml.automl.automl import _restore_mlflow_after_fit
+
+    package_logger = logging.getLogger("flaml.automl")
+    caplog.set_level(logging.WARNING, logger=package_logger.name)
+
+    def fail(instance):
+        package_logger.setLevel(logging.CRITICAL)
+        raise RuntimeError("training failed")
+
+    def cleanup():
+        logging.getLogger("flaml.automl.cleanup").warning("during cleanup")
+
+    instance = SimpleNamespace(wait_futures=cleanup, mlflow_integration=SimpleNamespace(resume_mlflow=cleanup))
+    with pytest.raises(RuntimeError, match="training failed"):
+        _restore_mlflow_after_fit(fail)(instance)
+    assert "during cleanup" not in caplog.messages
+    assert package_logger.level == logging.WARNING
 
 
 class TestLogging(unittest.TestCase):

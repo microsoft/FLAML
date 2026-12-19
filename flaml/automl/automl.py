@@ -18,7 +18,8 @@ from typing import Callable, List, Optional, Union
 import numpy as np
 
 from flaml import tune
-from flaml.automl.logger import logger, logger_formatter
+from flaml.automl.logger import logger as package_logger
+from flaml.automl.logger import logger_formatter
 from flaml.automl.ml import (
     _validate_resampler,
     huggingface_metric_to_mode,
@@ -49,6 +50,8 @@ from flaml.default import suggest_learner
 from flaml.fabric import is_fabric_runtime
 from flaml.fabric.logger import init_kusto_logger
 from flaml.fabric.telemetry import log_telemetry
+from flaml.tune.logger import _logging_scope
+from flaml.tune.logger import logger as tune_logger
 from flaml.tune.spark.utils import check_spark, get_broadcast_data
 from flaml.version import __version__ as flaml_version
 
@@ -76,6 +79,7 @@ except ImportError:
     internal_mlflow = False
 
 is_log_telemetry = True
+logger = logging.getLogger(__name__)
 kusto_logger = init_kusto_logger("flaml.automl")
 
 try:
@@ -140,6 +144,7 @@ _AUTOML_SETTING_KEYS = frozenset(
 
 def _restore_mlflow_after_fit(fit):
     @wraps(fit)
+    @_logging_scope(package_logger)
     def wrapped(self, *args, **kwargs):
         succeeded = False
         try:
@@ -332,8 +337,7 @@ class AutoML(BaseEstimator):
                 verbose=1: logger level = ERROR
                 verbose=2: logger level = WARNING
                 verbose=3: logger level = INFO
-                verbose=4: logger level = DEBUG
-                verbose>5: logger level = NOTSET
+                verbose>=4: logger level = DEBUG
             retrain_full: bool or str, default=True | whether to retrain the
                 selected model on the full training data when using holdout.
                 True - retrain only after search finishes; False - no retraining;
@@ -2210,8 +2214,7 @@ class AutoML(BaseEstimator):
                 verbose=1: logger level = ERROR
                 verbose=2: logger level = WARNING
                 verbose=3: logger level = INFO
-                verbose=4: logger level = DEBUG
-                verbose>5: logger level = NOTSET
+                verbose>=4: logger level = DEBUG
             retrain_full: bool or str, default=True | whether to retrain the
                 selected model on the full training data when using holdout.
                 True - retrain only after search finishes; False - no retraining;
@@ -2532,14 +2535,13 @@ class AutoML(BaseEstimator):
             if not spark_available:
                 raise spark_error_msg
 
-        old_level = logger.getEffectiveLevel()
         self.verbose = verbose
-        logger.setLevel(50 - verbose * 10)
-        if not logger.handlers:
+        package_logger.setLevel(max(logging.DEBUG, logging.CRITICAL - verbose * 10))
+        if not package_logger.hasHandlers():
             # Add the console handler.
             _ch = logging.StreamHandler(stream=sys.stdout)
             _ch.setFormatter(logger_formatter)
-            logger.addHandler(_ch)
+            package_logger.handlers = [_ch]
         if disabled_featurization:
             logger.warning("AutoFE is not supported with ensembles; featurization is disabled.")
         if model_history:
@@ -3016,7 +3018,6 @@ class AutoML(BaseEstimator):
                 self._state.fit_kwargs,
             )  # NOTE: this is after kwargs is updated to fit_kwargs_by_estimator
             del self._state.groups, self._state.groups_all, self._state.groups_val
-        logger.setLevel(old_level)
         kusto_logger.info("AutoML.fit() finished.")
 
     def _search_parallel(self):
@@ -3538,7 +3539,10 @@ class AutoML(BaseEstimator):
                 if time_left < time_ensemble < 2 * time_left:
                     break
 
+    @_logging_scope(tune_logger)
     def _search(self):
+        # Searchers can log during construction, before tune.run sets its own level.
+        tune_logger.setLevel(max(logging.DEBUG, logging.CRITICAL - self.verbose * 10))
         # initialize the search_states
         self._eci = []
         self._state.best_loss = float("+inf")
