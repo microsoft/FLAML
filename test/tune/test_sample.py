@@ -383,3 +383,17 @@ def test_quantized_fractional_steps_keep_endpoints_and_float32_indices_stay_exac
         size=3000, random_state=np.random.RandomState(0)
     )
     assert min(samples) == 1000000002.0
+
+
+def test_quantized_oversized_index_and_off_grid_bound_next_to_exact_step():
+    for sampler in (quniform, qloguniform):
+        # The grid index does not fit the bound's dtype, although the bound does.
+        for domain in (
+            sampler(np.float16(1), np.float16(2), np.float64(2.0**-17)),
+            sampler(np.float32(1), np.float32(2), np.float64(1e-40)),
+        ):
+            samples = domain.sample(size=20, random_state=np.random.default_rng(0))
+            assert all(1 <= x <= 2 for x in samples)
+        # One float step above 1.0 is off the 0.5 grid, so the first grid point is 1.5.
+        samples = sampler(1.0000000000000002, 2.0, 0.5).sample(size=200, random_state=np.random.RandomState(0))
+        assert set(samples) == {1.5, 2.0}

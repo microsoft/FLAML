@@ -528,12 +528,17 @@ class Quantized(Sampler):
             # The index must survive that dtype, or a neighbouring grid point passes for this one.
             in_dtype = (
                 isinstance(bound, np.floating)
+                # The index can exceed the dtype's range (float16 bounds, tiny float64 q) although the bound does not.
+                and abs(outer) <= float(np.finfo(type(bound)).max)
                 and int(type(bound)(outer)) == outer
                 and type(bound)(outer) * step_q == bound
             )
-            # k * q can also miss a bound such as 5 / 7 by one float step; only count that if the step is tiny next to q.
+            # k * q can also miss a bound such as 5 / 7 by one float step; only count that if the step is tiny next to q
+            # and q is itself rounded: with an exact q such as 0.5, a bound one step past 1.0 is really off the grid.
             ulp = np.spacing(abs(float(bound)))
-            one_step_off = ulp < step_q / 100 and abs(grid_point(outer) - bound) <= ulp
+            one_step_off = (
+                Fraction(str(step_q)) != exact_q and ulp < step_q / 100 and abs(grid_point(outer) - bound) <= ulp
+            )
             # The written decimal only counts if it sits within float rounding of the bound: at 1e15 the
             # string '1000000000000000.4' is 0.025 away from the float 1000000000000000.375.
             written = Fraction(str(bound))
