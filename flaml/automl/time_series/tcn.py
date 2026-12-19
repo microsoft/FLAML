@@ -217,12 +217,25 @@ class TCNEstimator(TimeSeriesEstimator):
             if name in known_reals
             or (name in X_train.train_data.columns and pd.api.types.is_datetime64_any_dtype(X_train.train_data[name]))
         ]
-        X_train = self.enrich(X_train, fresh_fit=True)
+        # Decide up front whether the test partition will actually supply
+        # labeled validation. When it will not (empty, unlabeled, or
+        # shorter than the horizon), validation falls back to a training
+        # holdout below, so the test frame's regressors must not be
+        # validated here -- that check belongs to predict(), where the
+        # frame really is the prediction input.
+        self.horizon = kwargs.get("period", 1)
+        test_data = X_train.test_data
+        usable_validation = (
+            test_data is not None
+            and not test_data.empty
+            and X_train.target_names[0] in test_data.columns
+            and len(test_data) >= self.horizon
+        )
+        X_train = self.enrich(X_train, fresh_fit=True, validate_prediction=usable_validation)
         super().fit(X_train, y_train, budget, **kwargs)
         self.user_regressors = original_regressors
 
         self.batch_size = kwargs.get("batch_size", 64)
-        self.horizon = kwargs.get("period", 1)
         self.feature_cols = X_train.time_varying_known_reals
         # TCN consumes only known-real features; record exactly those (plus
         # original datetime columns, whose generated derivatives are
@@ -244,39 +257,47 @@ class TCNEstimator(TimeSeriesEstimator):
                 f"TCN requires at least {self.horizon} training rows to form one "
                 f"sequence of length period={self.horizon}, got {len(X_train.train_data)}."
             )
+        if usable_validation:
+            train_frame = X_train.train_data
+            val_frame = X_train.test_data
+        else:
+            # No usable labeled validation partition: the test frame is
+            # empty, an unlabeled prediction frame (timestamps and
+            # regressors only, which must not be read as validation data),
+            # or shorter than the forecast horizon. Hold out the most
+            # recent training rows for validation instead, sized to at
+            # least the horizon so the dataset holds at least one full
+            # sequence (a plain 20% split of 120 rows is 24 rows, shorter
+            # than period=30). The held-out rows are excluded from
+            # training so val_loss / early stopping measure out-of-sample
+            # performance rather than in-sample fit. That needs at least
+            # one full sequence on each side of the split; shorter
+            # histories are rejected explicitly instead of silently
+            # validating in-sample.
+            n_train = len(X_train.train_data)
+            val_size = max(math.ceil(0.2 * n_train), self.horizon)
+            if n_train - val_size < self.horizon:
+                raise ValueError(
+                    f"TCN requires at least {2 * self.horizon} training rows to hold out a "
+                    f"validation window of length period={self.horizon} when no labeled "
+                    f"validation data is provided, got {n_train}. Provide labeled "
+                    "validation data, a longer history, or a smaller period."
+                )
+            train_frame = X_train.train_data.iloc[:-val_size]
+            val_frame = X_train.train_data.iloc[-val_size:]
         train_dataset = DataframeDataset(
-            X_train.train_data,
+            train_frame,
             self.target_col,
             self.feature_cols,
             self.horizon,
         )
         train_loader = DataLoader(train_dataset, batch_size=self.batch_size, shuffle=False)
-        if (
-            not X_train.test_data.empty
-            and self.target_col in X_train.test_data.columns
-            and len(X_train.test_data) >= self.horizon
-        ):
-            val_dataset = DataframeDataset(
-                X_train.test_data,
-                self.target_col,
-                self.feature_cols,
-                self.horizon,
-            )
-        else:
-            # No usable labeled validation partition: the test frame is
-            # empty, an unlabeled prediction frame (timestamps and
-            # regressors only, which must not be read as validation data),
-            # or shorter than the forecast horizon. Validate on the most
-            # recent training rows instead, sized to at least the horizon
-            # so the dataset holds at least one full sequence (a plain
-            # 20% split of 120 rows is 24 rows, shorter than period=30).
-            val_size = min(len(X_train.train_data), max(math.ceil(0.2 * len(X_train.train_data)), self.horizon))
-            val_dataset = DataframeDataset(
-                X_train.train_data.iloc[-val_size:],
-                self.target_col,
-                self.feature_cols,
-                self.horizon,
-            )
+        val_dataset = DataframeDataset(
+            val_frame,
+            self.target_col,
+            self.feature_cols,
+            self.horizon,
+        )
 
         val_loader = DataLoader(val_dataset, batch_size=self.batch_size, shuffle=False)
 

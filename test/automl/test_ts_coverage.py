@@ -773,6 +773,68 @@ class TestEnrichDataframe:
             estimator.fit(short, period=30, max_epochs=1)
 
     @pytest.mark.skipif(
+        not (_can_import("torch") and _can_import("pytorch_lightning")),
+        reason="torch/pytorch_lightning not installed",
+    )
+    def test_tcn_fallback_skips_test_regressor_validation_and_holds_out(self, tmp_path, monkeypatch):
+        # An unlabeled test frame that omits a real regressor is discarded
+        # by the training-window fallback, so fit must not validate its
+        # regressors (that check belongs to predict). The fallback
+        # validation window is held out of training, not copied from it,
+        # so val_loss is out-of-sample.
+        from flaml.automl.time_series import tcn as tcn_module
+        from flaml.automl.time_series.tcn import TCNEstimator
+        from flaml.automl.time_series.ts_data import TimeSeriesDataset
+
+        monkeypatch.chdir(tmp_path)
+        dates = pd.date_range("2020-01-01", periods=120, freq="D")
+        df = pd.DataFrame({"time": dates, "y": np.arange(120, dtype=float), "price": np.linspace(1.0, 2.0, 120)})
+        test = pd.DataFrame({"time": pd.date_range("2020-04-30", periods=10, freq="D")})
+        dataset = TimeSeriesDataset(df, time_col="time", target_names="y", test_data=test)
+
+        frames = []
+        original_dataset = tcn_module.DataframeDataset
+
+        def recording_dataset(frame, *args, **kwargs):
+            frames.append(frame)
+            return original_dataset(frame, *args, **kwargs)
+
+        monkeypatch.setattr(tcn_module, "DataframeDataset", recording_dataset)
+        estimator = TCNEstimator(num_levels=1, num_hidden=2, kernel_size=2, dropout=0.0, learning_rate=1e-3)
+        estimator.params.update({"monthly_fourier_degree": 0, "fourier_time_features": 0})
+        estimator.fit(dataset, period=30, max_epochs=1)
+
+        train_frame, val_frame = frames[0], frames[1]
+        assert len(val_frame) == 30
+        assert len(train_frame) == 90
+        assert train_frame.index.max() < val_frame.index.min()
+
+        # The regressor check still applies where it belongs: predict.
+        with pytest.raises(ValueError, match="Missing user regressor"):
+            estimator.predict(test)
+
+    @pytest.mark.skipif(
+        not (_can_import("torch") and _can_import("pytorch_lightning")),
+        reason="torch/pytorch_lightning not installed",
+    )
+    def test_tcn_fallback_rejects_history_too_short_to_hold_out(self, tmp_path, monkeypatch):
+        # 50 rows with period=30 cannot form both a training sequence and
+        # a disjoint validation sequence; with no labeled validation data
+        # this is rejected explicitly instead of validating in-sample.
+        from flaml.automl.time_series.tcn import TCNEstimator
+        from flaml.automl.time_series.ts_data import TimeSeriesDataset
+
+        monkeypatch.chdir(tmp_path)
+        dates = pd.date_range("2020-01-01", periods=50, freq="D")
+        df = pd.DataFrame({"time": dates, "y": np.arange(50, dtype=float), "price": np.linspace(1.0, 2.0, 50)})
+        test = pd.DataFrame({"time": pd.date_range("2020-02-20", periods=10, freq="D")})
+        dataset = TimeSeriesDataset(df, time_col="time", target_names="y", test_data=test)
+        estimator = TCNEstimator(num_levels=1, num_hidden=2, kernel_size=2, dropout=0.0, learning_rate=1e-3)
+        estimator.params.update({"monthly_fourier_degree": 0, "fourier_time_features": 0})
+        with pytest.raises(ValueError, match="at least 60 training rows to hold out"):
+            estimator.fit(dataset, period=30, max_epochs=1)
+
+    @pytest.mark.skipif(
         not _can_import("statsmodels"),
         reason="statsmodels not installed",
     )
