@@ -7,6 +7,7 @@ from __future__ import annotations
 import inspect
 import json
 import logging
+import numbers
 import os
 import random
 import sys
@@ -28,7 +29,8 @@ from flaml.automl.ml import (
 )
 from flaml.automl.pipeline import make_automl_feature_transformer, make_automl_pipeline
 from flaml.automl.spark import DataFrame, Series, pd, psDataFrame, psSeries
-from flaml.automl.state import AutoMLState, SearchState
+from flaml.automl.state import AutoMLState, SearchState, satisfies_metric_constraints
+from flaml.tune._objectives import _is_valid_score
 from flaml.automl.task.factory import task_factory
 
 # TODO check to see when we can remove these
@@ -2495,6 +2497,21 @@ class AutoML(BaseEstimator):
         pred_time_limit = pred_time_limit or self._settings.get("pred_time_limit")
         train_time_limit = train_time_limit or self._settings.get("train_time_limit")
         self._metric_constraints = metric_constraints or self._settings.get("metric_constraints")
+        for constraint in self._metric_constraints or ():
+            try:
+                valid = (
+                    len(constraint) == 3
+                    and constraint[1] in ("<=", ">=")
+                    and isinstance(constraint[2], numbers.Real)
+                    and constraint[2] == constraint[2]  # False only for NaN
+                )
+            except (TypeError, KeyError, IndexError):
+                valid = False
+            if not valid:
+                raise ValueError(
+                    "Each metric constraint must be a (metric, sign, threshold) tuple with sign '<=' or '>=' "
+                    f"and a numeric threshold other than NaN, got {constraint!r} in metric_constraints."
+                )
         if np.isfinite(pred_time_limit):
             self._metric_constraints.append(("pred_time", "<=", pred_time_limit))
         verbose = self._settings.get("verbose") if verbose is None else verbose
@@ -2913,6 +2930,7 @@ class AutoML(BaseEstimator):
                 featurization=featurization,
                 estimator_name=estimator_name,
             )
+            self._search_states[estimator_name].metric_constraints = self._metric_constraints or ()
         logger.info(f"List of ML learners in AutoML Run: {estimator_list}")
         self.estimator_list = estimator_list
         self._active_estimators = estimator_list.copy()
@@ -3186,8 +3204,9 @@ class AutoML(BaseEstimator):
                 if search_state.sample_size == self._state.data_size[0]:
                     if not self._fullsize_reached:
                         self._fullsize_reached = True
-                if search_state.best_loss < self._state.best_loss:
+                if self._improves_best(search_state):
                     self._state.best_loss = search_state.best_loss
+                    self._state.best_feasible = search_state.best_feasible
                     self._best_estimator = estimator
                     self._config_history[self._track_iter] = (
                         self._best_estimator,
@@ -3430,11 +3449,12 @@ class AutoML(BaseEstimator):
                     self._iter_per_learner_fullsize[estimator] += 1
                     self._fullsize_reached = True
                 self._iter_per_learner[estimator] += 1
-                if search_state.best_loss < self._state.best_loss:
+                if self._improves_best(search_state):
                     best_config_sig = estimator + search_state.get_hist_config_sig(
                         self.data_size_full, search_state.best_config
                     )
                     self._state.best_loss = search_state.best_loss
+                    self._state.best_feasible = search_state.best_feasible
                     self._best_estimator = estimator
                     est_retrain_time = (
                         search_state.est_retrain_time(self.data_size_full)
@@ -3542,6 +3562,7 @@ class AutoML(BaseEstimator):
         # initialize the search_states
         self._eci = []
         self._state.best_loss = float("+inf")
+        self._state.best_feasible = False
         self._state.time_from_start = 0
         self._estimator_index = None
         self._best_iteration = 0
@@ -3559,6 +3580,8 @@ class AutoML(BaseEstimator):
         self.modelcount = 0
         if self._max_iter < 2 and self.estimator_list and self._state.retrain_final:
             # when max_iter is 1, no need to search
+            if self._metric_constraints:
+                logger.warning("metric_constraints are not checked when max_iter < 2, as no search is run.")
             self.modelcount = self._max_iter
             self._max_iter = 0
             self._best_estimator = estimator = self.estimator_list[0]
@@ -3584,6 +3607,8 @@ class AutoML(BaseEstimator):
             self._search_sequential()
         else:
             self._search_parallel()
+        if self._metric_constraints and _is_valid_score(self._state.best_loss) and not self._state.best_feasible:
+            logger.warning("No trial satisfied metric_constraints; the best model is chosen among all the trials.")
         # Add a checkpoint for the current best config to the log.
         if self._training_log:
             self._training_log.checkpoint()
@@ -3606,7 +3631,7 @@ class AutoML(BaseEstimator):
                 "regression",
             ):
                 search_states = list(x for x in self._search_states.items() if x[1].best_config)
-                search_states.sort(key=lambda x: x[1].best_loss)
+                search_states.sort(key=lambda x: (not x[1].best_feasible, x[1].best_loss))
                 estimators = [
                     (
                         x[0],
@@ -3751,16 +3776,34 @@ class AutoML(BaseEstimator):
                 self.mlflow_integration.log_final_model(self)
         self.wait_futures()
 
+    def _improves_best(self, search_state) -> bool:
+        """Whether the best of search_state beats the best so far: one that satisfies
+        the metric constraints beats one that doesn't, then the lower loss wins."""
+        return (not search_state.best_feasible, search_state.best_loss) < (
+            not self._state.best_feasible,
+            self._state.best_loss,
+        )
+
     def _update_search_state(self, search_state, result, time_used):
         integration = self.mlflow_integration
+        logged_result = {key: value for key, value in (result or {}).items() if key != "trained_estimator"}
         retain_model = bool(
             result
             and integration
             and integration.manual_log
             and integration._do_log_model
             and self._state.model_history
-            and np.isfinite(result["val_loss"])
-            and (self._log_type == "all" or result["val_loss"] < self._state.best_loss)
+            and _is_valid_score(result["val_loss"])
+            and (
+                self._log_type == "all"
+                # without the model, as SearchState.update checks it: a metric named trained_estimator
+                # is then looked up in metric_for_logging
+                or (
+                    not satisfies_metric_constraints(logged_result, search_state.metric_constraints),
+                    result["val_loss"],
+                )
+                < (not self._state.best_feasible, self._state.best_loss)
+            )
         )
         if retain_model:
             integration.wait_model_futures()

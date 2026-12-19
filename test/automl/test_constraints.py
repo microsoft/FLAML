@@ -1,6 +1,11 @@
+import re
+import sys
+from fractions import Fraction
 from functools import partial
 from urllib.error import URLError
 
+import numpy as np
+import pytest
 from sklearn.datasets import fetch_openml
 from sklearn.externals._arff import ArffException
 from sklearn.model_selection import train_test_split
@@ -159,6 +164,313 @@ def test_metric_constraints_custom():
     )
     if analysis.trials:
         print(analysis.trials[-1])
+
+
+def _fit_with_metric(metric, metric_constraints, estimator_list=("lgbm",), **kwargs):
+    from sklearn.datasets import make_classification
+
+    X, y = make_classification(n_samples=200, n_features=5, random_state=0)
+    automl = AutoML()
+    automl.fit(
+        X,
+        y,
+        task="classification",
+        metric=metric,
+        estimator_list=list(estimator_list),
+        eval_method="holdout",
+        n_jobs=1,
+        seed=1,
+        metric_constraints=metric_constraints,
+        **{"verbose": 0, **kwargs},
+    )
+    return automl
+
+
+def test_best_model_satisfies_metric_constraints():
+    def metric(X_val, y_val, estimator, *args):
+        n_trees = estimator.params["n_estimators"]
+        return n_trees, {"n_trees": n_trees}
+
+    def best_n_trees(metric_constraints):
+        automl = _fit_with_metric(
+            metric, metric_constraints, max_iter=4, starting_points={"lgbm": [{"n_estimators": 4}, {"n_estimators": 8}]}
+        )
+        assert automl.model.estimator.n_estimators == automl.best_config["n_estimators"]
+        return automl.best_config["n_estimators"]
+
+    assert best_n_trees([]) == 4
+    assert best_n_trees([("n_trees", ">=", 5)]) >= 5
+
+
+def test_best_estimator_satisfies_metric_constraints():
+    def metric(X_val, y_val, estimator, *args):
+        is_lgbm = type(estimator).__name__ == "LGBMEstimator"
+        return (0.0, {"ok": 0}) if is_lgbm else (1.0, {"ok": 1})
+
+    assert _fit_with_metric(metric, [], ["lgbm", "rf"], max_iter=6).best_estimator == "lgbm"
+    assert _fit_with_metric(metric, [("ok", ">=", 1)], ["lgbm", "rf"], max_iter=6).best_estimator == "rf"
+
+
+def test_non_finite_loss_is_never_the_best(caplog, monkeypatch):
+    from flaml.automl.logger import logger
+
+    monkeypatch.setattr(logger, "propagate", True)
+    losses = iter([float("nan"), float("inf")])
+
+    def metric(X_val, y_val, estimator, *args):
+        # the first two trials, with NaN and infinite losses, are the only ones that satisfy "ok"
+        loss = next(losses, None)
+        return (loss, {"ok": 1}) if loss is not None else (1.0, {"ok": 0})
+
+    # verbose=2 shows warnings
+    automl = _fit_with_metric(metric, [("ok", ">=", 1)], max_iter=4, verbose=2)
+    assert automl.best_loss == 1.0
+    assert "No trial satisfied metric_constraints" in caplog.text
+
+    # without a search, the constraints aren't checked
+    _fit_with_metric(metric, [("ok", ">=", 1)], max_iter=1, verbose=2)
+    assert "metric_constraints are not checked when max_iter < 2" in caplog.text
+
+
+@pytest.mark.parametrize("offset", [Fraction(1, 2), 10**20])
+def test_custom_loss_of_any_real_type(offset):
+    # a custom metric can return any real number, also one that np.isfinite rejects
+    def metric(X_val, y_val, estimator, *args):
+        n_trees = estimator.params["n_estimators"]
+        return offset + n_trees, {"n_trees": n_trees}
+
+    automl = _fit_with_metric(metric, None, max_iter=3)
+    assert automl.best_loss == offset + automl.model.estimator.n_estimators
+
+
+def test_retained_model_is_checked_like_the_selection(monkeypatch):
+    # a logged metric named trained_estimator is looked up in metric_for_logging for both
+    from types import SimpleNamespace
+
+    from flaml.automl.state import SearchState
+
+    automl = AutoML()
+    automl.mlflow_integration = SimpleNamespace(manual_log=True, _do_log_model=True, wait_model_futures=lambda: None)
+    automl._log_type = "better"
+    automl._state = SimpleNamespace(model_history=True, best_feasible=True, best_loss=0.5)
+    retained = []
+    search_state = SearchState.__new__(SearchState)
+    search_state.metric_constraints = [("trained_estimator", "<=", 1)]
+    monkeypatch.setattr(
+        SearchState, "update", lambda self, result, time_used, retain_trial_model: retained.append(retain_trial_model)
+    )
+    result = {"val_loss": 0.4, "trained_estimator": object(), "metric_for_logging": {"trained_estimator": 0}}
+    automl._update_search_state(search_state, result, 1.0)
+    assert retained == [True]
+
+
+@pytest.mark.parametrize(
+    "result, satisfied",
+    [
+        ({"a": 1, "b": 2}, True),
+        ({"a": 1.5, "b": 2}, False),
+        ({"a": 1, "b": 1}, False),
+        ({"metric_for_logging": {"a": 0, "b": 3}}, True),
+        ({"b": 2}, False),
+        ({"a": None, "b": 2}, False),
+        ({"a": float("nan"), "b": 2}, False),
+        # an unsigned value doesn't wrap around
+        ({"a": np.uint8(0), "b": np.uint8(2)}, True),
+    ],
+)
+def test_satisfies_metric_constraints(result, satisfied):
+    from flaml.automl.state import satisfies_metric_constraints
+
+    assert satisfies_metric_constraints(result, [("a", "<=", 1), ("b", ">=", 2)]) == satisfied
+    with pytest.raises(ValueError, match="must be '<=' or '>='"):
+        satisfies_metric_constraints(result, [("a", "==", 1)])
+
+
+@pytest.mark.parametrize("hpo_method", ["cfo", "optuna"])
+@pytest.mark.parametrize(
+    "constraint",
+    [("val_loss", ">", 1), ("val_loss", "<="), ("val_loss", "<=", "1"), ("val_loss", "<=", float("nan")), None, {}],
+)
+def test_invalid_metric_constraint_raises_before_training(hpo_method, constraint):
+    calls = []
+
+    def metric(X_val, y_val, estimator, labels, X_train, y_train, *args, **kwargs):
+        calls.append(1)
+        return 0.0, {}
+
+    X = np.arange(40.0).reshape(-1, 1)
+    y = np.tile([0, 1], 20)
+    # A valid Fraction threshold before the invalid item must not hide it.
+    with pytest.raises(ValueError, match="must be a \\(metric, sign, threshold\\) tuple") as excinfo:
+        AutoML().fit(
+            X,
+            y,
+            task="classification",
+            metric=metric,
+            estimator_list=["lrl1"],
+            hpo_method=hpo_method,
+            max_iter=3,
+            metric_constraints=[("pred_time", "<=", Fraction(1, 2)), constraint],
+        )
+    assert re.search(f"got {re.escape(repr(constraint))} in metric_constraints", str(excinfo.value))
+    assert calls == []
+
+
+@pytest.mark.parametrize(
+    "threshold", [Fraction(9, 10), 10**20, 10**400, np.float32(2.0)], ids=["fraction", "1e20", "1e400", "float32"]
+)
+@pytest.mark.parametrize("name", ["m", "val_loss"])
+def test_metric_constraint_accepts_any_real_threshold(name, threshold):
+    def metric(X_val, y_val, estimator, labels, X_train, y_train, *args, **kwargs):
+        # a nonzero loss, so that the search checks the val_loss constraint
+        return 0.5, {"m": 0.5}
+
+    X = np.arange(40.0).reshape(-1, 1)
+    y = np.tile([0, 1], 20)
+    automl = AutoML()
+    automl.fit(
+        X,
+        y,
+        task="classification",
+        metric=metric,
+        estimator_list=["lrl1"],
+        max_iter=2,
+        metric_constraints=[(name, "<=", threshold)],
+    )
+    assert automl.best_estimator == "lrl1"
+
+
+@pytest.mark.parametrize(
+    "loss, constraint",
+    [
+        # the violation 10**400 - 0.5 can't be a float
+        (0.5, ("loss", ">=", 10**400)),
+        # an integer subtraction works, but the float penalty would overflow
+        (1, ("loss", ">=", 10**400)),
+        # a zero value is compared too
+        (0.0, ("loss", ">=", 10**400)),
+        (0.0, ("loss", ">=", 1)),
+        # the difference rounds to zero as a float
+        (float(2**60), ("loss", ">=", 2**60 + 1)),
+        (float(2**60), ("loss", "<=", 2**60 - 1)),
+        # a float value with a violation too large for a float
+        (-sys.float_info.max, ("loss", ">=", sys.float_info.max)),
+        # a finite violation whose product with the penalty coefficient overflows
+        (0.0, ("loss", ">=", 1e300)),
+    ],
+    ids=[
+        "float-huge-int",
+        "int-huge-int",
+        "zero-huge-int",
+        "zero-one",
+        "rounds-to-zero-ge",
+        "rounds-to-zero-le",
+        "float-overflow",
+        "weighted-overflow",
+    ],
+)
+def test_search_handles_violated_extreme_threshold(loss, constraint):
+    from flaml import tune
+    from flaml.tune.searcher.blendsearch import CFO
+
+    searcher = CFO(metric="loss", mode="min", space={"x": tune.uniform(-5, 5)}, metric_constraints=[constraint])
+    config = searcher.suggest("t0")
+    result = {"loss": loss, "config": config}
+    searcher.on_trial_complete("t0", result)
+    # the trial counts as infeasible, with a finite penalized objective, so it is still a valid result
+    assert not searcher._metric_constraint_satisfied
+    assert np.isfinite(result["loss_lagrange"])
+    assert result["loss_lagrange"] >= loss
+    assert searcher._valid_result(result)
+
+
+def test_violation_is_exact():
+    # float(2**60) against 2**60 + 1 is short by 1, not by the 0 that float subtraction gives
+    from flaml.tune.searcher.blendsearch import CFO
+
+    searcher = CFO(
+        metric="loss", mode="min", space={"x": tune.uniform(-5, 5)}, metric_constraints=[("m", ">=", 2**60 + 1)]
+    )
+    assert searcher._constraint_violation(float(2**60), ">=", 2**60 + 1) == 1.0
+    assert searcher._constraint_violation(Fraction(1, 3), "<=", 0) == 1 / 3
+    config = searcher.suggest("t0")
+    result = {"loss": 1.0, "m": float(2**60), "config": config}
+    searcher.on_trial_complete("t0", result)
+    # the infeasible loss of 1 doesn't beat a feasible loss of 1.1
+    assert result["loss_lagrange"] > 1.1
+
+
+def test_penalty_keeps_the_order_of_large_violations():
+    # before a feasible trial the penalty coefficient is 1e10; violations of 49 and 39 billion
+    # stay apart instead of both hitting a cap
+    from flaml.tune.searcher.blendsearch import CFO
+
+    searcher = CFO(metric="loss", mode="min", space={"x": tune.uniform(-5, 5)}, metric_constraints=[("m", "<=", 0)])
+    objectives = []
+    for i, m in enumerate([49e9, 39e9]):
+        config = searcher.suggest(f"t{i}")
+        result = {"loss": 1.0, "m": m, "config": config}
+        searcher.on_trial_complete(f"t{i}", result)
+        objectives.append(result["loss_lagrange"])
+    assert np.isfinite(objectives).all() and objectives[0] > objectives[1]
+
+
+def test_intermediate_results_are_penalized():
+    # an infeasible intermediate report doesn't reach a local search as a plain loss
+    from flaml.tune.searcher.blendsearch import CFO
+
+    searcher = CFO(metric="loss", mode="min", space={"x": tune.uniform(-5, 5)}, metric_constraints=[("m", "<=", 0)])
+    searcher.suggest("t0")
+    result = {"loss": 0.05, "m": 1.0}
+    searcher.on_trial_result("t0", result)
+    assert result["loss_lagrange"] > 0.2
+    feasible = {"loss": 0.05, "m": 0.0}
+    searcher.on_trial_result("t0", feasible)
+    assert feasible["loss_lagrange"] == 0.05
+
+
+@pytest.mark.parametrize("start_value", [2.0, float(2**60)])
+def test_cfo_moves_away_from_an_infeasible_categorical_start(start_value):
+    from flaml import tune
+    from flaml.tune.searcher.blendsearch import CFO
+
+    # a categorical start point that violates the constraint must still start the local search,
+    # which is the only way CFO finds the feasible categories
+    threshold = 1.0 if start_value == 2.0 else 2**60 - 1
+    searcher = CFO(
+        metric="loss",
+        mode="min",
+        space={"c": tune.choice(["a", "b", "c"])},
+        low_cost_partial_config={"c": "a"},
+        metric_constraints=[("m", "<=", threshold)],
+    )
+    suggested = []
+    for i in range(12):
+        config = searcher.suggest(f"t{i}")
+        if config is None:
+            continue
+        suggested.append(config["c"])
+        value = start_value if config["c"] == "a" else 0.5
+        searcher.on_trial_complete(f"t{i}", {"loss": 1.0, "m": value, "config": config})
+    assert suggested[0] == "a"
+    assert set(suggested) - {"a"}
+    assert searcher._metric_constraint_satisfied
+
+
+@pytest.mark.parametrize(
+    "loss, constraint",
+    [(0.0, ("loss", "<=", 0)), (float(2**60), ("loss", "<=", 2**60)), (1, ("loss", "<=", 10**400))],
+)
+def test_search_satisfied_extreme_threshold(loss, constraint):
+    from flaml import tune
+    from flaml.tune.searcher.blendsearch import CFO
+
+    searcher = CFO(metric="loss", mode="min", space={"x": tune.uniform(-5, 5)}, metric_constraints=[constraint])
+    config = searcher.suggest("t0")
+    result = {"loss": loss, "config": config}
+    searcher.on_trial_complete("t0", result)
+    assert searcher._metric_constraint_satisfied
+    assert result["loss_lagrange"] == loss
 
 
 if __name__ == "__main__":

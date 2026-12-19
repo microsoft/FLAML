@@ -3,7 +3,9 @@
 #  * Licensed under the MIT License. See LICENSE file in the
 #  * project root for license information.
 import pickle
+import sys
 import time
+from fractions import Fraction
 from typing import Callable, Dict, List, Optional, Tuple, Union
 
 import numpy as np
@@ -501,6 +503,58 @@ class BlendSearch(Searcher):
             return eligible[best][0] if best is not None else None
         return min(eligible, key=lambda item: item[1][self._ls.metric] * self._ls.metric_op)[0]
 
+    def _constraint_violation(self, value, sign, threshold):
+        """Return the violation of ``value sign threshold`` as a positive float, or None if it holds.
+
+        The bound is checked by comparing ``value`` with ``threshold`` directly, which is exact
+        for any mix of int, float and other real numbers. The size of a violation is only used
+        for the penalty. It is computed exactly where the numbers are rational, so float(2**60)
+        against 2**60 + 1 is a violation of 1, not 0; when it can't be represented as a finite float
+        (an overflow, or a NaN value) it is ``self.penalty``, and when it rounds to zero it is the
+        smallest positive float.
+        """
+        if value <= threshold if sign == "<=" else value >= threshold:
+            return None
+        try:
+            try:
+                difference = Fraction(value) - Fraction(threshold)
+            except (OverflowError, TypeError, ValueError):
+                difference = value - threshold
+            violation = float(difference * (1 if sign == "<=" else -1))
+        except (OverflowError, TypeError, ValueError):
+            return float(self.penalty)
+        if not np.isfinite(violation):
+            return float(self.penalty)
+        # e.g. float(2**60) against 2**60 + 1, whose difference rounds to zero
+        return max(violation, sys.float_info.min)
+
+    def _penalized_objective(self, result, update_penalty):
+        """Return the objective of a result plus its constraint penalty, and whether it is feasible.
+
+        Only completed trials update the penalty coefficients (``update_penalty``); intermediate
+        reports are penalized the same way, so that a local search doesn't take an infeasible
+        intermediate result as its incumbent.
+        """
+        objective = result[self._metric]
+        satisfied = True
+        for i, (metric_constraint, sign, threshold) in enumerate(self._metric_constraints):
+            value = result.get(metric_constraint)
+            if value is None:
+                continue
+            violation = self._constraint_violation(value, sign, threshold)
+            if violation is None:
+                continue
+            # the comparison failed, so the trial is infeasible whatever the size of the penalty
+            satisfied = False
+            objective += self._metric_constraint_penalty[i] * violation * self._ls.metric_op
+            if update_penalty and self._metric_constraint_penalty[i] < self.penalty:
+                self._metric_constraint_penalty[i] += violation
+        if not np.isfinite(objective):
+            # the weighted penalty can overflow even for a finite violation; the largest finite
+            # objective keeps the result valid, and only ties violations that big
+            objective = sys.float_info.max * self._ls.metric_op
+        return objective, satisfied
+
     def on_trial_complete(self, trial_id: str, result: Optional[Dict] = None, error: bool = False):
         """search thread updater and cleaner."""
         reserved_signature = self._trial_signatures.pop(trial_id, None)
@@ -509,19 +563,7 @@ class BlendSearch(Searcher):
         metric_constraint_satisfied = True
         if result and not error and self._metric_constraints and FLOW2._valid_objective(result.get(self._metric)):
             # account for metric constraints if any
-            objective = result[self._metric]
-            for i, constraint in enumerate(self._metric_constraints):
-                metric_constraint, sign, threshold = constraint
-                value = result.get(metric_constraint)
-                if value:
-                    sign_op = 1 if sign == "<=" else -1
-                    violation = (value - threshold) * sign_op
-                    if violation > 0:
-                        # add penalty term to the metric
-                        objective += self._metric_constraint_penalty[i] * violation * self._ls.metric_op
-                        metric_constraint_satisfied = False
-                        if self._metric_constraint_penalty[i] < self.penalty:
-                            self._metric_constraint_penalty[i] += violation
+            objective, metric_constraint_satisfied = self._penalized_objective(result, update_penalty=True)
             result[self._metric + self.lagrange] = objective
             if metric_constraint_satisfied and not self._metric_constraint_satisfied:
                 # found a feasible point
@@ -565,7 +607,12 @@ class BlendSearch(Searcher):
                         # converted = convert_key(config, self._gs.space)
                         # logger.info(converted)
                         # self._gs.add_evaluated_point(converted, objective)
-                elif metric_constraint_satisfied and self._create_condition(result):
+                elif (
+                    metric_constraint_satisfied
+                    # without a global search, only a local search can move away from an
+                    # infeasible start point, so it starts from the penalized result
+                    or (self._gs is None and not self._metric_constraint_satisfied)
+                ) and self._create_condition(result):
                     # thread creator
                     thread_id = self._thread_count
                     self._started_from_given = self._candidate_start_points and trial_id in self._candidate_start_points
@@ -751,7 +798,7 @@ class BlendSearch(Searcher):
         if thread_id not in self._search_thread_pool:
             return
         if result and self._metric_constraints and FLOW2._valid_objective(result.get(self._metric)):
-            result[self._metric + self.lagrange] = result[self._metric]
+            result[self._metric + self.lagrange] = self._penalized_objective(result, update_penalty=False)[0]
         self._search_thread_pool[thread_id].on_trial_result(trial_id, result)
 
     def suggest(self, trial_id: str) -> Optional[Dict]:

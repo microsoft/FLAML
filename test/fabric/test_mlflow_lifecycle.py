@@ -216,6 +216,34 @@ def test_each_trial_artifact_retains_its_own_model_and_pruned_requirements(
             assert "scikit-learn" in names
 
 
+def test_better_log_type_retains_the_model_that_satisfies_metric_constraints(tracking, explicit_requirements):
+    X = pd.DataFrame({"value": np.arange(60.0), "squared": np.arange(60.0) ** 2})
+    y = np.tile([0, 1], 30)
+
+    def metric(X, y, estimator, *args, **kwargs):
+        n_trees = estimator.params["n_estimators"]
+        return n_trees, {"n_trees": n_trees}
+
+    automl = AutoML(
+        estimator_list=["rf"],
+        max_iter=2,
+        n_jobs=1,
+        verbose=0,
+        model_history=True,
+        retrain_full=False,
+        eval_method="holdout",
+        metric=metric,
+        metric_constraints=[("n_trees", ">=", 5)],
+        # the first point has the lower loss, but only the second one satisfies the constraint
+        starting_points={"rf": [{"n_estimators": 4}, {"n_estimators": 8}]},
+    )
+    with mlflow.start_run():
+        automl.fit(X, y)
+    assert automl.best_config["n_estimators"] == 8
+    restored = mlflow.sklearn.load_model(f"runs:/{automl.best_run_id}/model")
+    assert restored.steps[-1][1].estimator.n_estimators == 8
+
+
 @pytest.mark.parametrize("flavor_only", [False, True])
 @pytest.mark.parametrize("fail", [False, True])
 def test_serialized_remote_objective_restores_actual_worker_configuration(tracking, monkeypatch, flavor_only, fail):
