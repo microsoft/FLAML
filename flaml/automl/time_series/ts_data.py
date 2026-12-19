@@ -399,6 +399,7 @@ def enrich_dataframe(
     fourier_time: bool = True,
     reserved_names=None,
     generated_names=None,
+    legacy_calendar_fourier: bool = False,
 ) -> pd.DataFrame:
     if isinstance(df, pd.Series):
         df = pd.DataFrame(df)
@@ -435,7 +436,15 @@ def enrich_dataframe(
             extras = extras[[c for c in extras.columns if c not in taken]]
             taken.update(extras.columns)
             new_cols.append(extras)
-            date_feat = date_feature_dict_fourier(df[col]) if fourier_time else date_feature_dict(df[col])
+            if fourier_time:
+                date_feat = date_feature_dict_fourier(df[col])
+            elif legacy_calendar_fourier:
+                # Estimators fitted before raw calendar features were
+                # introduced reference the old ``_sin``/``_cos`` columns;
+                # reproduce that encoding so saved models keep working.
+                date_feat = date_feature_dict_legacy(df[col])
+            else:
+                date_feat = date_feature_dict(df[col])
             if remove_constants:
                 re_date_feat = {k: v for k, v in date_feat.items() if v.nunique(dropna=False) >= 2}
             else:
@@ -456,19 +465,28 @@ def enrich_dataset(
     fourier_time: bool = True,
     reserved_names=None,
     generated_names=None,
+    legacy_calendar_fourier: bool = False,
 ) -> TimeSeriesDataset:
     # Decide generated-name ownership once, from the training partition and
     # the target names, and apply the same mapping to both partitions.
     # ``reserved_names``/``generated_names`` additionally carry a fitted
-    # estimator's ownership mapping into prediction datasets.
-    generated = set(generated_names or ())
-    reserved = (set(X.train_data.columns) | set(X.target_names) | set(reserved_names or ())) - generated
-    new_train = enrich_dataframe(X.train_data, fourier_degree, remove_constants, fourier_time, reserved, generated)
+    # estimator's ownership mapping into prediction datasets. Target names
+    # and explicit reservations always win over generated names: only
+    # ordinary training columns may be reclaimed for regeneration, never a
+    # label or an explicitly reserved column.
+    explicit = set(X.target_names) | set(reserved_names or ())
+    generated = set(generated_names or ()) - explicit
+    reserved = (set(X.train_data.columns) - generated) | explicit
+    new_train = enrich_dataframe(
+        X.train_data, fourier_degree, remove_constants, fourier_time, reserved, generated, legacy_calendar_fourier
+    )
     generated |= set(new_train.columns) - set(X.train_data.columns)
     new_test = (
         None
         if X.test_data is None
-        else enrich_dataframe(X.test_data, fourier_degree, remove_constants, fourier_time, reserved, generated)
+        else enrich_dataframe(
+            X.test_data, fourier_degree, remove_constants, fourier_time, reserved, generated, legacy_calendar_fourier
+        )
     )
     return TimeSeriesDataset(
         train_data=new_train,
@@ -500,6 +518,16 @@ def date_feature_dict(timestamps: pd.Series) -> dict:
     # float so TimeSeriesDataset classifies them as known reals (only
     # floating columns qualify), matching the Fourier encoding's output.
     return {k: v.astype(float) for k, v in pre_columns_dict.items()}
+
+
+def date_feature_dict_legacy(timestamps: pd.Series) -> dict:
+    # Pre-raw-calendar encoding: Fourier series of the raw integers. Only
+    # used to keep estimators fitted before the raw encoding working, since
+    # their fitted feature schema references these ``_sin``/``_cos`` columns.
+    new_columns_dict = {}
+    for k, v in date_feature_dict(timestamps).items():
+        new_columns_dict.update(fourier_series(v, k))
+    return new_columns_dict
 
 
 def date_feature_dict_fourier(timestamps: pd.Series) -> dict:

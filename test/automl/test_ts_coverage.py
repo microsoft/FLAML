@@ -377,6 +377,113 @@ class TestEnrichDataframe:
         result = estimator.enrich(frame)
         assert result["time_month"].tolist() == [2.0, 2.0]
 
+    def test_enrich_dataset_explicit_reservation_beats_generated_name(self):
+        # A name that is both the target/explicitly reserved and carried as
+        # generated must keep its user values: only ordinary training
+        # columns may be reclaimed for regeneration.
+        from flaml.automl.time_series.ts_data import TimeSeriesDataset, enrich_dataset
+
+        dates = pd.date_range("2020-01-01", periods=12, freq="D")
+        df = pd.DataFrame({"time": dates, "time_month": np.arange(100, 112, dtype=float)})
+        dataset = TimeSeriesDataset(df, time_col="time", target_names="time_month")
+        enriched = enrich_dataset(
+            dataset,
+            0,
+            fourier_time=False,
+            generated_names={"time_month"},
+            reserved_names={"time_month"},
+        )
+        assert enriched.train_data["time_month"].tolist() == list(range(100, 112))
+        assert enriched.y_train.tolist() == list(range(100, 112))
+
+    def test_enrich_dataset_rejects_regressor_missing_from_prediction_partition(self):
+        # A required regressor present only in training cannot be supplied
+        # for the prediction period; the empty-test fallback still works.
+        from flaml.automl.time_series.ts_data import TimeSeriesDataset
+        from flaml.automl.time_series.ts_model import TimeSeriesEstimator
+
+        dates = pd.date_range("2020-01-01", periods=400, freq="D")
+        df = pd.DataFrame({"time": dates, "y": np.arange(400, dtype=float), "price": np.ones(400)})
+        estimator = TimeSeriesEstimator()
+        estimator.time_col = "time"
+        estimator.target_names = ["y"]
+        estimator.user_regressors = ["price"]
+        estimator.regressors = ["price"]
+        estimator.params = {"monthly_fourier_degree": 0, "fourier_time_features": 0}
+        dataset = TimeSeriesDataset(
+            df,
+            time_col="time",
+            target_names="y",
+            test_data=pd.DataFrame({"time": pd.to_datetime(["2021-02-04", "2021-02-05"])}),
+        )
+        with pytest.raises(ValueError, match="Missing user regressor"):
+            estimator.enrich(dataset)
+        # Empty test partition: training fallback, no error.
+        enriched = estimator.enrich(TimeSeriesDataset(df, time_col="time", target_names="y"))
+        assert "price" in enriched.train_data.columns
+
+    def test_enrich_refit_reserves_current_target_not_previous(self):
+        # Prophet/TCN set the current target before enriching on refit, so
+        # a previous target named like a generated feature no longer
+        # suppresses that feature for the new model.
+        from flaml.automl.time_series.ts_data import TimeSeriesDataset
+        from flaml.automl.time_series.ts_model import TimeSeriesEstimator
+
+        dates = pd.date_range("2020-01-01", periods=400, freq="D")
+        dataset = TimeSeriesDataset(
+            pd.DataFrame({"time": dates, "y": np.arange(400, dtype=float)}),
+            time_col="time",
+            target_names="y",
+        )
+        estimator = TimeSeriesEstimator()
+        estimator.params = {"monthly_fourier_degree": 0, "fourier_time_features": 0}
+        estimator.target_names = ["time_month"]  # previous fit's target
+        estimator.user_regressors = list(dataset.regressors)
+        estimator.generated_features = []
+        estimator.target_names = dataset.target_names
+        estimator.time_col = dataset.time_col
+        enriched = estimator.enrich(dataset)
+        assert enriched.train_data["time_month"].tolist()[:31] == [1.0] * 31
+
+    def test_enrich_series_input_via_estimator(self):
+        from flaml.automl.time_series.ts_model import TimeSeriesEstimator
+
+        estimator = TimeSeriesEstimator()
+        estimator.time_col = "time"
+        estimator.target_names = ["y"]
+        estimator.params = {"monthly_fourier_degree": 0, "fourier_time_features": 0}
+        result = estimator.enrich(pd.Series(pd.to_datetime(["2021-02-04", "2021-02-05"]), name="time"))
+        assert result["time_month"].tolist() == [2.0, 2.0]
+
+    def test_enrich_legacy_estimator_without_generated_features(self):
+        # Unpickled pre-raw-calendar estimators lack ``generated_features``
+        # and reference the old calendar ``_sin``/``_cos`` columns; enrich
+        # must initialize the attribute, not require generated columns as
+        # user regressors, and reproduce the legacy encoding.
+        from flaml.automl.time_series.ts_model import TimeSeriesEstimator
+
+        estimator = TimeSeriesEstimator()
+        del estimator.generated_features
+        estimator.time_col = "time"
+        estimator.target_names = ["y"]
+        estimator.user_regressors = ["price", "time_month_sin", "time_month_cos"]
+        estimator.regressors = ["price", "time_month_sin", "time_month_cos"]
+        estimator.params = {"monthly_fourier_degree": 0, "fourier_time_features": 0}
+        frame = pd.DataFrame({"time": pd.to_datetime(["2021-02-04", "2021-02-05"]), "price": [1.0, 2.0]})
+        result = estimator.enrich(frame)
+        assert result["price"].tolist() == [1.0, 2.0]
+        assert result["time_month_cos"].tolist() == [1.0, 1.0]
+        assert all(abs(v) < 1e-12 for v in result["time_month_sin"])
+        assert "time_month" not in result.columns
+        # The legacy encoding persists on subsequent enrich calls.
+        result = estimator.enrich(frame)
+        assert result["time_month_cos"].tolist() == [1.0, 1.0]
+        assert "time_month" not in result.columns
+
+    @pytest.mark.skipif(
+        not _can_import("statsmodels"),
+        reason="statsmodels not installed",
+    )
     def test_naive_ignores_unused_covariate_at_prediction(self):
         # Naive trains only on the target (regressors == []), so an extra
         # training covariate must not be required to predict.

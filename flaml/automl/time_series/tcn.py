@@ -201,6 +201,10 @@ class TCNEstimator(TimeSeriesEstimator):
         original_regressors = list(X_train.regressors)
         self.user_regressors = original_regressors
         self.generated_features = []
+        # Reserve the current target, not a previous fit's, during
+        # enrichment (the base fit that sets it runs afterwards).
+        self.target_names = X_train.target_names
+        self.time_col = X_train.time_col
         X_train = self.enrich(X_train)
         super().fit(X_train, y_train, budget, **kwargs)
         self.user_regressors = original_regressors
@@ -208,6 +212,19 @@ class TCNEstimator(TimeSeriesEstimator):
         self.batch_size = kwargs.get("batch_size", 64)
         self.horizon = kwargs.get("period", 1)
         self.feature_cols = X_train.time_varying_known_reals
+        # TCN consumes only known-real features; record exactly those (plus
+        # original datetime columns, whose generated derivatives are
+        # consumed and which must be supplied to regenerate them) so unused
+        # integer/string covariates are not required at prediction time.
+        # All original names stay reserved via ``user_regressors``.
+        datetime_sources = [
+            name
+            for name in original_regressors
+            if name in X_train.train_data.columns
+            and pd.api.types.is_datetime64_any_dtype(X_train.train_data[name])
+            and name not in self.feature_cols
+        ]
+        self.regressors = list(self.feature_cols) + datetime_sources
         self.target_col = X_train.target_names[0]
 
         train_dataset = DataframeDataset(
