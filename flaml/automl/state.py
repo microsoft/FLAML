@@ -374,6 +374,8 @@ class AutoMLState:
                 state.log_training_metric,
                 this_estimator_kwargs,
                 state.free_mem_ratio,
+                y_train_all=state.y_train_all,
+                training_labels=getattr(state, "holdout_labels", None),
             )
         except ValueError as exc:
             if parse_autofe_config is None:
