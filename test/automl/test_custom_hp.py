@@ -31,7 +31,8 @@ def test_custom_hp_nlp():
     automl_settings["custom_hp"] = {
         "transformer": {
             "model_path": {
-                "domain": tune.choice(["google/electra-small-discriminator"]),
+                # torch>=2.16 rejects legacy pytorch_model.bin files; use a checkpoint with safetensors.
+                "domain": tune.choice(["google/bert_uncased_L-2_H-128_A-2"]),
             },
             "num_train_epochs": {"domain": 3},
         }
