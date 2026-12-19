@@ -464,7 +464,10 @@ class Prophet(TimeSeriesEstimator):
             # enrichment (the base fit that sets it runs afterwards).
             self.target_names = X_train.target_names
             self.time_col = X_train.time_col
-        X_train = self.enrich(X_train, fresh_fit=True)
+        # Prophet fits only train_data, so a future partition missing a
+        # training regressor must not block fitting; that check belongs
+        # to predict(), as in the ARIMA/SARIMAX fit paths.
+        X_train = self.enrich(X_train, fresh_fit=True, validate_prediction=False)
         super().fit(X_train, y_train, budget=budget, **kwargs)
         self.user_regressors = original_regressors
 

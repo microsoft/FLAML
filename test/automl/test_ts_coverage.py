@@ -813,6 +813,25 @@ class TestEnrichDataframe:
         with pytest.raises(ValueError, match="Missing user regressor"):
             estimator.predict(test)
 
+        # A full-horizon frame whose target column is all NaN is likewise
+        # an unlabeled prediction frame, not labeled validation: fit must
+        # not validate its (missing) regressors or send NaN labels into
+        # the validation loss, and the validation loader must use the
+        # held-out training tail.
+        frames.clear()
+        all_nan_test = pd.DataFrame({"time": pd.date_range("2020-04-30", periods=30, freq="D"), "y": np.nan})
+        dataset = TimeSeriesDataset(df, time_col="time", target_names="y", test_data=all_nan_test)
+        estimator = TCNEstimator(num_levels=1, num_hidden=2, kernel_size=2, dropout=0.0, learning_rate=1e-3)
+        estimator.params.update({"monthly_fourier_degree": 0, "fourier_time_features": 0})
+        estimator.fit(dataset, period=30, max_epochs=1)
+
+        train_frame, val_frame = frames[0], frames[1]
+        assert len(train_frame) == 90
+        assert len(val_frame) == 30
+        assert not val_frame["y"].isna().any()
+        assert val_frame["y"].iloc[-1] == df["y"].iloc[-1]
+        assert train_frame.index.max() < val_frame.index.min()
+
     @pytest.mark.skipif(
         not (_can_import("torch") and _can_import("pytorch_lightning")),
         reason="torch/pytorch_lightning not installed",
@@ -833,6 +852,73 @@ class TestEnrichDataframe:
         estimator.params.update({"monthly_fourier_degree": 0, "fourier_time_features": 0})
         with pytest.raises(ValueError, match="at least 60 training rows to hold out"):
             estimator.fit(dataset, period=30, max_epochs=1)
+
+    @pytest.mark.skipif(
+        not (_can_import("torch") and _can_import("pytorch_lightning")),
+        reason="torch/pytorch_lightning not installed",
+    )
+    def test_tcn_partially_missing_validation_labels_rejected(self, tmp_path, monkeypatch):
+        # Partially missing validation labels must not reach the
+        # validation loss as NaNs; they are rejected explicitly (unlike
+        # an all-missing target, which is an unlabeled prediction frame).
+        from flaml.automl.time_series.tcn import TCNEstimator
+        from flaml.automl.time_series.ts_data import TimeSeriesDataset
+
+        monkeypatch.chdir(tmp_path)
+        dates = pd.date_range("2020-01-01", periods=120, freq="D")
+        df = pd.DataFrame({"time": dates, "y": np.arange(120, dtype=float), "price": np.linspace(1.0, 2.0, 120)})
+        test = pd.DataFrame(
+            {
+                "time": pd.date_range("2020-04-30", periods=30, freq="D"),
+                "y": [120.0] * 29 + [np.nan],
+                "price": np.linspace(2.0, 3.0, 30),
+            }
+        )
+        dataset = TimeSeriesDataset(df, time_col="time", target_names="y", test_data=test)
+        estimator = TCNEstimator(num_levels=1, num_hidden=2, kernel_size=2, dropout=0.0, learning_rate=1e-3)
+        estimator.params.update({"monthly_fourier_degree": 0, "fourier_time_features": 0})
+        with pytest.raises(ValueError, match="missing label"):
+            estimator.fit(dataset, period=30, max_epochs=1)
+
+    @pytest.mark.skipif(
+        not (_can_import("torch") and _can_import("pytorch_lightning")),
+        reason="torch/pytorch_lightning not installed",
+    )
+    def test_tcn_final_retrain_uses_full_history(self, tmp_path, monkeypatch):
+        # AutoML's final retraining clears the test partition and passes
+        # is_retrain=True: the returned model must train on the full
+        # history (including the newest window the search holdout
+        # excluded), and a history shorter than twice the horizon must
+        # not fail retraining.
+        from flaml.automl.time_series import tcn as tcn_module
+        from flaml.automl.time_series.tcn import TCNEstimator
+        from flaml.automl.time_series.ts_data import TimeSeriesDataset
+
+        monkeypatch.chdir(tmp_path)
+        dates = pd.date_range("2020-01-01", periods=120, freq="D")
+        df = pd.DataFrame({"time": dates, "y": np.arange(120, dtype=float), "price": np.linspace(1.0, 2.0, 120)})
+
+        frames = []
+        original_dataset = tcn_module.DataframeDataset
+
+        def recording_dataset(frame, *args, **kwargs):
+            frames.append(frame)
+            return original_dataset(frame, *args, **kwargs)
+
+        monkeypatch.setattr(tcn_module, "DataframeDataset", recording_dataset)
+        dataset = TimeSeriesDataset(df, time_col="time", target_names="y", test_data=df.iloc[:0].copy())
+        estimator = TCNEstimator(num_levels=1, num_hidden=2, kernel_size=2, dropout=0.0, learning_rate=1e-3)
+        estimator.params.update({"monthly_fourier_degree": 0, "fourier_time_features": 0})
+        estimator.fit(dataset, period=30, max_epochs=1, is_retrain=True)
+
+        # One training frame covering all 120 rows; no validation holdout.
+        assert [len(frame) for frame in frames] == [120]
+        assert frames[0]["y"].iloc[-1] == df["y"].iloc[-1]
+
+        short = TimeSeriesDataset(df.iloc[:50], time_col="time", target_names="y", test_data=df.iloc[:0].copy())
+        estimator = TCNEstimator(num_levels=1, num_hidden=2, kernel_size=2, dropout=0.0, learning_rate=1e-3)
+        estimator.params.update({"monthly_fourier_degree": 0, "fourier_time_features": 0})
+        estimator.fit(short, period=30, max_epochs=1, is_retrain=True)
 
     @pytest.mark.skipif(
         not _can_import("statsmodels"),
@@ -1558,6 +1644,27 @@ class TestProphet:
         est.fit(ds, budget=10)
         preds = est.predict(ds)
         assert len(preds) == 10
+
+    @pytest.mark.skipif(
+        not _can_import("prophet"),
+        reason="prophet not installed",
+    )
+    def test_fit_ignores_missing_regressor_in_future_partition(self):
+        # Prophet fits only train_data: a timestamp-only future partition
+        # missing a training regressor must not block fitting, while
+        # predict still requires the regressor values.
+        from flaml.automl.time_series.ts_data import TimeSeriesDataset
+        from flaml.automl.time_series.ts_model import Prophet as ProphetEst
+
+        dates = pd.date_range("2020-01-01", periods=120, freq="D")
+        df = pd.DataFrame({"time": dates, "y": np.arange(120, dtype=float), "price": np.linspace(1.0, 2.0, 120)})
+        future = pd.DataFrame({"time": pd.date_range("2020-04-30", periods=10, freq="D")})
+        ds = TimeSeriesDataset(df, time_col="time", target_names="y", test_data=future)
+        est = ProphetEst(task="ts_forecast")
+        est.params.update({"monthly_fourier_degree": 0, "fourier_time_features": 0})
+        est.fit(ds, budget=10)
+        with pytest.raises(ValueError, match="Missing user regressor"):
+            est.predict(future)
 
 
 class TestTSSKLearn:

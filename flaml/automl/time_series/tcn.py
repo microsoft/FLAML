@@ -222,14 +222,28 @@ class TCNEstimator(TimeSeriesEstimator):
         # shorter than the horizon), validation falls back to a training
         # holdout below, so the test frame's regressors must not be
         # validated here -- that check belongs to predict(), where the
-        # frame really is the prediction input.
+        # frame really is the prediction input. A target column whose
+        # labels are all missing is an unlabeled prediction frame, not
+        # validation data; partially missing labels are rejected instead
+        # of sending NaNs into the validation loss.
         self.horizon = kwargs.get("period", 1)
         test_data = X_train.test_data
+        target_col = X_train.target_names[0]
+        missing_labels = 0
+        if test_data is not None and not test_data.empty and target_col in test_data.columns:
+            missing_labels = int(test_data[target_col].isna().sum())
+            if 0 < missing_labels < len(test_data) and len(test_data) >= self.horizon:
+                raise ValueError(
+                    f"Validation data has {missing_labels} missing label(s) in target "
+                    f"column {target_col!r}; provide complete validation labels or "
+                    "omit the target column to validate on a training holdout."
+                )
         usable_validation = (
             test_data is not None
             and not test_data.empty
-            and X_train.target_names[0] in test_data.columns
+            and target_col in test_data.columns
             and len(test_data) >= self.horizon
+            and missing_labels == 0
         )
         X_train = self.enrich(X_train, fresh_fit=True, validate_prediction=usable_validation)
         super().fit(X_train, y_train, budget, **kwargs)
@@ -260,11 +274,22 @@ class TCNEstimator(TimeSeriesEstimator):
         if usable_validation:
             train_frame = X_train.train_data
             val_frame = X_train.test_data
+        elif kwargs.get("is_retrain", False):
+            # AutoML's final retraining clears the test partition and
+            # refits the selected config on the full history. Holding out
+            # the newest window here would return a model that never saw
+            # the latest observations (and would reject histories shorter
+            # than twice the horizon); config selection already used the
+            # holdout during search, so train on everything for the
+            # configured number of epochs, without early stopping.
+            train_frame = X_train.train_data
+            val_frame = None
         else:
             # No usable labeled validation partition: the test frame is
             # empty, an unlabeled prediction frame (timestamps and
-            # regressors only, which must not be read as validation data),
-            # or shorter than the forecast horizon. Hold out the most
+            # regressors only, or a target column with all labels missing,
+            # which must not be read as validation data), or shorter than
+            # the forecast horizon. Hold out the most
             # recent training rows for validation instead, sized to at
             # least the horizon so the dataset holds at least one full
             # sequence (a plain 20% split of 120 rows is 24 rows, shorter
@@ -292,14 +317,15 @@ class TCNEstimator(TimeSeriesEstimator):
             self.horizon,
         )
         train_loader = DataLoader(train_dataset, batch_size=self.batch_size, shuffle=False)
-        val_dataset = DataframeDataset(
-            val_frame,
-            self.target_col,
-            self.feature_cols,
-            self.horizon,
-        )
-
-        val_loader = DataLoader(val_dataset, batch_size=self.batch_size, shuffle=False)
+        val_loader = None
+        if val_frame is not None:
+            val_dataset = DataframeDataset(
+                val_frame,
+                self.target_col,
+                self.feature_cols,
+                self.horizon,
+            )
+            val_loader = DataLoader(val_dataset, batch_size=self.batch_size, shuffle=False)
 
         model = TCNForecaster(
             len(self.feature_cols),
@@ -314,13 +340,15 @@ class TCNEstimator(TimeSeriesEstimator):
         # Training loop
         # gpus is deprecated in v1.7 and removed in v2.0
         # accelerator="auto" can cast all condition.
+        callbacks = [LearningRateMonitor()]
+        if val_loader is not None:
+            callbacks.insert(
+                0, EarlyStopping(monitor="val_loss", min_delta=1e-4, patience=10, verbose=False, mode="min")
+            )
         trainer = pl.Trainer(
             max_epochs=kwargs.get("max_epochs", 10),
             accelerator="auto",
-            callbacks=[
-                EarlyStopping(monitor="val_loss", min_delta=1e-4, patience=10, verbose=False, mode="min"),
-                LearningRateMonitor(),
-            ],
+            callbacks=callbacks,
             logger=TensorBoardLogger(kwargs.get("log_dir", "logs/lightning_logs")),  # logging results to a tensorboard
             max_time=deltabudget,
             enable_model_summary=False,
