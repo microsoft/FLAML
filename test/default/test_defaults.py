@@ -7,11 +7,16 @@ from test._artifact_paths import TEST_DATA_HOME, artifact_path
 import numpy as np
 import pandas as pd
 import pytest
+from sklearn import config_context
+from sklearn.base import BaseEstimator, clone
 from sklearn.datasets import fetch_california_housing, load_breast_cancer, load_iris
-from sklearn.model_selection import train_test_split
+from sklearn.ensemble import BaggingClassifier
+from sklearn.model_selection import GridSearchCV, train_test_split
+from sklearn.tree import DecisionTreeClassifier
 
 from flaml import AutoML
 from flaml.default import (
+    flamlize_estimator,
     portfolio,
     preprocess_and_suggest_hyperparams,
     regret,
@@ -205,6 +210,167 @@ def test_forest_classifier_predict_transforms_features_once(estimator_name, feat
     np.testing.assert_array_equal(y_pred, classifier.classes_[y_proba.argmax(axis=1)])
     assert (y_pred == y).mean() > 0.9
     assert not [w for w in caught if "unseen at fit time" in str(w.message)]
+
+
+needs_clone_hook = pytest.mark.skipif(
+    not hasattr(BaseEstimator, "__sklearn_clone__"), reason="requires scikit-learn >= 1.3"
+)
+flamlized_classifiers = pytest.mark.parametrize(
+    "estimator_name", ["RandomForestClassifier", "ExtraTreesClassifier", "LGBMClassifier", "XGBClassifier"]
+)
+
+
+@flamlized_classifiers
+def test_flamlized_set_params(estimator_name):
+    import flaml.default
+
+    X, y = load_iris(return_X_y=True, as_frame=True)
+    estimator = getattr(flaml.default, estimator_name)(n_jobs=1).set_params(n_estimators=3)
+    assert estimator.fit(X, y).n_estimators == 3
+
+
+@needs_clone_hook
+@flamlized_classifiers
+def test_flamlized_clone(estimator_name):
+    import flaml.default
+
+    X, y = load_iris(return_X_y=True, as_frame=True)
+    estimator = getattr(flaml.default, estimator_name)(n_jobs=1)
+    suggested = estimator.suggest_hyperparams(X, y)[0]
+    assert clone(estimator).suggest_hyperparams(X, y)[0] == suggested
+
+    estimator.set_params(n_estimators=3).fit(X, y)
+    assert clone(estimator).suggest_hyperparams(X, y)[0] == {**suggested, "n_estimators": 3}
+
+    estimator.set_params(default_location="somewhere")
+    assert clone(estimator)._default_location == "somewhere"
+
+
+@needs_clone_hook
+@flamlized_classifiers
+def test_flamlized_clone_drops_earlier_suggestions(estimator_name):
+    import flaml.default
+
+    iris, cancer = load_iris(return_X_y=True, as_frame=True), load_breast_cancer(return_X_y=True, as_frame=True)
+    estimator = getattr(flaml.default, estimator_name)(n_jobs=1)
+    params = estimator.get_params()
+    cloned = clone(estimator.fit(*iris).fit(*iris))
+    assert cloned.get_params() == params
+    assert cloned.fit(*cancer).get_params() == type(estimator)(n_jobs=1).fit(*cancer).get_params()
+
+
+@needs_clone_hook
+# lightgbm itself ignores an attribute set after set_params
+@pytest.mark.parametrize("estimator_name", ["RandomForestClassifier", "ExtraTreesClassifier", "XGBClassifier"])
+def test_flamlized_clone_keeps_changes_made_after_fit(estimator_name):
+    import flaml.default
+
+    X, y = load_iris(return_X_y=True, as_frame=True)
+    estimator = getattr(flaml.default, estimator_name)(n_jobs=1).fit(X, y)
+    estimator.n_estimators = 3
+    for model in (clone(estimator), clone(deepcopy(estimator))):
+        assert model._params == {"n_jobs": 1, "n_estimators": 3}
+        assert model.fit(X, y).n_estimators == 3
+    assert estimator.fit(X, y).n_estimators == 3
+
+
+@needs_clone_hook
+@pytest.mark.parametrize("container", [list, np.array])
+def test_flamlized_clone_keeps_in_place_edits(container):
+    from flaml.default import RandomForestClassifier
+
+    X, y = load_breast_cancer(return_X_y=True, as_frame=True)
+    constraints = container([0] * X.shape[1])
+
+    class WithSuggestedConstraints(RandomForestClassifier):
+        def suggest_hyperparams(self, X, y):
+            hyperparams, *rest = super().suggest_hyperparams(X, y)
+            return {"class_weight": {0: 1, 1: 1}, "monotonic_cst": constraints, **hyperparams}, *rest
+
+    estimator = WithSuggestedConstraints(n_jobs=1).fit(X, y)
+    assert clone(estimator)._params == {"n_jobs": 1}
+
+    estimator.monotonic_cst[0] = 1
+    estimator.class_weight[0] = 5
+    cloned = clone(estimator)
+    assert list(cloned.monotonic_cst) == [1] + [0] * (X.shape[1] - 1)
+    assert cloned.class_weight == {0: 5, 1: 1}
+
+
+@flamlized_classifiers
+def test_flamlized_refit_drops_earlier_suggestions(estimator_name):
+    import flaml.default
+
+    iris, cancer = load_iris(return_X_y=True, as_frame=True), load_breast_cancer(return_X_y=True, as_frame=True)
+    estimator_class = getattr(flaml.default, estimator_name)
+    refitted = estimator_class(n_jobs=1).fit(*iris).fit(*cancer)
+    assert refitted.get_params() == estimator_class(n_jobs=1).fit(*cancer).get_params()
+
+
+def test_flamlized_xgb_refit_with_another_portfolio():
+    from flaml.default import XGBClassifier
+
+    X, y = load_iris(return_X_y=True, as_frame=True)
+    refitted = XGBClassifier(n_jobs=1, max_depth=0).fit(X, y).set_params(max_depth=6).fit(X, y)
+    assert refitted.get_params() == XGBClassifier(n_jobs=1, max_depth=6).fit(X, y).get_params()
+
+
+@needs_clone_hook
+def test_flamlized_xgb_random_state():
+    import xgboost
+
+    from flaml.default import XGBClassifier
+
+    X, y = load_iris(return_X_y=True, as_frame=True)
+    estimator = XGBClassifier(n_jobs=1, random_state=np.random.RandomState(0))
+    hyperparams, _, X_transformed, y_transformed = estimator.suggest_hyperparams(X, y)
+    native_rng = np.random.RandomState(0)
+    native = xgboost.XGBClassifier(**{**hyperparams, "random_state": native_rng}).fit(X_transformed, y_transformed)
+
+    estimator.fit(X, y)
+    assert estimator.get_booster().save_config() == native.get_booster().save_config()
+    assert estimator.random_state.randint(1000) == native_rng.randint(1000)
+    assert isinstance(clone(estimator).random_state, int)
+
+
+@needs_clone_hook
+def test_flamlized_clone_nested_estimator():
+    nested = DecisionTreeClassifier().fit([[0], [1]], [0, 1])
+    estimator = flamlize_estimator(BaggingClassifier, "rf", "classification")(estimator=nested)
+    estimator.set_params(estimator__max_depth=2)
+
+    cloned = clone(estimator)
+    assert cloned.estimator.max_depth == 2
+    assert not hasattr(cloned.estimator, "tree_")
+
+
+@needs_clone_hook
+def test_flamlized_clone_keeps_metadata_request():
+    from flaml.default import RandomForestClassifier
+
+    with config_context(enable_metadata_routing=True):
+        cloned = clone(RandomForestClassifier().set_fit_request(sample_weight=True))
+        assert cloned.get_metadata_routing().fit.requests["sample_weight"] is True
+
+
+@needs_clone_hook
+def test_flamlized_clone_subclass():
+    from flaml.default import RandomForestClassifier
+
+    class SmallForest(RandomForestClassifier):
+        def __init__(self, n_estimators=5):
+            super().__init__(n_estimators=n_estimators)
+
+    assert clone(SmallForest(n_estimators=7)).n_estimators == 7
+
+
+def test_flamlized_grid_search():
+    from flaml.default import RandomForestClassifier
+
+    X, y = load_iris(return_X_y=True, as_frame=True)
+    search = GridSearchCV(RandomForestClassifier(n_jobs=1), {"n_estimators": [2, 4]}, cv=2)
+    search.fit(X, y)
+    assert len(search.best_estimator_.estimators_) == search.best_params_["n_estimators"]
 
 
 def test_lgbm():
