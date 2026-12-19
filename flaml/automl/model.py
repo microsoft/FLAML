@@ -1610,7 +1610,9 @@ class LGBMEstimator(BaseEstimator):
         start_time = time.time()
         deadline = start_time + budget if budget else np.inf
         n_iter = self.params.get(self.ITER_HP, self.DEFAULT_ITER)
+        self._requested_iter = n_iter  # before the time and memory caps below
         trained = False
+        probe_only = False
         if not self.HAS_CALLBACK:
             mem0 = psutil.virtual_memory().available if psutil is not None else 1
             if (
@@ -1621,7 +1623,8 @@ class LGBMEstimator(BaseEstimator):
                     and psutil is not None
                 )
                 and n_iter > 1
-                and not is_retrain
+                # a retrain reuses the timing of an earlier fit; a fresh estimator under a finite budget has none
+                and not (is_retrain and (budget is None or self._time_per_iter))
             ):
                 self.params[self.ITER_HP] = 1
                 self._t1 = self._fit(X_train, y_train, **kwargs)
@@ -1629,29 +1632,37 @@ class LGBMEstimator(BaseEstimator):
                     return self._t1
                 mem1 = psutil.virtual_memory().available if psutil is not None else 1
                 self._mem1 = mem0 - mem1
-                self.params[self.ITER_HP] = min(n_iter, 4)
-                self._t2 = self._fit(X_train, y_train, **kwargs)
-                mem2 = psutil.virtual_memory().available if psutil is not None else 1
-                self._mem2 = max(mem0 - mem2, self._mem1)
-                # if self._mem1 <= 0:
-                #     self._mem_per_iter = self._mem2 / (self.params[self.ITER_HP] + 1)
-                # elif self._mem2 <= 0:
-                #     self._mem_per_iter = self._mem1
-                # else:
-                self._mem_per_iter = min(self._mem1, self._mem2 / self.params[self.ITER_HP])
-                # if self._mem_per_iter <= 1 and psutil is not None:
-                #     n_iter = self.params[self.ITER_HP]
-                self._time_per_iter = (
-                    (self._t2 - self._t1) / (self.params[self.ITER_HP] - 1)
-                    if self._t2 > self._t1
-                    else self._t1
-                    if self._t1
-                    else 0.001
-                )
-                self._train_size = X_train.shape[0]
-                if budget is not None and self._t1 + self._t2 >= budget or n_iter == self.params[self.ITER_HP]:
-                    # self.params[self.ITER_HP] = n_iter
-                    return time.time() - start_time
+                if is_retrain:
+                    # fresh retrain under a finite budget: the one-tree probe is the only measurement, so the
+                    # budget and memory caps below size the final fit instead of a larger probe
+                    self._mem_per_iter = self._mem1
+                    self._time_per_iter = self._t1 if self._t1 else 0.001
+                    self._train_size = X_train.shape[0]
+                    probe_only = True
+                else:
+                    self.params[self.ITER_HP] = min(n_iter, 4)
+                    self._t2 = self._fit(X_train, y_train, **kwargs)
+                    mem2 = psutil.virtual_memory().available if psutil is not None else 1
+                    self._mem2 = max(mem0 - mem2, self._mem1)
+                    # if self._mem1 <= 0:
+                    #     self._mem_per_iter = self._mem2 / (self.params[self.ITER_HP] + 1)
+                    # elif self._mem2 <= 0:
+                    #     self._mem_per_iter = self._mem1
+                    # else:
+                    self._mem_per_iter = min(self._mem1, self._mem2 / self.params[self.ITER_HP])
+                    # if self._mem_per_iter <= 1 and psutil is not None:
+                    #     n_iter = self.params[self.ITER_HP]
+                    self._time_per_iter = (
+                        (self._t2 - self._t1) / (self.params[self.ITER_HP] - 1)
+                        if self._t2 > self._t1
+                        else self._t1
+                        if self._t1
+                        else 0.001
+                    )
+                    self._train_size = X_train.shape[0]
+                    if budget is not None and self._t1 + self._t2 >= budget or n_iter == self.params[self.ITER_HP]:
+                        # self.params[self.ITER_HP] = n_iter
+                        return time.time() - start_time
                 trained = True
             # logger.debug(mem0)
             # logger.debug(self._mem_per_iter)
@@ -1660,7 +1671,7 @@ class LGBMEstimator(BaseEstimator):
                     n_iter,
                     (
                         int((budget - time.time() + start_time - self._t1) / self._time_per_iter + 1)
-                        if budget is not None
+                        if budget is not None and hasattr(self, "_t1")
                         else n_iter
                     ),
                     (
@@ -1671,6 +1682,10 @@ class LGBMEstimator(BaseEstimator):
                 )
                 if trained and max_iter <= self.params[self.ITER_HP]:
                     return time.time() - start_time
+                if probe_only:
+                    # mem0 was read before the probe was fitted: drop the probe so its memory is not held on top
+                    # of the replacement forest that the cap above sized
+                    self._model = None
                 # when not trained, train at least one iter
                 self.params[self.ITER_HP] = max(max_iter, 1)
         if self.HAS_CALLBACK:
