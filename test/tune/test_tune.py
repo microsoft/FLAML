@@ -594,6 +594,15 @@ def test_metric_constraint_violations_of_special_values():
     # an exact gap too small for a float still counts as a violation
     assert _metric_constraint_violations({"p": Fraction(1, 10**400)}, [("p", "<=", 0)])[0] > 0
     assert _metric_constraint_violations({"p": np.float32(0.75)}, [("p", "<=", 0.5)]) == [0.25]
+    # integers, Fractions and Decimals beyond the float range are numbers, as values and thresholds
+    huge = 10**400
+    assert _metric_constraint_violations({"p": huge}, [("p", ">=", 0)]) == [-float("inf")]
+    assert _metric_constraint_violations({"p": huge}, [("p", "<=", 0)]) == [float("inf")]
+    assert _metric_constraint_violations({"p": huge}, [("p", "<=", huge + 1)]) == [-1.0]
+    assert _metric_constraint_violations({"p": Fraction(huge, 3)}, [("p", ">=", 0)]) == [-float("inf")]
+    assert _metric_constraint_violations({"p": Decimal("1e400")}, [("p", ">=", 0)]) == [-float("inf")]
+    assert _metric_constraint_violations({"p": Decimal("NaN")}, [("p", ">=", 0)]) == [float("inf")]
+    assert _metric_constraint_violations({"p": 0}, [("p", "<=", huge)]) == [-float("inf")]
 
 
 def test_large_constraint_violation_is_not_penalized_more_than_a_missing_value():

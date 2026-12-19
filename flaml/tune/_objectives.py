@@ -26,6 +26,20 @@ def _scalar(value):
     return value
 
 
+def _real_kind(value):
+    """ "number" or "nan" for a real number, else None. Integers, Fractions and Decimals of any size
+    are checked without converting them to float, which would overflow."""
+    if not isinstance(value, Number):
+        return None
+    if isinstance(value, (Integral, Fraction)):
+        return "number"
+    try:
+        nan = value.is_nan() if isinstance(value, Decimal) else math.isnan(value)
+    except (TypeError, ValueError, OverflowError):
+        return None
+    return "nan" if nan else "number"
+
+
 def _check_metric_constraints(metric_constraints):
     """Raise ValueError for a ``(metric, sign, threshold)`` constraint whose sign isn't "<=" or ">="
     or whose threshold isn't a number (``inf`` and ``-inf`` are allowed, NaN isn't; a 0-d array
@@ -35,8 +49,7 @@ def _check_metric_constraints(metric_constraints):
             raise ValueError(f"Metric constraint {constraint!r} must be a (metric, sign, threshold) tuple.")
         if constraint[1] not in ("<=", ">="):
             raise ValueError(f"The sign of metric constraint {tuple(constraint)} must be '<=' or '>='.")
-        threshold = _scalar(constraint[2])
-        if not _is_valid_score(threshold, finite=False) or math.isnan(threshold):
+        if _real_kind(_scalar(constraint[2])) != "number":
             raise ValueError(
                 f"The threshold of metric constraint {tuple(constraint)} must be a number other than NaN, "
                 f"got {type(constraint[2]).__name__}."
@@ -90,9 +103,10 @@ def _metric_constraint_violations(result, metric_constraints):
     for name, sign, threshold in metric_constraints:
         threshold = _scalar(threshold)
         value = _scalar(result.get(name, result.get(f"metric_for_logging/{name}")))
-        if not _is_valid_score(value, finite=False):
+        kind = _real_kind(value)
+        if kind is None:
             violations.append(None)
-        elif math.isnan(value):
+        elif kind == "nan":
             violations.append(math.inf)
         elif value == threshold:
             # also for an infinite threshold, where value - threshold is NaN
