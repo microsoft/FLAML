@@ -425,6 +425,7 @@ class BlendSearch(Searcher):
         # signatures whose entry in self._result is a placeholder for a config rejected by
         # config_constraints, not an evaluation; they go with the results they mark
         self._config_constraint_signatures = set()
+        self._proposed_random_trial = False
         self._cost_used = 0
         while self._evaluated_rewards:
             # go over the evaluated rewards
@@ -1236,7 +1237,12 @@ class RandomSearch(CFO):
         if self._points_to_evaluate:
             return super().suggest(trial_id)
         config, _ = self._ls.complete_config({})
+        # random samples bypass _trial_proposed_by and _result, see _has_run_trials
+        self._proposed_random_trial = True
         return config
+
+    def _has_run_trials(self):
+        return getattr(self, "_proposed_random_trial", False) or super()._has_run_trials()
 
     def on_trial_complete(self, trial_id: str, result: Optional[Dict] = None, error: bool = False):
         return

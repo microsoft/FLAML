@@ -598,6 +598,7 @@ def test_queued_evaluated_rewards_count_as_trials():
 
 def test_lexico_objectives_given_to_tune_run_reach_the_searcher():
     from flaml import BlendSearch, tune
+    from flaml.tune.searcher.blendsearch import RandomSearch
     from flaml.tune.searcher.cfo_cat import CFOCat
     from flaml.tune.searcher.suggestion import ConcurrencyLimiter
 
@@ -744,11 +745,23 @@ def test_lexico_objectives_given_to_tune_run_reach_the_searcher():
     # the metric tune.run would use can't be training_iteration
     with pytest.raises(ValueError, match="training_iteration is reserved"):
         run(CFO(metric="training_iteration", lexico_objectives={"metrics": ["f1", "training_iteration"]}), None)
+    # nor any later objective, given by tune.run or the searcher's own
+    later = {"metrics": ["f1", "training_iteration"]}
+    for searcher, objectives in [
+        (CFO(low_cost_partial_config={"x": -10.0}), later),
+        (CFO(lexico_objectives=later), None),
+    ]:
+        with pytest.raises(ValueError, match="training_iteration is reserved"):
+            run(searcher, objectives)
 
     used = CFO(low_cost_partial_config={"x": -10.0})
     run(used, None, metric="f2", mode="min")
+    # RandomSearch samples without recording them like CFO does
+    used_random = RandomSearch(low_cost_partial_config={"x": -10.0})
+    run(used_random, None, metric="f2", mode="min")
     for searcher, objectives, message in [
         (used, lexico(), "has already run trials"),
+        (used_random, lexico(), "has already run trials"),
         (CFO(lexico_objectives=lexico()), lexico(("min", "max")), "differs from"),
         (BlendSearch(), lexico(), "must be CFO"),
         (BlendSearch(lexico_objectives=lexico()), None, "only CFO and its subclasses"),

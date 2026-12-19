@@ -868,7 +868,8 @@ def run(
             raise ValueError("lexico_objectives differs from the lexico_objectives of search_alg.")
         if lexico_metric_and_mode is not None:
             used_metric, used_mode = lexico_metric_and_mode
-            if used_metric == "training_iteration":
+            # report() sets training_iteration to the framework's progress, whatever the trial reports
+            if "training_iteration" in (used_metric, *lexico_objectives["metrics"]):
                 raise ValueError(
                     "training_iteration is reserved for framework progress; choose a different objective name."
                 )
