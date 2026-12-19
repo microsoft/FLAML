@@ -200,12 +200,23 @@ class TCNEstimator(TimeSeriesEstimator):
         # prediction frames would be rejected as missing regressors.
         original_regressors = list(X_train.regressors)
         self.user_regressors = original_regressors
-        self.generated_features = []
         # Reserve the current target, not a previous fit's, during
         # enrichment (the base fit that sets it runs afterwards).
         self.target_names = X_train.target_names
         self.time_col = X_train.time_col
-        X_train = self.enrich(X_train)
+        # TCN consumes only known-real features (plus generated derivatives
+        # of datetime columns); select those required inputs before
+        # enrichment so unused integer/string covariates are not required
+        # in the validation partition. All original names stay reserved
+        # against generated-name collisions via ``user_regressors``.
+        known_reals = set(X_train.time_varying_known_reals or [])
+        self.regressors = [
+            name
+            for name in original_regressors
+            if name in known_reals
+            or (name in X_train.train_data.columns and pd.api.types.is_datetime64_any_dtype(X_train.train_data[name]))
+        ]
+        X_train = self.enrich(X_train, fresh_fit=True)
         super().fit(X_train, y_train, budget, **kwargs)
         self.user_regressors = original_regressors
 
