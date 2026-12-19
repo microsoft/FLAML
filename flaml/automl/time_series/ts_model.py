@@ -89,11 +89,14 @@ class TimeSeriesEstimator(SKLearnEstimator):
         # Estimators pickled before ``generated_features`` existed do not
         # call ``__init__`` on unpickling. Infer the enrichment-owned names
         # from the fitted schema by deriving exactly what the feature
-        # generator would have produced from each possible datetime source
-        # (the time column and any original regressor, which is where
-        # Prophet's legacy schema keeps its generated names too), rather
-        # than matching a suffix pattern that would also claim legitimate
-        # regressors such as ``promotion_sin1``.
+        # generator would have produced from each datetime source (the
+        # time column, plus original regressors that are datetime columns
+        # in the saved training data -- Prophet's legacy schema keeps its
+        # generated names in ``user_regressors`` too), rather than matching
+        # a suffix pattern that would also claim legitimate regressors
+        # such as ``promotion_sin1``. A numeric regressor is never a
+        # source: treating ``promotion`` as one would claim and drop a
+        # genuine ``promotion_sin1`` that enrichment cannot regenerate.
         fitted = (
             list(self.regressors or [])
             + list(getattr(self, "feature_cols", None) or [])
@@ -103,7 +106,14 @@ class TimeSeriesEstimator(SKLearnEstimator):
             degree = int(self.params.get("monthly_fourier_degree", 4))
         except (AttributeError, TypeError, ValueError):
             degree = 4
-        sources = {self.time_col} | set(getattr(self, "user_regressors", None) or [])
+        sources = {self.time_col}
+        train_data = getattr(getattr(self, "X_train", None), "train_data", None)
+        if train_data is not None:
+            sources |= {
+                name
+                for name in getattr(self, "user_regressors", None) or []
+                if name in train_data.columns and pd.api.types.is_datetime64_any_dtype(train_data[name])
+            }
         generated = set()
         for source in sources:
             if not source:

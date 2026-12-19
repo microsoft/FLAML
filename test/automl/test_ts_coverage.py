@@ -547,19 +547,37 @@ class TestEnrichDataframe:
 
     def test_enrich_legacy_keeps_legitimate_sin_suffix_regressor(self):
         # ``promotion_sin1`` is not generated from the ``time`` source, so
-        # legacy inference must not claim or drop it.
+        # legacy inference must not claim or drop it -- including when a
+        # numeric ``promotion`` regressor is also present: only datetime
+        # columns in the saved training data are possible sources.
+        from flaml.automl.time_series.ts_data import TimeSeriesDataset
         from flaml.automl.time_series.ts_model import TimeSeriesEstimator
 
         estimator = TimeSeriesEstimator()
         del estimator.generated_features
         estimator.time_col = "time"
         estimator.target_names = ["y"]
-        estimator.user_regressors = ["promotion_sin1"]
-        estimator.regressors = ["promotion_sin1"]
+        estimator.user_regressors = ["promotion", "promotion_sin1"]
+        estimator.regressors = ["promotion", "promotion_sin1"]
         estimator.params = {"monthly_fourier_degree": 4, "fourier_time_features": 1}
-        frame = pd.DataFrame({"time": pd.to_datetime(["2021-02-04"]), "promotion_sin1": [7.0]})
+        dates = pd.date_range("2020-01-01", periods=30, freq="D")
+        estimator.X_train = TimeSeriesDataset(
+            pd.DataFrame(
+                {
+                    "time": dates,
+                    "y": np.arange(30, dtype=float),
+                    "promotion": np.ones(30),
+                    "promotion_sin1": np.full(30, 7.0),
+                }
+            ),
+            time_col="time",
+            target_names="y",
+        )
+        frame = pd.DataFrame({"time": pd.to_datetime(["2021-02-04"]), "promotion": [2.0], "promotion_sin1": [7.0]})
         result = estimator.enrich(frame)
+        assert result["promotion"].tolist() == [2.0]
         assert result["promotion_sin1"].tolist() == [7.0]
+        assert "promotion_sin1" not in estimator.generated_features
 
     @pytest.mark.skipif(
         not _can_import("statsmodels"),
@@ -588,6 +606,45 @@ class TestEnrichDataframe:
     def test_tcn_fit_ignores_unused_covariates_in_validation(self, tmp_path, monkeypatch):
         # TCN consumes known reals only; a training-only integer/string
         # covariate absent from the validation partition must not block fit.
+        from flaml.automl.time_series.tcn import TCNEstimator
+        from flaml.automl.time_series.ts_data import TimeSeriesDataset
+
+        monkeypatch.chdir(tmp_path)
+        dates = pd.date_range("2020-01-01", periods=120, freq="D")
+        df = pd.DataFrame(
+            {
+                "time": dates,
+                "y": np.arange(120, dtype=float),
+                "price": np.linspace(1.0, 2.0, 120),
+                "count": np.ones(120, dtype=int),
+                "label": ["a"] * 120,
+            }
+        )
+        # Labeled validation partition: ``y`` is present (TCN reads it for
+        # validation), while the unused ``count``/``label`` covariates are
+        # absent and must not block fitting.
+        test = pd.DataFrame(
+            {
+                "time": pd.date_range("2020-04-30", periods=10, freq="D"),
+                "y": np.arange(120, 130, dtype=float),
+                "price": np.linspace(2.0, 3.0, 10),
+            }
+        )
+        dataset = TimeSeriesDataset(df, time_col="time", target_names="y", test_data=test)
+        estimator = TCNEstimator(num_levels=1, num_hidden=2, kernel_size=2, dropout=0.0, learning_rate=1e-3)
+        estimator.params.update({"monthly_fourier_degree": 0, "fourier_time_features": 0})
+        estimator.fit(dataset, period=2, max_epochs=1)
+        assert "count" not in estimator.feature_cols
+        assert "label" not in estimator.feature_cols
+
+    @pytest.mark.skipif(
+        not (_can_import("torch") and _can_import("pytorch_lightning")),
+        reason="torch/pytorch_lightning not installed",
+    )
+    def test_tcn_fit_with_unlabeled_prediction_frame(self, tmp_path, monkeypatch):
+        # A timestamp-only (unlabeled) test partition is a prediction
+        # frame, not validation data: fit must validate on a training
+        # split instead of reading the missing target column.
         from flaml.automl.time_series.tcn import TCNEstimator
         from flaml.automl.time_series.ts_data import TimeSeriesDataset
 

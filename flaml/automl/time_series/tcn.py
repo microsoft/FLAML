@@ -245,7 +245,7 @@ class TCNEstimator(TimeSeriesEstimator):
             self.horizon,
         )
         train_loader = DataLoader(train_dataset, batch_size=self.batch_size, shuffle=False)
-        if not X_train.test_data.empty:
+        if not X_train.test_data.empty and self.target_col in X_train.test_data.columns:
             val_dataset = DataframeDataset(
                 X_train.test_data,
                 self.target_col,
@@ -253,6 +253,10 @@ class TCNEstimator(TimeSeriesEstimator):
                 self.horizon,
             )
         else:
+            # No labeled validation partition: the test frame is either
+            # empty or an unlabeled prediction frame (timestamps and
+            # regressors only), which must not be read as validation data.
+            # Validate on a training split instead.
             val_dataset = DataframeDataset(
                 X_train.train_data.sample(frac=0.2, random_state=kwargs.get("random_state", 0)),
                 self.target_col,
