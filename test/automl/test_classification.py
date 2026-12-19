@@ -439,6 +439,14 @@ class TestClassification(unittest.TestCase):
         print(automl_experiment.best_estimator)
 
 
+@pytest.fixture
+def unlimited_lrl2(estimator, monkeypatch):
+    if estimator == "lrl2":
+        # A memory limit can replace logistic regression with a dummy classifier on only some CV folds.
+        monkeypatch.setattr(LRL2Classifier, "limit_resource", False)
+
+
+@pytest.mark.usefixtures("unlimited_lrl2")
 @pytest.mark.parametrize(
     "estimator",
     [
@@ -514,6 +522,7 @@ def test_reproducibility_of_classification_models(estimator: str, monkeypatch):
         assert isinstance(best_model.estimator, best_model.estimator_class)
 
 
+@pytest.mark.usefixtures("unlimited_lrl2")
 @pytest.mark.parametrize(
     "estimator",
     [
