@@ -1,9 +1,13 @@
 """Shared score eligibility and lexicographic comparison rules."""
 
 import math
-from numbers import Number
+from decimal import Decimal
+from fractions import Fraction
+from numbers import Integral, Number, Real
 
 import numpy as np
+
+from .trial import flatten_dict
 
 
 def _is_valid_score(value, *, finite=True):
@@ -13,6 +17,111 @@ def _is_valid_score(value, *, finite=True):
         return math.isfinite(value) or not finite
     except (TypeError, ValueError, OverflowError):
         return False
+
+
+def _scalar(value):
+    """``value``, or its ``.item()`` if it is a 0-d array."""
+    if getattr(value, "shape", None) == () and hasattr(value, "item"):
+        return value.item()
+    return value
+
+
+def _real_kind(value):
+    """ "number" or "nan" for a real number, else None. Integers, Fractions and Decimals of any size
+    are checked without converting them to float, which would overflow."""
+    if not isinstance(value, Number):
+        return None
+    if isinstance(value, (Integral, Fraction)):
+        return "number"
+    try:
+        nan = value.is_nan() if isinstance(value, Decimal) else math.isnan(value)
+    except (TypeError, ValueError, OverflowError):
+        return None
+    return "nan" if nan else "number"
+
+
+def _check_metric_constraints(metric_constraints):
+    """Raise ValueError for a ``(metric, sign, threshold)`` constraint whose sign isn't "<=" or ">="
+    or whose threshold isn't a number (``inf`` and ``-inf`` are allowed, NaN isn't; a 0-d array
+    is read with ``.item()``)."""
+    for constraint in metric_constraints or ():
+        if len(constraint) != 3:
+            raise ValueError(f"Metric constraint {constraint!r} must be a (metric, sign, threshold) tuple.")
+        if constraint[1] not in ("<=", ">="):
+            raise ValueError(f"The sign of metric constraint {tuple(constraint)} must be '<=' or '>='.")
+        if _real_kind(_scalar(constraint[2])) != "number":
+            raise ValueError(
+                f"The threshold of metric constraint {tuple(constraint)} must be a number other than NaN, "
+                f"got {type(constraint[2]).__name__}."
+            )
+
+
+_SMALLEST_POSITIVE = math.ulp(0.0)
+
+
+def _exact(x):
+    """``x`` as a Fraction, or None if it can't be represented exactly (infinite, or not a real number)."""
+    try:
+        if isinstance(x, (Integral, Fraction)):
+            return Fraction(int(x)) if not isinstance(x, Fraction) else x
+        if isinstance(x, Decimal):
+            return Fraction(x)
+        if isinstance(x, Real):
+            return Fraction(float(x))
+    except (OverflowError, TypeError, ValueError):
+        pass
+    return None
+
+
+def _difference(a, b):
+    """``a - b`` as a float, computed exactly for mixed int, float, Decimal and numpy values, and
+    ``inf`` or ``-inf`` when it is too large for a float."""
+    exact_a, exact_b = _exact(a), _exact(b)
+    if exact_a is None or exact_b is None:
+        # an infinite operand; a == b was handled by the caller, so the result is infinite
+        return math.inf if a > b else -math.inf
+    difference = exact_a - exact_b
+    try:
+        return float(difference)
+    except OverflowError:
+        return math.inf if difference > 0 else -math.inf
+
+
+def _metric_constraint_violations(result, metric_constraints):
+    """Return how much ``result`` violates each ``(metric, sign, threshold)`` constraint.
+
+    A positive number is a violation and zero or less means the constraint holds.
+    Nested results are looked up by their flattened ``a/b`` metric names. A name that
+    isn't in the result is also looked up under ``metric_for_logging``, where AutoML
+    reports the metrics of a custom metric function. NaN can't satisfy a constraint,
+    so its violation is ``inf``. The entry is None when the result has no numeric value
+    for the metric. A 0-d array value is read with ``.item()``.
+    """
+    _check_metric_constraints(metric_constraints)
+    result = flatten_dict(result or {})
+    violations = []
+    for name, sign, threshold in metric_constraints:
+        threshold = _scalar(threshold)
+        value = _scalar(result.get(name, result.get(f"metric_for_logging/{name}")))
+        kind = _real_kind(value)
+        if kind is None:
+            violations.append(None)
+        elif kind == "nan":
+            violations.append(math.inf)
+        elif value == threshold:
+            # also for an infinite threshold, where value - threshold is NaN
+            violations.append(0)
+        else:
+            # whether the constraint holds comes from the exact comparison, the size of the gap from
+            # an exact difference, as float subtraction can round it to zero or overflow
+            holds = value <= threshold if sign == "<=" else value >= threshold
+            gap = _difference(value, threshold) if sign == "<=" else _difference(threshold, value)
+            if holds:
+                violations.append(min(gap, 0))
+            else:
+                # the smallest positive float, if the gap underflows
+                violations.append(max(gap, _SMALLEST_POSITIVE))
+    return violations
 
 
 def _minimized_objectives(result, objectives):

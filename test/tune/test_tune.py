@@ -5,7 +5,10 @@ import math
 import os
 import sys
 import time
+from decimal import Decimal
+from fractions import Fraction
 
+import numpy as np
 import pytest
 import sklearn.datasets
 import sklearn.metrics
@@ -387,6 +390,323 @@ def test_run_training_function_return_value():
         num_samples=10,
         mode="max",
     )
+
+
+def test_best_result_respects_metric_constraints(caplog):
+    from flaml import tune
+
+    def evaluate(config):
+        # loss is lowest for the most negative x, but only x >= 0 is feasible
+        return {"loss": config["x"], "margin": config["x"]}
+
+    points = [{"x": -3.0}, {"x": 2.0}, {"x": 0.5}]
+    analysis = tune.run(
+        evaluate,
+        config={"x": tune.uniform(-5, 5)},
+        metric="loss",
+        mode="min",
+        points_to_evaluate=[dict(p) for p in points],
+        num_samples=len(points),
+        metric_constraints=[("margin", ">=", 0)],
+    )
+    assert analysis.best_config["x"] == 0.5
+    assert analysis.best_result["loss"] == 0.5
+    assert analysis.best_trial.config["x"] == 0.5
+
+    # without any feasible trial, the best trial overall is returned
+    analysis = tune.run(
+        evaluate,
+        config={"x": tune.uniform(-5, 5)},
+        metric="loss",
+        mode="min",
+        points_to_evaluate=[dict(p) for p in points],
+        num_samples=len(points),
+        metric_constraints=[("margin", ">=", 10)],
+    )
+    assert analysis.best_config["x"] == -3.0
+
+    # nor when no feasible trial has a valid objective, and then no warning is logged
+    analysis = tune.run(
+        lambda config: {"loss": config["x"] if config["x"] < 0 else float("inf"), "margin": config["x"]},
+        config={"x": tune.uniform(-5, 5)},
+        metric="loss",
+        mode="min",
+        points_to_evaluate=[{"x": -3.0}, {"x": 2.0}],
+        num_samples=2,
+        metric_constraints=[("margin", ">=", 0)],
+    )
+    with caplog.at_level(logging.WARNING, logger="flaml.tune.analysis"):
+        assert analysis.best_config["x"] == -3.0
+    assert "Could not find best trial" not in caplog.text
+
+
+@pytest.mark.parametrize("margin", [float("nan"), None])
+def test_unknown_constraint_value_is_infeasible(margin):
+    from flaml import tune
+
+    def evaluate(config):
+        result = {"loss": config["x"]}
+        if config["x"] >= 0:
+            result["margin"] = config["x"]
+        elif margin is not None:
+            result["margin"] = margin
+        return result
+
+    points = [{"x": -3.0}, {"x": 0.5}]
+    analysis = tune.run(
+        evaluate,
+        config={"x": tune.uniform(-5, 5)},
+        metric="loss",
+        mode="min",
+        points_to_evaluate=points,
+        num_samples=len(points),
+        metric_constraints=[("margin", ">=", 0)],
+    )
+    assert analysis.best_config["x"] == 0.5
+
+
+def test_best_result_respects_searcher_and_lexico_metric_constraints():
+    from flaml import tune
+
+    def evaluate(config):
+        return {"loss": config["x"], "margin": config["x"]}
+
+    points = [{"x": -3.0}, {"x": 0.5}]
+    # constraints configured only on the supplied searcher
+    searcher = CFO(
+        metric="loss",
+        mode="min",
+        space={"x": tune.uniform(-5, 5)},
+        metric_constraints=[("margin", ">=", 0)],
+        points_to_evaluate=[dict(p) for p in points],
+    )
+    analysis = tune.run(evaluate, search_alg=searcher, metric="loss", mode="min", num_samples=len(points))
+    assert analysis.best_config["x"] == 0.5
+
+    # constraints together with lexicographic objectives
+    analysis = tune.run(
+        evaluate,
+        config={"x": tune.uniform(-5, 5)},
+        lexico_objectives={
+            "metrics": ["loss"],
+            "modes": ["min"],
+            "tolerances": {"loss": 0},
+            "targets": {"loss": -float("inf")},
+        },
+        points_to_evaluate=[dict(p) for p in points],
+        num_samples=len(points),
+        metric_constraints=[("margin", ">=", 0)],
+    )
+    assert analysis.best_config["x"] == 0.5
+
+
+@pytest.mark.parametrize(
+    "name, report, satisfied",
+    [
+        ("precision", {"precision": 0.0}, False),
+        ("precision", {"precision": float("nan")}, False),
+        ("precision", {"precision": None}, False),
+        ("precision", {}, False),
+        ("precision", {"precision": -float("inf")}, False),
+        ("precision", {"precision": 0.9}, True),
+        ("precision", {"precision": float("inf")}, True),
+        ("val/precision", {"val": {"precision": 0.9}}, True),
+        ("val/precision", {"val": {"precision": 0.1}}, False),
+        # AutoML reports the metrics of a custom metric function under metric_for_logging
+        ("precision", {"metric_for_logging": {"precision": 0.9}}, True),
+    ],
+)
+def test_searcher_checks_metric_constraints(name, report, satisfied):
+    from flaml import tune
+
+    searcher = CFO(
+        metric="loss",
+        mode="min",
+        space={"x": tune.uniform(-5, 5)},
+        metric_constraints=[(name, ">=", 0.5)],
+    )
+    config = searcher.suggest("t1")
+    result = {"loss": -10.0, **report, "config": config}
+    searcher.on_trial_complete("t1", result)
+    # a violated constraint is penalized, so the trial can't outrank a feasible one
+    assert (result["loss_lagrange"] == -10.0) == satisfied
+    # the penalized objective stays finite, so the global search can learn from it
+    assert math.isfinite(result["loss_lagrange"])
+    assert searcher._metric_constraint_satisfied == satisfied
+
+
+def test_evaluated_rewards_start_search_under_metric_constraints():
+    from flaml import tune
+
+    # evaluated_rewards only give the objective, not the constrained metric
+    searcher = CFO(
+        metric="loss",
+        mode="min",
+        space={"x": tune.uniform(-5, 5)},
+        low_cost_partial_config={"x": -5.0},
+        metric_constraints=[("precision", ">=", 0.5)],
+        points_to_evaluate=[{"x": 3.0}],
+        evaluated_rewards=[1.0],
+    )
+    # the search goes on from the evaluated point rather than the low-cost one
+    assert searcher.suggest("t1")["x"] > 0
+    # but the point isn't known to satisfy the constraint
+    assert not searcher._metric_constraint_satisfied
+
+
+def test_nni_tuner_reads_reported_metric_constraints():
+    from flaml import tune
+    from flaml.tune.searcher.blendsearch import BlendSearchTuner
+
+    tuner = BlendSearchTuner(
+        metric="loss", mode="min", space={"x": tune.uniform(-5, 5)}, metric_constraints=[("c", "<=", 1)]
+    )
+    config = tuner.suggest("1")
+    tuner.receive_trial_result(1, config, {"default": 0.5, "c": 0.2})
+    assert tuner._metric_constraint_satisfied
+
+
+def test_metric_constraint_violations_of_special_values():
+    from flaml.tune._objectives import _metric_constraint_violations
+
+    assert _metric_constraint_violations({"p": float("inf")}, [("p", ">=", float("inf"))]) == [0]
+    assert _metric_constraint_violations({"p": np.array(0.25)}, [("p", "<=", 0.5)]) == [-0.25]
+    # a 0-d array threshold is read like a 0-d array value
+    assert _metric_constraint_violations({"p": 0.25}, [("p", "<=", np.array(0.5))]) == [-0.25]
+    # a violation that rounds to zero as a float still counts
+    assert _metric_constraint_violations({"p": float(2**60)}, [("p", ">=", 2**60 + 1)])[0] > 0
+    assert _metric_constraint_violations({"p": float(2**60)}, [("p", "<=", 2**60 - 1)])[0] > 0
+    assert _metric_constraint_violations({"p": float(2**60)}, [("p", "<=", 2**60 + 1)])[0] <= 0
+    # numerically equal values give the same, exact violation
+    assert _metric_constraint_violations({"p": 2**60}, [("p", ">=", 2**60 + 1)]) == [1.0]
+    assert _metric_constraint_violations({"p": float(2**60)}, [("p", ">=", 2**60 + 1)]) == [1.0]
+    # a satisfied constraint whose gap doesn't fit in a float
+    n = 2**1023
+    assert _metric_constraint_violations({"p": -n}, [("p", "<=", n)]) == [-float("inf")]
+    assert _metric_constraint_violations({"p": n}, [("p", ">=", -n)]) == [-float("inf")]
+    assert _metric_constraint_violations({"p": n}, [("p", "<=", -n)]) == [float("inf")]
+    # mixed Decimal and float
+    assert _metric_constraint_violations({"p": Decimal("0")}, [("p", "<=", 0.5)]) == [-0.5]
+    assert _metric_constraint_violations({"p": Decimal("1")}, [("p", "<=", 0.5)]) == [0.5]
+    # tiny positive gaps keep their size
+    assert _metric_constraint_violations({"p": 1e-310}, [("p", "<=", 0)]) == [1e-310]
+    assert _metric_constraint_violations({"p": 1e-309}, [("p", "<=", 0)]) == [1e-309]
+    # an exact gap too small for a float still counts as a violation
+    assert _metric_constraint_violations({"p": Fraction(1, 10**400)}, [("p", "<=", 0)])[0] > 0
+    assert _metric_constraint_violations({"p": np.float32(0.75)}, [("p", "<=", 0.5)]) == [0.25]
+    # integers, Fractions and Decimals beyond the float range are numbers, as values and thresholds
+    huge = 10**400
+    assert _metric_constraint_violations({"p": huge}, [("p", ">=", 0)]) == [-float("inf")]
+    assert _metric_constraint_violations({"p": huge}, [("p", "<=", 0)]) == [float("inf")]
+    assert _metric_constraint_violations({"p": huge}, [("p", "<=", huge + 1)]) == [-1.0]
+    assert _metric_constraint_violations({"p": Fraction(huge, 3)}, [("p", ">=", 0)]) == [-float("inf")]
+    assert _metric_constraint_violations({"p": Decimal("1e400")}, [("p", ">=", 0)]) == [-float("inf")]
+    assert _metric_constraint_violations({"p": Decimal("NaN")}, [("p", ">=", 0)]) == [float("inf")]
+    assert _metric_constraint_violations({"p": 0}, [("p", "<=", huge)]) == [-float("inf")]
+
+
+def test_large_constraint_violation_is_not_penalized_more_than_a_missing_value():
+    from flaml import tune
+    from flaml.tune.searcher.blendsearch import PENALTY
+
+    def lagrange(*reports, constraint=("model_bytes", "<=", 1e9)):
+        searcher = CFO(
+            metric="loss",
+            mode="min",
+            space={"x": tune.uniform(-5, 5)},
+            metric_constraints=[constraint],
+        )
+        for i, report in enumerate(reports):
+            result = {"loss": 0.0, **report, "config": searcher.suggest(f"t{i}")}
+            searcher.on_trial_complete(f"t{i}", result)
+        return result["loss_lagrange"]
+
+    small = lagrange({"model_bytes": 1e9 + 1})
+    large = lagrange({"model_bytes": 2e10})
+    larger = lagrange({"model_bytes": 5e10})
+    infinite = lagrange({"model_bytes": float("inf")})
+    missing = lagrange({})
+    assert 0 < small < large < larger < infinite == missing
+    # the product of the coefficient and the violation overflows to inf for these
+    huge = lagrange({"model_bytes": sys.float_info.max})
+    huge_ge = lagrange({"score": -sys.float_info.max}, constraint=("score", ">=", 1.0))
+    # a feasible result first resets the coefficient to 1, so that it grows with the huge violation
+    after_huge = lagrange({"model_bytes": 0.0}, {"model_bytes": sys.float_info.max}, {"model_bytes": 2e9})
+    # each product overflows, so each penalty reaches the missing-value term. For after_huge this
+    # shows that the coefficient grew: with a coefficient of 1, the last violation of 1e9 would give
+    # a penalty of about 1e9.
+    for value in (huge, huge_ge, after_huge):
+        assert np.isfinite(value)
+        assert value == missing
+    # a tiny violation keeps its tiny penalty: the initial coefficient times the violation
+    tiny = lagrange({"c": 1e-300}, constraint=("c", "<=", 0.0))
+    assert math.isclose(tiny, PENALTY * 1e-300, rel_tol=1e-9, abs_tol=0)
+
+
+def test_metric_constraints_must_match_search_alg():
+    from flaml import tune
+
+    constraints = [("margin", ">=", 0), ("loss", "<=", 1)]
+
+    def run(metric_constraints):
+        return tune.run(
+            lambda config: {"loss": config["x"], "margin": config["x"]},
+            config={"x": tune.uniform(0, 1)},
+            search_alg=CFO(metric="loss", mode="min", metric_constraints=constraints),
+            metric="loss",
+            mode="min",
+            num_samples=1,
+            metric_constraints=metric_constraints,
+        )
+
+    # the order doesn't matter
+    run(constraints[::-1])
+    with pytest.raises(ValueError, match="differs from the metric_constraints"):
+        run([])
+    # a searcher without constraints wouldn't penalize the explicit ones
+    with pytest.raises(ValueError, match="differs from the metric_constraints"):
+        tune.run(
+            lambda config: {"loss": config["x"], "margin": config["x"]},
+            config={"x": tune.uniform(0, 1)},
+            search_alg=CFO(metric="loss", mode="min"),
+            num_samples=1,
+            metric_constraints=constraints,
+        )
+    # a 0-d array threshold is accepted
+    tune.run(
+        lambda config: {"loss": config["x"], "margin": config["x"]},
+        config={"x": tune.uniform(0, 1)},
+        metric="loss",
+        mode="min",
+        num_samples=1,
+        metric_constraints=[("margin", ">=", np.array(0.0))],
+    )
+
+
+@pytest.mark.parametrize(
+    "constraint, message",
+    [
+        (("loss", "=>", 0), "must be '<=' or '>='"),
+        (("loss", "<="), r"must be a \(metric, sign, threshold\) tuple"),
+        (("loss", "<=", float("nan")), "must be a number other than NaN"),
+        (("loss", "<=", "1"), "must be a number other than NaN"),
+    ],
+)
+def test_metric_constraint_sign_is_checked(constraint, message):
+    from flaml import tune
+
+    # by a searcher used without tune.run, before any trial
+    with pytest.raises(ValueError, match=message):
+        CFO(metric="loss", mode="min", metric_constraints=[constraint])
+    with pytest.raises(ValueError, match=message):
+        tune.run(
+            lambda config: {"loss": config["x"]},
+            config={"x": tune.uniform(0, 1)},
+            metric="loss",
+            mode="min",
+            num_samples=1,
+            metric_constraints=[constraint],
+        )
 
 
 def test_passing_search_alg():
