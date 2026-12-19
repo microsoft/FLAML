@@ -364,3 +364,22 @@ def test_quniform_does_not_admit_a_written_decimal_far_from_its_float_bound():
     # str(1000000000000000.375) is '1000000000000000.4', 0.025 away: that is not on the 0.2 grid.
     samples = quniform(1e15, 1000000000000000.375, 0.2).sample(size=200, random_state=np.random.RandomState(0))
     assert max(samples) <= 1000000000000000.2
+
+
+def test_quantized_fractional_steps_keep_endpoints_and_float32_indices_stay_exact():
+    # 5 * (1 / 7) is one float step below 5 / 7, which used to invert a singleton's bounds.
+    for sampler in (quniform, qloguniform):
+        for lower, upper, q, count in [
+            (5 / 7, 10 / 7, 1 / 7, 6),
+            (1 / 11, 5 / 11, 1 / 11, 5),
+            (5 / 7, 5 / 7, 1 / 7, 1),
+        ]:
+            domain = sampler(lower, upper, q)
+            samples = domain.sample(size=3000, random_state=np.random.RandomState(0))
+            assert len(set(samples)) == count, (domain, lower, upper, q)
+            assert all(domain.is_valid(s) for s in samples), (domain, lower, upper, q)
+    # float32 cannot hold index 333333333, so it must not admit 1e9, which is not a multiple of 3.
+    samples = quniform(np.float32(1e9), np.float32(1000000128), np.float32(3)).sample(
+        size=3000, random_state=np.random.RandomState(0)
+    )
+    assert min(samples) == 1000000002.0

@@ -525,12 +525,20 @@ class Quantized(Sampler):
             # or if the bound and q as written divide exactly (0.3 / 0.1 == 2.9999999999999996 in floats).
             outer = index + step
             # A float32 bound such as np.float32(9) * np.float32(0.1) is rounded in float32, not float64.
-            in_dtype = isinstance(bound, np.floating) and type(bound)(outer) * step_q == bound
+            # The index must survive that dtype, or a neighbouring grid point passes for this one.
+            in_dtype = (
+                isinstance(bound, np.floating)
+                and int(type(bound)(outer)) == outer
+                and type(bound)(outer) * step_q == bound
+            )
+            # k * q can also miss a bound such as 5 / 7 by one float step; only count that if the step is tiny next to q.
+            ulp = np.spacing(abs(float(bound)))
+            one_step_off = ulp < step_q / 100 and abs(grid_point(outer) - bound) <= ulp
             # The written decimal only counts if it sits within float rounding of the bound: at 1e15 the
             # string '1000000000000000.4' is 0.025 away from the float 1000000000000000.375.
             written = Fraction(str(bound))
             as_written = abs(written - exact_bound) < exact_q / 100 and written / Fraction(str(step_q)) == outer
-            if in_dtype or grid_point(outer) == bound or as_written:
+            if in_dtype or grid_point(outer) == bound or one_step_off or as_written:
                 return outer
             return index
 
