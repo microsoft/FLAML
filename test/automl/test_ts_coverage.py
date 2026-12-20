@@ -820,7 +820,10 @@ class TestEnrichDataframe:
         # an unlabeled prediction frame, not labeled validation: fit must
         # not validate its (missing) regressors or send NaN labels into
         # the validation loss, and the validation loader must use the
-        # held-out training tail.
+        # shared monitoring window: by default the newest training rows
+        # stay in training and are only reused to monitor val_loss (the
+        # disjoint holdout is the holdout_validation=True opt-in
+        # exercised below).
         frames.clear()
         all_nan_test = pd.DataFrame({"time": pd.date_range("2020-04-30", periods=30, freq="D"), "y": np.nan})
         dataset = TimeSeriesDataset(df, time_col="time", target_names="y", test_data=all_nan_test)
@@ -945,8 +948,11 @@ class TestEnrichDataframe:
     def test_retrain_from_log_passes_is_retrain(self, tmp_path, monkeypatch):
         # retrain_from_log(train_full=True) refits on the full history
         # with the test partition cleared; it must pass is_retrain=True
-        # like the final retraining does, or TCN drops the newest
-        # window into its fallback holdout (and short histories fail).
+        # like the final retraining does, so retraining skips early
+        # stopping entirely. Without the flag TCN would take the
+        # direct-fit path instead, reusing the newest window as a
+        # shared early-stopping monitor (still in training by default;
+        # only the holdout_validation=True opt-in excludes it).
         from flaml import AutoML
         from flaml.automl.state import AutoMLState
 
