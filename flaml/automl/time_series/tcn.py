@@ -190,6 +190,24 @@ class TCNEstimator(TimeSeriesEstimator):
         logging.getLogger("pytorch_lightning").setLevel(logging.WARNING)
 
     def fit(self, X_train: TimeSeriesDataset, y_train=None, budget=None, **kwargs):
+        """Fit the TCN forecaster.
+
+        Keyword Args:
+            period: Forecast horizon / sequence length.
+            max_epochs: Maximum training epochs.
+            batch_size: Training batch size.
+            holdout_validation: Only relevant when the dataset has no
+                usable labeled validation partition. By default the
+                returned model trains on the full history, including
+                the newest observations, and the most recent window is
+                reused only to monitor ``val_loss`` for early stopping.
+                Set this to ``True`` to instead exclude that window
+                from training so early stopping is out-of-sample; the
+                returned model then has not seen the newest window,
+                and the history must hold at least two full sequences.
+            is_retrain: Internal AutoML retraining flag; refits on the
+                full history without early stopping.
+        """
         start_time = time.time()
         if budget is not None:
             deltabudget = datetime.timedelta(seconds=budget)
@@ -219,10 +237,10 @@ class TCNEstimator(TimeSeriesEstimator):
         ]
         # Decide up front whether the test partition will actually supply
         # labeled validation. When it will not (empty, unlabeled, or
-        # shorter than the horizon), validation falls back to a training
-        # holdout below, so the test frame's regressors must not be
-        # validated here -- that check belongs to predict(), where the
-        # frame really is the prediction input. A target column whose
+        # shorter than the horizon), validation falls back to the most
+        # recent training window below, so the test frame's regressors
+        # must not be validated here -- that check belongs to predict(),
+        # where the frame really is the prediction input. A target column whose
         # labels are all missing is an unlabeled prediction frame, not
         # validation data; partially missing labels are rejected instead
         # of sending NaNs into the validation loss.
@@ -236,7 +254,7 @@ class TCNEstimator(TimeSeriesEstimator):
                 raise ValueError(
                     f"Validation data has {missing_labels} missing label(s) in target "
                     f"column {target_col!r}; provide complete validation labels or "
-                    "omit the target column to validate on a training holdout."
+                    "omit the target column to validate on the most recent training window."
                 )
         usable_validation = (
             test_data is not None
@@ -289,27 +307,34 @@ class TCNEstimator(TimeSeriesEstimator):
             # empty, an unlabeled prediction frame (timestamps and
             # regressors only, or a target column with all labels missing,
             # which must not be read as validation data), or shorter than
-            # the forecast horizon. Hold out the most
-            # recent training rows for validation instead, sized to at
-            # least the horizon so the dataset holds at least one full
-            # sequence (a plain 20% split of 120 rows is 24 rows, shorter
-            # than period=30). The held-out rows are excluded from
-            # training so val_loss / early stopping measure out-of-sample
-            # performance rather than in-sample fit. That needs at least
-            # one full sequence on each side of the split; shorter
-            # histories are rejected explicitly instead of silently
-            # validating in-sample.
+            # the forecast horizon. The most recent training rows serve
+            # as the validation window, sized to at least the horizon so
+            # the dataset holds at least one full sequence (a plain 20%
+            # split of 120 rows is 24 rows, shorter than period=30).
+            #
+            # By default that window stays in training: a direct fit
+            # must return a model that has seen the newest observations
+            # (and histories shorter than twice the horizon must still
+            # fit), so the window only monitors val_loss for early
+            # stopping. Callers who prefer out-of-sample early stopping
+            # can opt in with holdout_validation=True, which excludes
+            # the window from training and therefore needs at least one
+            # full sequence on each side of the split.
             n_train = len(X_train.train_data)
-            val_size = max(math.ceil(0.2 * n_train), self.horizon)
-            if n_train - val_size < self.horizon:
-                raise ValueError(
-                    f"TCN requires at least {2 * self.horizon} training rows to hold out a "
-                    f"validation window of length period={self.horizon} when no labeled "
-                    f"validation data is provided, got {n_train}. Provide labeled "
-                    "validation data, a longer history, or a smaller period."
-                )
-            train_frame = X_train.train_data.iloc[:-val_size]
+            val_size = min(max(math.ceil(0.2 * n_train), self.horizon), n_train)
             val_frame = X_train.train_data.iloc[-val_size:]
+            if kwargs.get("holdout_validation", False):
+                if n_train - val_size < self.horizon:
+                    raise ValueError(
+                        f"TCN requires at least {2 * self.horizon} training rows to hold out a "
+                        f"validation window of length period={self.horizon} when no labeled "
+                        f"validation data is provided, got {n_train}. Provide labeled "
+                        "validation data, a longer history, a smaller period, or "
+                        "holdout_validation=False to train on the full history."
+                    )
+                train_frame = X_train.train_data.iloc[:-val_size]
+            else:
+                train_frame = X_train.train_data
         train_dataset = DataframeDataset(
             train_frame,
             self.target_col,

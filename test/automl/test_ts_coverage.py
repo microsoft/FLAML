@@ -776,12 +776,13 @@ class TestEnrichDataframe:
         not (_can_import("torch") and _can_import("pytorch_lightning")),
         reason="torch/pytorch_lightning not installed",
     )
-    def test_tcn_fallback_skips_test_regressor_validation_and_holds_out(self, tmp_path, monkeypatch):
+    def test_tcn_fallback_skips_test_regressor_validation_and_trains_full_history(self, tmp_path, monkeypatch):
         # An unlabeled test frame that omits a real regressor is discarded
         # by the training-window fallback, so fit must not validate its
-        # regressors (that check belongs to predict). The fallback
-        # validation window is held out of training, not copied from it,
-        # so val_loss is out-of-sample.
+        # regressors (that check belongs to predict). By default the
+        # returned model trains on the full history, including the
+        # newest window, which is reused only to monitor val_loss;
+        # holdout_validation=True opts into excluding it instead.
         from flaml.automl.time_series import tcn as tcn_module
         from flaml.automl.time_series.tcn import TCNEstimator
         from flaml.automl.time_series.ts_data import TimeSeriesDataset
@@ -806,8 +807,10 @@ class TestEnrichDataframe:
 
         train_frame, val_frame = frames[0], frames[1]
         assert len(val_frame) == 30
-        assert len(train_frame) == 90
-        assert train_frame.index.max() < val_frame.index.min()
+        assert len(train_frame) == 120
+        assert train_frame["y"].iloc[-1] == df["y"].iloc[-1]
+        assert val_frame.index.min() >= train_frame.index.min()
+        assert val_frame.index.max() == train_frame.index.max()
 
         # The regressor check still applies where it belongs: predict.
         with pytest.raises(ValueError, match="Missing user regressor"):
@@ -826,20 +829,31 @@ class TestEnrichDataframe:
         estimator.fit(dataset, period=30, max_epochs=1)
 
         train_frame, val_frame = frames[0], frames[1]
-        assert len(train_frame) == 90
+        assert len(train_frame) == 120
         assert len(val_frame) == 30
         assert not val_frame["y"].isna().any()
         assert val_frame["y"].iloc[-1] == df["y"].iloc[-1]
+        assert train_frame["y"].iloc[-1] == df["y"].iloc[-1]
+
+        # The disjoint holdout remains available as an explicit opt-in
+        # for out-of-sample early stopping.
+        frames.clear()
+        estimator = TCNEstimator(num_levels=1, num_hidden=2, kernel_size=2, dropout=0.0, learning_rate=1e-3)
+        estimator.params.update({"monthly_fourier_degree": 0, "fourier_time_features": 0})
+        estimator.fit(dataset, period=30, max_epochs=1, holdout_validation=True)
+        train_frame, val_frame = frames[0], frames[1]
+        assert len(train_frame) == 90
+        assert len(val_frame) == 30
         assert train_frame.index.max() < val_frame.index.min()
 
     @pytest.mark.skipif(
         not (_can_import("torch") and _can_import("pytorch_lightning")),
         reason="torch/pytorch_lightning not installed",
     )
-    def test_tcn_fallback_rejects_history_too_short_to_hold_out(self, tmp_path, monkeypatch):
+    def test_tcn_fallback_short_history_full_by_default_holdout_opt_in_rejects(self, tmp_path, monkeypatch):
         # 50 rows with period=30 cannot form both a training sequence and
-        # a disjoint validation sequence; with no labeled validation data
-        # this is rejected explicitly instead of validating in-sample.
+        # a disjoint validation sequence. The default full-history fit
+        # still succeeds; only the holdout_validation opt-in rejects it.
         from flaml.automl.time_series.tcn import TCNEstimator
         from flaml.automl.time_series.ts_data import TimeSeriesDataset
 
@@ -850,8 +864,12 @@ class TestEnrichDataframe:
         dataset = TimeSeriesDataset(df, time_col="time", target_names="y", test_data=test)
         estimator = TCNEstimator(num_levels=1, num_hidden=2, kernel_size=2, dropout=0.0, learning_rate=1e-3)
         estimator.params.update({"monthly_fourier_degree": 0, "fourier_time_features": 0})
+        estimator.fit(dataset, period=30, max_epochs=1)
+
+        estimator = TCNEstimator(num_levels=1, num_hidden=2, kernel_size=2, dropout=0.0, learning_rate=1e-3)
+        estimator.params.update({"monthly_fourier_degree": 0, "fourier_time_features": 0})
         with pytest.raises(ValueError, match="at least 60 training rows to hold out"):
-            estimator.fit(dataset, period=30, max_epochs=1)
+            estimator.fit(dataset, period=30, max_epochs=1, holdout_validation=True)
 
     @pytest.mark.skipif(
         not (_can_import("torch") and _can_import("pytorch_lightning")),
