@@ -151,3 +151,99 @@ def test_regular_grid_check_builds_one_candidate_per_date(monkeypatch):
     X = add_time_idx_col(pd.DataFrame({"ds": dates}))
     assert sizes and max(sizes) <= len(dates)
     assert X["time_idx"].tolist() == [0, 3600001, 3600002]
+
+
+def test_tz_aware_jittered_daily_time_idx_across_dst():
+    dates = [
+        pd.Timestamp("2021-03-12 00:00:00"),
+        pd.Timestamp("2021-03-13 00:00:01"),
+        pd.Timestamp("2021-03-15 00:00:00"),
+        pd.Timestamp("2021-03-16 00:00:00") + pd.Timedelta(500, "ms"),
+    ]
+    dates = pd.DatetimeIndex(dates).tz_localize("America/New_York")
+    X = pd.DataFrame({"ds": list(dates) * 2, "group": ["a"] * 4 + ["b"] * 4})
+    result = add_time_idx_col(X)
+    assert result["time_idx"].tolist() == [0, 1, 3, 4] * 2
+    assert result["time_idx"].dtype == pd.Int64Dtype()
+
+
+def test_explicit_daily_frequency_validates_jittered_grid():
+    dates = pd.DatetimeIndex(
+        [
+            pd.Timestamp("2021-03-12 00:00:00"),
+            pd.Timestamp("2021-03-13 00:00:01"),
+            pd.Timestamp("2021-03-15 00:00:00"),
+            pd.Timestamp("2021-03-16 00:00:00"),
+        ]
+    ).tz_localize("America/New_York")
+    result = add_time_idx_col(pd.DataFrame({"ds": dates}), freq="D")
+    assert result["time_idx"].tolist() == [0, 1, 3, 4]
+
+    with pytest.raises(ValueError, match="do not align"):
+        add_time_idx_col(pd.DataFrame({"ds": pd.to_datetime(["2024-01-05", "2024-01-06"])}), freq="B")
+    with pytest.raises(ValueError, match="Invalid frequency"):
+        add_time_idx_col(pd.DataFrame({"ds": dates}), freq="not-a-frequency")
+
+
+def test_explicit_hourly_frequency_keeps_missing_hour():
+    dates = pd.date_range("2024-01-01", periods=5, freq=pd.offsets.Hour()).delete(2)
+    result = add_time_idx_col(pd.DataFrame({"ds": dates}), freq=pd.offsets.Hour())
+    assert result["time_idx"].tolist() == [0, 1, 3, 4]
+    assert result["time_idx"].dtype == pd.Int64Dtype()
+
+
+def test_jittered_week_and_month_calendar_steps():
+    weekly = pd.DatetimeIndex(
+        [
+            pd.Timestamp("2021-01-01 00:00:00"),
+            pd.Timestamp("2021-01-08 00:00:01"),
+            pd.Timestamp("2021-01-15 00:00:00"),
+        ]
+    )
+    assert add_time_idx_col(pd.DataFrame({"ds": weekly}))["time_idx"].tolist() == [0, 1, 2]
+
+    month_ends = pd.DatetimeIndex(
+        [
+            pd.Timestamp("2021-01-31 00:00:00"),
+            pd.Timestamp("2021-02-28 00:00:01"),
+            pd.Timestamp("2021-04-30 00:00:00"),
+            pd.Timestamp("2021-05-31 00:00:00"),
+        ]
+    )
+    assert add_time_idx_col(pd.DataFrame({"ds": month_ends}))["time_idx"].tolist() == [0, 1, 3, 4]
+
+
+def test_infer_freq_receives_datetime_index(monkeypatch):
+    seen = []
+    real_infer_freq = pd.infer_freq
+
+    def recording_infer_freq(values):
+        seen.append(values)
+        return real_infer_freq(values)
+
+    monkeypatch.setattr("flaml.automl.data.pd.infer_freq", recording_infer_freq)
+    dates = pd.date_range("2021-03-12", periods=4, freq="D", tz="America/New_York")
+    result = add_time_idx_col(pd.DataFrame({"ds": dates}))
+    assert seen and isinstance(seen[0], pd.DatetimeIndex)
+    assert result["time_idx"].tolist() == [0, 1, 2, 3]
+
+
+def test_wide_timestamp_span_does_not_overflow():
+    dates = pd.to_datetime(["1800-01-01", "2200-01-01"])
+    result = add_time_idx_col(pd.DataFrame({"ds": dates}))
+    assert result["time_idx"].tolist() == [0, 1]
+
+
+def test_nanosecond_precision_is_preserved():
+    timestamps = pd.DatetimeIndex([pd.Timestamp("2021-01-01"), pd.Timestamp("2021-05-01") + pd.Timedelta(3, "ns")])
+    result = add_time_idx_col(pd.DataFrame({"ds": timestamps}))
+    assert result["time_idx"].tolist() == [0, 1]
+
+
+def test_fine_subsecond_grid_uses_int64_result():
+    base = pd.Timestamp("2021-01-01")
+    offsets = [0, 1000, 3600000001000, 7200000001000]
+    timestamps = [base + pd.Timedelta(ns, unit="ns") for ns in offsets]
+    result = add_time_idx_col(pd.DataFrame({"ds": timestamps}))
+    assert result["time_idx"].tolist() == [0, 1, 3600000001, 7200000001]
+    assert result["time_idx"].dtype == pd.Int64Dtype()

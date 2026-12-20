@@ -292,8 +292,20 @@ def _nat_aware_int_series(values: "pd.Series", index: "pd.Index") -> "pd.Series"
     return out
 
 
-def add_time_idx_col(X):
-    """Add a nullable step index, retaining the legacy month-start calendar index."""
+def _same_time_of_day(wall: "pd.DatetimeIndex") -> bool:
+    """Whether all wall-clock timestamps sit at the same time of day, allowing
+    small jitter that should not change the calendar step unit."""
+    time_of_day = wall - wall.normalize()
+    return bool(time_of_day.max() - time_of_day.min() <= pd.Timedelta(hours=1))
+
+
+def add_time_idx_col(X, freq=None):
+    """Add a nullable step index, retaining the legacy month-start calendar index.
+
+    ``freq`` optionally supplies a known pandas frequency/offset (for example
+    ``"D"``) to define and validate regular calendar steps when the timestamps
+    carry small jitter.
+    """
     ts = X[TS_TIMESTAMP_COL]
     if ts.dtype == object or isinstance(ts.dtype, pd.StringDtype):
         had_nonnull_before = ts.notna().any()
@@ -325,17 +337,50 @@ def add_time_idx_col(X):
         return X
 
     dates = pd.DatetimeIndex(unique_dates.sort_values())
-    try:
-        freq = pd.infer_freq(dates)
-    except (TypeError, ValueError):
-        freq = None
-    if freq is None and dates.tz is not None and len(dates) >= 3:
+    if freq is not None:
         try:
-            freq = pd.infer_freq(dates.tz_localize(None))
+            offset = pd.tseries.frequencies.to_offset(freq)
+        except (TypeError, ValueError) as exc:
+            raise ValueError(f"Invalid frequency {freq!r} for {TS_TIMESTAMP_COL!r}.") from exc
+        freq = offset.freqstr
+        if freq not in ("MS", "Y"):
+            base = dates.tz_localize(None) if dates.tz is not None else dates
+            if _is_day_or_larger(offset):
+                base = pd.DatetimeIndex(base.normalize())
+                if not base.is_unique:
+                    raise ValueError(
+                        f"Timestamps in {TS_TIMESTAMP_COL!r} do not align with the supplied frequency {freq!r}."
+                    )
+            try:
+                grid = pd.date_range(base[0], base[-1], freq=freq)
+            except (TypeError, ValueError) as exc:
+                raise ValueError(f"Invalid frequency {freq!r} for {TS_TIMESTAMP_COL!r}.") from exc
+            grid_positions = grid.get_indexer(base)
+            if (grid_positions < 0).any():
+                raise ValueError(
+                    f"Timestamps in {TS_TIMESTAMP_COL!r} do not align with the supplied frequency {freq!r}."
+                )
+            positions = dates.get_indexer(ts.loc[valid])
+            if (positions < 0).any():
+                raise ValueError("Timestamps must match the inferred time-index grid.")
+            steps = grid_positions[positions]
+            if len(steps) and int(steps.max()) > np.iinfo(np.int64).max:
+                time_idx = time_idx.astype(object)
+            time_idx.iloc[np.flatnonzero(valid.to_numpy())] = list(steps)
+            X["time_idx"] = time_idx
+            return X
+    else:
+        try:
+            freq = pd.infer_freq(dates)
         except (TypeError, ValueError):
             freq = None
-        if freq is not None and not _is_regular_grid(dates, freq):
-            freq = None
+        if freq is None and dates.tz is not None and len(dates) >= 3:
+            try:
+                freq = pd.infer_freq(dates.tz_localize(None))
+            except (TypeError, ValueError):
+                freq = None
+            if freq is not None and not _is_regular_grid(dates, freq):
+                freq = None
 
     if freq == "MS":
         raw = ts.dt.year * 12 + ts.dt.month
@@ -346,6 +391,12 @@ def add_time_idx_col(X):
         X["time_idx"] = pd.Series(dates.get_indexer(ts), index=X.index, dtype="Int64").mask(~valid)
     elif (month_steps := _calendar_month_steps(dates)) is not None:
         X["time_idx"] = pd.Series(month_steps[dates.get_indexer(ts)], index=X.index, dtype="Int64").mask(~valid)
+    elif (day_steps := _calendar_day_steps(dates)) is not None:
+        positions = dates.get_indexer(ts.loc[valid])
+        if (positions < 0).any():
+            raise ValueError("Timestamps must match the inferred time-index grid.")
+        time_idx.iloc[np.flatnonzero(valid.to_numpy())] = list(day_steps[positions])
+        X["time_idx"] = time_idx
     else:
         axis = dates
         if dates.tz is not None and _has_whole_day_steps(dates.tz_localize(None)):
@@ -388,6 +439,41 @@ def _make_column_name_mapping(columns):
     return mapping
 
 
+def _is_day_or_larger(offset) -> bool:
+    """Whether a pandas offset advances by at least one calendar day."""
+    try:
+        return int(offset.nanos) >= int(pd.Timedelta(days=1).value)
+    except (TypeError, ValueError):
+        intraday = tuple(
+            cls
+            for cls in (
+                getattr(pd.offsets, "BusinessHour", None),
+                getattr(pd.offsets, "CustomBusinessHour", None),
+            )
+            if cls is not None
+        )
+        return not isinstance(offset, intraday)
+
+
+def _calendar_day_steps(dates):
+    """Whole-day steps for one-observation-per-local-date series whose times of day
+    differ only by small jitter; None for intraday, duplicate-day, or wider variation."""
+    wall = dates.tz_localize(None) if dates.tz is not None else dates
+    if len(wall) < 2 or not wall.is_monotonic_increasing or not wall.is_unique:
+        return None
+    normalized = wall.normalize()
+    if not normalized.is_unique or not _same_time_of_day(wall):
+        return None
+    day_offsets = np.asarray((normalized - normalized[0]).days, dtype=np.int64)
+    gaps = np.diff(day_offsets)
+    if (gaps <= 0).any():
+        return None
+    step = _gcd_time_gaps(gaps)
+    if step <= 0:
+        raise ValueError("Distinct timestamps must have a positive indexing interval.")
+    return day_offsets // step
+
+
 def _calendar_month_steps(dates):
     """Month steps (or multiples, e.g. quarters) for dates that are all month ends, or all the same
     day of the month, at one time of day; None for any other series."""
@@ -396,10 +482,7 @@ def _calendar_month_steps(dates):
         return None
     if not (wall.is_month_end.all() or wall.day.nunique() == 1):
         return None
-    if any(
-        np.any(getattr(wall, component) != getattr(wall[0], component))
-        for component in ("hour", "minute", "second", "microsecond", "nanosecond")
-    ):
+    if not _same_time_of_day(wall):
         return None
     months = np.asarray(wall.year * 12 + wall.month, dtype="int64")
     if (np.diff(months) <= 0).any():
