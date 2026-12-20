@@ -19,6 +19,46 @@ import numpy as np
 logger = logging.getLogger(__name__)
 
 
+def automl_to_tune_search_space(search_space: Dict[str, Dict[str, Any]]) -> Dict[str, Any]:
+    """Convert a single estimator's AutoML search space into a Tune config.
+
+    AutoML-specific metadata (such as ``init_value`` and ``low_cost_init_value``)
+    is not part of a Tune config. As in AutoML, entries with a ``None`` domain
+    are omitted. Domain objects and constant values are preserved as-is.
+
+    Args:
+        search_space: The per-estimator search space, not the outer
+            estimator-name mapping used by ``AutoML.fit(custom_hp=...)``.
+    """
+    config = {}
+    for name, spec in search_space.items():
+        if not isinstance(spec, dict) or "domain" not in spec:
+            raise ValueError(f"AutoML search space entry {name!r} must specify a domain")
+        if spec["domain"] is not None:
+            config[name] = spec["domain"]
+    return config
+
+
+def tune_to_automl_search_space(config: Dict[str, Any]) -> Dict[str, Dict[str, Any]]:
+    """Wrap a Tune config as the search space for a single AutoML estimator.
+
+    Domain objects and constant values are preserved without inventing AutoML
+    initialization metadata. A top-level ``None`` value cannot be represented:
+    AutoML interprets that domain as disabling the hyperparameter.
+
+    Args:
+        config: The hyperparameter mapping supplied to ``tune.run(config=...)``.
+    """
+    search_space = {}
+    for name, domain in config.items():
+        if domain is None:
+            raise ValueError(
+                f"Tune config entry {name!r} has a None value, which disables the hyperparameter in AutoML"
+            )
+        search_space[name] = {"domain": domain}
+    return search_space
+
+
 def generate_variants_compatible(
     unresolved_spec: Dict, constant_grid_search: bool = False, random_state=None
 ) -> Generator[Tuple[Dict, Dict], None, None]:
