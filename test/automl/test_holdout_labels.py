@@ -942,12 +942,13 @@ def test_rejected_refit_with_new_preprocessing_mode_preserves_installed_model(sk
     "skip_transform, retrain_task",
     [(True, "classification"), (False, "classification"), (False, "regression"), (True, "regression")],
 )
-def test_failed_retrain_from_log_preserves_installed_model(tmp_path, skip_transform, retrain_task):
+def test_failed_retrain_from_log_preserves_installed_model(tmp_path, monkeypatch, skip_transform, retrain_task):
     rng = np.random.RandomState(131)
     X = rng.normal(size=(3000, 4))
     y = np.arange(len(X)) % 2
     y[-1] = 2
     X_val = rng.normal(size=(80, 4))
+    log_file = tmp_path / "flaml.log"
     automl = AutoML()
     automl.fit(
         X,
@@ -967,25 +968,50 @@ def test_failed_retrain_from_log_preserves_installed_model(tmp_path, skip_transf
         starting_points={},
         seed=1,
         skip_transform=skip_transform,
+        log_file_name=str(log_file),
     )
     installed = automl.model
     preprocessing = automl._transformer, automl._label_transformer
     probabilities = automl.predict_proba(X_val)
     assert probabilities.shape == (80, 3)
 
+    mutated = []
+
+    def fail_after_setup(*args, **kwargs):
+        mutated.append(
+            (
+                automl._state.task.name,
+                automl._estimator_type,
+                automl._transformer is not preprocessing[0],
+                automl._label_transformer is not preprocessing[1],
+            )
+        )
+        raise RuntimeError("simulated retrain failure")
+
+    monkeypatch.setattr(automl._state, "_train_with_config", fail_after_setup)
+
     if retrain_task == "classification":
         y_retrain, retrain_skip = 10 + 10 * (np.arange(3000) % 2), not skip_transform
     else:
         y_retrain, retrain_skip = np.arange(3000, dtype=float), skip_transform
-    with pytest.raises(FileNotFoundError):
+    with pytest.raises(RuntimeError, match="simulated retrain failure"):
         automl.retrain_from_log(
-            str(tmp_path / "missing.log"),
+            str(log_file),
             X,
             y_retrain,
             task=retrain_task,
             skip_transform=retrain_skip,
         )
 
+    assert len(mutated) == 1
+    assert any(
+        (
+            mutated[0][0] != "multiclass",
+            mutated[0][1] != "classifier",
+            mutated[0][2],
+            mutated[0][3],
+        )
+    )
     assert automl.model is installed
     assert automl._state.task.name == "multiclass"
     assert automl._estimator_type == "classifier"
@@ -993,6 +1019,52 @@ def test_failed_retrain_from_log_preserves_installed_model(tmp_path, skip_transf
     assert automl._label_transformer is preprocessing[1]
     np.testing.assert_array_equal(automl.classes_, [0, 1, 2])
     np.testing.assert_array_equal(automl.predict_proba(X_val), probabilities)
+
+
+@pytest.mark.parametrize("sparse_input", [False, True])
+def test_unseen_validation_labels_rejected_before_log_loss(monkeypatch, sparse_input):
+    rng = np.random.RandomState(137)
+    X_train = rng.normal(size=(90, 4))
+    y_train = np.arange(90) % 3
+    X_val = rng.normal(size=(15, 4))
+    y_val = np.full(15, 3)
+    if sparse_input:
+        X_train = csr_matrix(X_train)
+        X_val = csr_matrix(X_val)
+
+    # Simulate scikit-learn < 1.7 returning 0.0 when y_true is outside labels.
+    called = []
+
+    def legacy_log_loss(y_true, y_pred, *, labels=None, sample_weight=None):
+        called.append((np.asarray(y_true).tolist(), list(labels) if labels is not None else None))
+        return 0.0
+
+    monkeypatch.setattr("flaml.automl.ml.log_loss", legacy_log_loss)
+
+    with pytest.raises(ValueError, match="not belonging to the passed labels"):
+        ml.sklearn_metric_loss_score("log_loss", np.full((3, 3), 1 / 3), np.array([3, 3, 3]), labels=[0, 1, 2])
+    assert called == []
+
+    automl = AutoML()
+    automl.fit(
+        X_train,
+        y_train,
+        X_val=X_val,
+        y_val=y_val,
+        task="classification",
+        estimator_list=["rf"],
+        metric="log_loss",
+        n_jobs=1,
+        verbose=0,
+        max_iter=1,
+        auto_augment=False,
+        retrain_full=False,
+        starting_points={},
+        seed=1,
+        skip_transform=not sparse_input,
+    )
+    assert called == []
+    assert np.isinf(automl.best_loss)
 
 
 def test_refit_releases_discarded_model_before_search(monkeypatch):

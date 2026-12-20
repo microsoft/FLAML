@@ -217,6 +217,20 @@ def is_min_metric(metric_name: str):
     )
 
 
+def _validate_log_loss_labels(y_true, labels):
+    """Reject 1D targets outside the declared label set across scikit-learn versions."""
+    if labels is None:
+        return
+    targets = np.asarray(y_true)
+    if targets.ndim == 2 and targets.shape[1] > 1:
+        return
+    label_values = np.asarray(labels).ravel().tolist()
+    allowed = set(label_values)
+    unseen = list(dict.fromkeys(label for label in targets.ravel().tolist() if label not in allowed))
+    if unseen:
+        raise ValueError(f"y_true contains values {unseen} not belonging to the passed labels {label_values}.")
+
+
 def sklearn_metric_loss_score(
     metric_name: str,
     y_predict,
@@ -281,6 +295,7 @@ def sklearn_metric_loss_score(
             multi_class="ovr",
         )
     elif "log_loss" == metric_name:
+        _validate_log_loss_labels(y_true, labels)
         score = log_loss(y_true, y_predict, labels=labels, sample_weight=sample_weight)
     elif "mape" == metric_name:
         try:
