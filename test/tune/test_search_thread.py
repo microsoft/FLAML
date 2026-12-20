@@ -1241,3 +1241,29 @@ def test_custom_searcher_incidental_member_does_not_replace_its_public_interface
     else:
         assert tune.run(objective, **settings).best_result["loss"] == 1.0
     assert searcher.configured
+
+
+@pytest.mark.parametrize("search_alg", [None, "CFO", "BlendSearch"])
+def test_training_iteration_is_rejected_as_a_later_objective_of_any_searcher(search_alg):
+    from unittest.mock import Mock
+
+    from flaml import tune
+
+    lexico_objectives = {
+        "metrics": ["loss", "training_iteration"],
+        "modes": ["min", "max"],
+        "tolerances": {"loss": 0.0, "training_iteration": 0.0},
+        "targets": {"loss": -float("inf"), "training_iteration": float("inf")},
+    }
+    objective = Mock(return_value={"loss": 1.0})
+    with pytest.raises(ValueError, match="training_iteration.*reserved"):
+        tune.run(
+            objective,
+            config={"x": tune.uniform(0, 1)},
+            lexico_objectives=lexico_objectives,
+            search_alg=search_alg,
+            num_samples=1,
+            mlflow_logging=False,
+            verbose=0,
+        )
+    objective.assert_not_called()

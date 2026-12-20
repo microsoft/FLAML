@@ -828,7 +828,13 @@ def run(
     )
     if isinstance(primary_metric, (list, tuple)):
         primary_metric = primary_metric[0] if primary_metric else None
-    if primary_metric == "training_iteration":
+    # report() sets training_iteration to the framework's progress, whatever the trial reports, so
+    # it can be none of the objectives, whichever searcher is used
+    objective_names = [primary_metric, *((lexico_objectives or {}).get("metrics") or ())]
+    objective_names += metric if isinstance(metric, (list, tuple)) else [metric]
+    if configured_searcher is not None and not isinstance(configured_searcher, str):
+        objective_names += (getattr(configured_searcher, "lexico_objectives", None) or {}).get("metrics") or ()
+    if "training_iteration" in objective_names:
         raise ValueError("training_iteration is reserved for framework progress; choose a different objective name.")
     lexico_objectives = _with_lexico_defaults(lexico_objectives)
     inherited_objectives = False
