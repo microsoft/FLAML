@@ -209,7 +209,7 @@ class TCNEstimator(TimeSeriesEstimator):
                 full history without early stopping.
         """
         start_time = time.time()
-        if budget is not None:
+        if budget is not None and math.isfinite(budget):
             deltabudget = datetime.timedelta(seconds=budget)
         else:
             deltabudget = None

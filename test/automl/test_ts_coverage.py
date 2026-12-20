@@ -1034,8 +1034,11 @@ class TestEnrichDataframe:
     def test_forest_retrain_with_budget_keeps_caps(self, estimator_name):
         # Even when is_retrain=True reaches a forest directly, a
         # finite budget must keep calibration and the iteration cap
-        # enabled: with a near-zero budget only the one-iteration
-        # calibration probe may run, not the full configured forest.
+        # enabled: with a near-zero budget only the calibration
+        # probe may run, not the full configured forest. The probe
+        # is one iteration, then up to four; on coarse timers
+        # (Windows) the first probe can measure ~0s and the second
+        # stage runs before the budget check stops it.
         from flaml.automl import model as model_module
 
         estimator_class = getattr(model_module, estimator_name)
@@ -1044,7 +1047,23 @@ class TestEnrichDataframe:
         y = (X[:, 0] > 0).astype(int)
         estimator = estimator_class(task="classification", n_estimators=50, n_jobs=1)
         estimator.fit(X, y, budget=1e-9, is_retrain=True)
-        assert estimator.params["n_estimators"] == 1
+        assert estimator.params["n_estimators"] <= 4
+
+    @pytest.mark.parametrize("estimator_name", ["RandomForestEstimator", "ExtraTreesEstimator"])
+    @pytest.mark.parametrize("budget", [None, float("inf")])
+    def test_forest_retrain_unbounded_budget_fits_full_forest(self, estimator_name, budget):
+        # An unbounded budget (None or inf) is not a finite budget:
+        # retraining fits the full configured forest and must not
+        # route inf into the remaining-time iteration conversion.
+        from flaml.automl import model as model_module
+
+        estimator_class = getattr(model_module, estimator_name)
+        rng = np.random.RandomState(0)
+        X = rng.randn(200, 5)
+        y = (X[:, 0] > 0).astype(int)
+        estimator = estimator_class(task="classification", n_estimators=10, n_jobs=1)
+        estimator.fit(X, y, budget=budget, is_retrain=True)
+        assert estimator.params["n_estimators"] == 10
 
     def test_in_budget_retraining_keeps_non_forecast_bounded(self, monkeypatch):
         # In-budget retraining (retrain_full="budget") refits the best
