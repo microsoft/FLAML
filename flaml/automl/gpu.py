@@ -79,16 +79,26 @@ def _visible_count(total: int, uuids: tuple, visible: str) -> int:
     Like CUDA, this stops at the first entry that is not valid: an index must be below ``total`` and an
     abbreviated UUID must identify exactly one device (an ambiguous prefix such as ``GPU-`` is invalid).
     """
-    count = 0
+    seen = set()
+    uuid_prefix = next((p for p in ("GPU-", "MIG-") if visible.startswith(p)), None)
     for token in (t.strip() for t in visible.split(",")):
-        if token.isdigit():
-            valid = int(token) < total
+        if uuid_prefix is None:
+            if not token.isdigit():
+                break
+            device = int(token)
+            valid = device < total
         else:
-            valid = bool(token) and sum(u.startswith(token) for u in uuids) == 1
+            if not token.startswith(uuid_prefix):
+                break
+            matches = [u for u in uuids if u.startswith(token)]
+            valid = len(matches) == 1
+            device = matches[0] if valid else None
         if not valid:
             break
-        count += 1
-    return count
+        if device in seen:
+            return 0
+        seen.add(device)
+    return len(seen)
 
 
 def cuda_available() -> bool:
