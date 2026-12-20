@@ -79,6 +79,7 @@ def _visible_count(total: int, uuids: tuple, visible: str) -> int:
     Like CUDA, this stops at the first entry that is not valid: an index must be below ``total`` and an
     abbreviated UUID must identify exactly one device (an ambiguous prefix such as ``GPU-`` is invalid).
     """
+    visible = visible.strip()
     seen = set()
     uuid_prefix = next((p for p in ("GPU-", "MIG-") if visible.startswith(p)), None)
     for token in (t.strip() for t in visible.split(",")):

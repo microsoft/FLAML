@@ -228,6 +228,65 @@ def test_mig_identifiers_in_cuda_visible_devices(monkeypatch, output, visible, e
     assert gpu.cuda_available() is expected
 
 
+UUIDS = ("GPU-aaaa1111-2222", "GPU-bbbb3333-4444")
+
+
+@pytest.mark.parametrize(
+    "visible, expected",
+    [
+        ("0", 1),
+        ("0,1", 2),
+        ("0, 1", 2),
+        (" 0", 1),
+        ("0,2", 1),  # stops at the first invalid entry
+        ("2,0", 0),
+        ("", 0),
+        ("-1", 0),
+        ("0,0", 0),  # a device listed twice invalidates the whole list (falls back to CPU)
+        ("0,1,0", 0),
+        ("GPU-aaaa", 1),
+        (" GPU-aaaa", 1),  # leading whitespace must not change how the value is read
+        ("GPU-aaaa, GPU-bbbb", 2),
+        ("GPU-aaaa,GPU-aaaa", 0),
+        ("GPU-aaaa,GPU-aaaa1111", 0),  # two different prefixes naming the same device
+        ("GPU-", 0),  # ambiguous prefix
+        ("GPU-zzzz", 0),
+        ("0,GPU-aaaa", 1),  # lists that mix indices and UUIDs stop at the first mismatch
+        ("GPU-aaaa,0", 1),
+    ],
+)
+def test_visible_count_parsing(visible, expected):
+    assert gpu._visible_count(2, UUIDS, visible) == expected
+
+
+def _torch_build(monkeypatch, count, hip):
+    torch = types.ModuleType("torch")
+    torch.cuda = types.SimpleNamespace(device_count=lambda: count)
+    torch.version = types.SimpleNamespace(hip=hip)
+    monkeypatch.setitem(sys.modules, "torch", torch)
+
+
+@pytest.mark.parametrize("hip, expected", [(None, True), ("6.2.41134", False)])
+def test_rocm_builds_of_torch_do_not_count_as_cuda(monkeypatch, hip, expected):
+    """On AMD (ROCm) builds torch.cuda.device_count() counts AMD GPUs, which XGBoost's CUDA mode cannot use."""
+    _fake_nvidia_smi(monkeypatch, output=None)
+    _torch_build(monkeypatch, 2, hip)
+    assert gpu.cuda_available() is expected
+
+
+def test_healthy_nvidia_smi_wins_over_a_rocm_torch(monkeypatch):
+    _fake_nvidia_smi(monkeypatch)
+    _torch_build(monkeypatch, 2, "6.2.41134")
+    assert gpu.cuda_available() is True
+
+
+@pytest.mark.parametrize("visible, expected", [("0", True), ("0,0", False), ("0,1", True), (" GPU-aaaa", True)])
+def test_cuda_available_with_duplicate_and_padded_masks(monkeypatch, visible, expected):
+    _fake_nvidia_smi(monkeypatch)
+    monkeypatch.setenv("CUDA_VISIBLE_DEVICES", visible)
+    assert gpu.cuda_available() is expected
+
+
 def test_torch_fallback_follows_consecutive_visibility_masks(monkeypatch):
     """A count filtered by one mask must never be reused for another, in either direction."""
     _fake_nvidia_smi(monkeypatch, output=None)
@@ -537,9 +596,6 @@ def test_estimators_that_read_gpu_per_trial_themselves_get_it_passed_through():
     except Exception:
         pytest.skip("time series dependencies are not installed")
     assert TemporalFusionTransformerEstimator.GPU_PER_TRIAL_PASSTHROUGH is True
-
-
-# ------------------------------------------------------------------ gpu_per_trial must not leak
 
 
 @pytest.mark.parametrize("gpu_per_trial", [0, 1])
