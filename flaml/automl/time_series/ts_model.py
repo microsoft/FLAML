@@ -72,14 +72,26 @@ class TimeSeriesEstimator(SKLearnEstimator):
         enrich_kwargs = dict(
             remove_constants=remove_constants,
             fourier_time=self.params.get("fourier_time_features"),
-            reserved_columns=getattr(self, "_input_columns", ()),
-            required_columns=[*(getattr(self, "regressors", None) or ()), *(getattr(self, "feature_cols", None) or ())],
+            reserved_columns=self._reserved_input_columns(),
+            required_columns=self._trained_feature_columns(),
         )
 
         if isinstance(X, TimeSeriesDataset):
             return enrich_dataset(X, fourier_degree, **enrich_kwargs)
 
         return enrich_dataframe(X, fourier_degree, **enrich_kwargs)
+
+    def _reserved_input_columns(self):
+        # the columns given for training; a model saved before they were recorded still has its
+        # user regressors, which the base fit recorded before calendar features were added
+        input_columns = getattr(self, "_input_columns", None)
+        if input_columns is None:
+            return list(getattr(self, "user_regressors", None) or ())
+        return input_columns
+
+    def _trained_feature_columns(self):
+        # the feature columns the fitted model takes, which enrichment must produce
+        return [*(getattr(self, "regressors", None) or ()), *(getattr(self, "feature_cols", None) or ())]
 
     def _remember_input_columns(self, X):
         # the columns given for training, before calendar features are added
@@ -274,8 +286,9 @@ class Prophet(TimeSeriesEstimator):
     def fit(self, X_train, y_train=None, budget=None, **kwargs):
         from prophet import Prophet
 
-        X_train = self.enrich(X_train)
+        # the base fit records the input columns, so it sees them before calendar features are added
         super().fit(X_train, y_train, budget=budget, **kwargs)
+        X_train = self.enrich(X_train)
 
         current_time = time.time()
 
@@ -305,6 +318,16 @@ class Prophet(TimeSeriesEstimator):
         train_time = time.time() - current_time
         self._model = model
         return train_time
+
+    def _reserved_input_columns(self):
+        # an earlier version enriched before the base fit, so the user regressors of a model it saved
+        # include the calendar features, which must be generated again
+        return getattr(self, "_input_columns", ())
+
+    def _trained_feature_columns(self):
+        # Prophet keeps its regressors in the fitted model, also in a model saved by an earlier version
+        model = getattr(self, "_model", None)
+        return [*super()._trained_feature_columns(), *(getattr(model, "extra_regressors", None) or ())]
 
     def predict(self, X, **kwargs):
         X = self.enrich(X)

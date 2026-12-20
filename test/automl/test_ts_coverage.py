@@ -284,6 +284,15 @@ class TestEnrichDataframe:
         assert not {"time_month_cos", "time_hour_sin"} & set(result.columns)
         assert "time_month_sin" not in enrich_dataframe(df, 0, fourier_time=False).columns
 
+    def test_model_saved_before_input_columns_keeps_its_user_regressors(self):
+        # without the recorded input columns, the user regressors a saved model was fitted with stay reserved
+        from flaml.automl.time_series.ts_model import ARIMA
+
+        est = ARIMA(task="ts_forecast", p=1, d=0, q=0, fourier_time_features=False, monthly_fourier_degree=0)
+        est.time_col, est.user_regressors = "date", ["date_month"]
+        result = est.enrich(pd.DataFrame({"date": pd.date_range("2020-01-01", periods=5, freq="D")}))
+        assert "date_month" not in result.columns and "date_quarter" in result.columns
+
     def test_enrich_remove_constants(self):
         from flaml.automl.time_series.ts_data import enrich_dataframe
 
@@ -964,6 +973,28 @@ class TestSimpleForecaster:
 
 
 class TestProphet:
+    @pytest.mark.skipif(
+        not _can_import("prophet"),
+        reason="prophet not installed",
+    )
+    @pytest.mark.parametrize("fourier_time_features", [False, True])
+    @pytest.mark.parametrize("saved_before_input_columns", [False, True])
+    def test_predict_on_timestamps_after_fit(self, fourier_time_features, saved_before_input_columns):
+        # the calendar regressors Prophet was fitted with are generated again for a timestamp-only frame
+        from flaml.automl.time_series.ts_data import TimeSeriesDataset
+        from flaml.automl.time_series.ts_model import Prophet as ProphetEst
+
+        dates = pd.date_range("2024-01-01", periods=120, freq="D")
+        df = pd.DataFrame({"date": dates, "y": np.arange(120.0) + np.sin(np.arange(120))})
+        est = ProphetEst(task="ts_forecast", fourier_time_features=fourier_time_features, monthly_fourier_degree=0)
+        est.fit(TimeSeriesDataset(df, time_col="date", target_names=["y"]))
+        regressors = set(est._model.extra_regressors)
+        assert regressors and "date" in est._input_columns and not regressors & set(est._input_columns)
+        if saved_before_input_columns:
+            del est._input_columns
+        future = pd.DataFrame({"date": pd.date_range(dates[-1] + pd.Timedelta(days=1), periods=5)})
+        assert len(est.predict(future)) == 5
+
     @pytest.mark.skipif(
         not _can_import("prophet"),
         reason="prophet not installed",
