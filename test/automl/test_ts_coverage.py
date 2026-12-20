@@ -1007,6 +1007,68 @@ class TestEnrichDataframe:
         not _can_import("statsmodels"),
         reason="statsmodels not installed",
     )
+    @pytest.mark.parametrize("external_validation", [False, True])
+    def test_in_budget_retraining_forecast_internal_holdout_only(self, monkeypatch, external_validation):
+        # retrain_full="budget" must reach the in-budget retraining
+        # call for forecasting with an internal holdout (no external
+        # validation frame): forecasting validation always stores a
+        # TimeSeriesDataset in state.X_val, so keying the budget path
+        # on X_val being None made it unreachable. With external
+        # validation supplied, the budget path stays off -- that frame
+        # is not an internal holdout to refit on. Timing estimates are
+        # patched so the retrain window is hit deterministically.
+        from flaml import AutoML
+        from flaml.automl.state import AutoMLState, SearchState
+
+        calls = []
+        original = AutoMLState._train_with_config
+
+        def recording(self, estimator, config, sample_size=None, is_retrain=False):
+            calls.append((estimator, sample_size, is_retrain))
+            return original(self, estimator, config, sample_size=sample_size, is_retrain=is_retrain)
+
+        monkeypatch.setattr(AutoMLState, "_train_with_config", recording)
+        monkeypatch.setattr(SearchState, "est_retrain_time", lambda self, n: 1.0)
+        original_update = SearchState.update
+
+        def update_with_large_next_trial(self, *args, **kwargs):
+            result = original_update(self, *args, **kwargs)
+            self.time2eval_best = 1000.0
+            return result
+
+        monkeypatch.setattr(SearchState, "update", update_with_large_next_trial)
+        frame = pd.DataFrame({"date": pd.date_range("2026-01-01", periods=60), "target": np.arange(60.0)})
+        automl = AutoML(
+            estimator_list=["naive"],
+            max_iter=6,
+            time_budget=15,
+            n_jobs=1,
+            mlflow_logging=False,
+            verbose=0,
+            eval_method="holdout",
+            retrain_full="budget",
+            learner_selector="roundrobin",
+        )
+        if external_validation:
+            automl.fit(
+                X_train=frame.iloc[:57].drop(columns="target"),
+                y_train=frame["target"].iloc[:57],
+                X_val=frame.iloc[57:].drop(columns="target"),
+                y_val=frame["target"].iloc[57:],
+                task="ts_forecast",
+                period=3,
+            )
+            assert automl._retrain_in_budget is False
+            assert calls == []
+        else:
+            automl.fit(dataframe=frame, label="target", task="ts_forecast", period=3)
+            assert automl._retrain_in_budget is True
+            assert calls == [("naive", 60, True)]
+
+    @pytest.mark.skipif(
+        not _can_import("statsmodels"),
+        reason="statsmodels not installed",
+    )
     def test_naive_ignores_unused_covariate_at_prediction(self):
         # Naive trains only on the target (regressors == []), so an extra
         # training covariate must not be required to predict.

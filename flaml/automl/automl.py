@@ -2687,7 +2687,19 @@ class AutoML(BaseEstimator):
         logger.info(f"Evaluation method: {eval_method}")
         self._state.cv_score_agg_func = cv_score_agg_func or self._settings.get("cv_score_agg_func")
 
-        self._retrain_in_budget = retrain_full == "budget" and (eval_method == "holdout" and self._state.X_val is None)
+        # In-budget retraining refits on the rows an internal holdout
+        # withheld, so it only applies when no external validation data
+        # was supplied. Forecasting validation always stores a
+        # TimeSeriesDataset in state.X_val; there, an empty test
+        # partition is the no-external-validation case (prepare_data
+        # carves the internal holdout from the training history), while
+        # a nonempty test partition is external validation that must
+        # not be treated as an internal holdout.
+        has_external_validation = self._state.X_val is not None and not (
+            isinstance(self._state.X_val, TimeSeriesDataset)
+            and (self._state.X_val.test_data is None or len(self._state.X_val.test_data) == 0)
+        )
+        self._retrain_in_budget = retrain_full == "budget" and eval_method == "holdout" and not has_external_validation
         self._auto_augment = auto_augment
         self._allow_label_overlap = (
             self._settings.get("allow_label_overlap", True) if allow_label_overlap is None else allow_label_overlap
