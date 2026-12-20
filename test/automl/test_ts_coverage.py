@@ -838,6 +838,14 @@ class TestEnrichDataframe:
         assert val_frame["y"].iloc[-1] == df["y"].iloc[-1]
         assert train_frame["y"].iloc[-1] == df["y"].iloc[-1]
 
+        # The discarded unlabeled future partition must not move the
+        # prediction boundary: predict(n) builds its forward frame
+        # immediately after the training history, not after the
+        # supplied future frame (2020-04-30..2020-05-29).
+        assert estimator.end_date == df["time"].iloc[-1]
+        forward = estimator.enrich(3, validate_prediction=False)
+        assert list(forward["time"]) == list(pd.date_range("2020-04-30", periods=3, freq="D"))
+
         # The disjoint holdout remains available as an explicit opt-in
         # for out-of-sample early stopping.
         frames.clear()
@@ -980,6 +988,63 @@ class TestEnrichDataframe:
         restored = AutoML(n_jobs=1, mlflow_logging=False, verbose=0)
         restored.retrain_from_log(log, dataframe=frame, label="target", task="ts_forecast", period=3, train_full=True)
         assert calls == [("naive", 60, True)]
+
+    def test_non_forecast_retraining_stays_bounded(self, tmp_path, monkeypatch):
+        # is_retrain is the forecasting full-history signal. Final
+        # retraining and log replay for other tasks must not pass it:
+        # for RF/ExtraTrees the flag skips memory calibration (leaving
+        # _mem_per_iter at -1, so no available-memory cap) and the
+        # remaining-time cap.
+        from flaml import AutoML
+        from flaml.automl.state import AutoMLState
+
+        calls = []
+        original = AutoMLState._train_with_config
+
+        def recording(self, estimator, config, sample_size=None, is_retrain=False):
+            calls.append((estimator, sample_size, is_retrain))
+            return original(self, estimator, config, sample_size=sample_size, is_retrain=is_retrain)
+
+        monkeypatch.setattr(AutoMLState, "_train_with_config", recording)
+        rng = np.random.RandomState(0)
+        X = rng.randn(200, 5)
+        y = X[:, 0] * 2 + rng.randn(200) * 0.1
+        log = str(tmp_path / "training.log")
+        automl = AutoML(
+            estimator_list=["rf"],
+            max_iter=2,
+            time_budget=15,
+            n_jobs=1,
+            mlflow_logging=False,
+            verbose=0,
+            eval_method="holdout",
+        )
+        automl.fit(X, y, task="regression", log_file_name=log)
+        # Final retraining ran during fit and stayed bounded.
+        assert calls
+        assert all(not is_retrain for _, _, is_retrain in calls)
+
+        calls.clear()
+        restored = AutoML(n_jobs=1, mlflow_logging=False, verbose=0)
+        restored.retrain_from_log(log, X_train=X, y_train=y, task="regression", train_full=True)
+        assert calls
+        assert all(not is_retrain for _, _, is_retrain in calls)
+
+    @pytest.mark.parametrize("estimator_name", ["RandomForestEstimator", "ExtraTreesEstimator"])
+    def test_forest_retrain_with_budget_keeps_caps(self, estimator_name):
+        # Even when is_retrain=True reaches a forest directly, a
+        # finite budget must keep calibration and the iteration cap
+        # enabled: with a near-zero budget only the one-iteration
+        # calibration probe may run, not the full configured forest.
+        from flaml.automl import model as model_module
+
+        estimator_class = getattr(model_module, estimator_name)
+        rng = np.random.RandomState(0)
+        X = rng.randn(200, 5)
+        y = (X[:, 0] > 0).astype(int)
+        estimator = estimator_class(task="classification", n_estimators=50, n_jobs=1)
+        estimator.fit(X, y, budget=1e-9, is_retrain=True)
+        assert estimator.params["n_estimators"] == 1
 
     def test_in_budget_retraining_keeps_non_forecast_bounded(self, monkeypatch):
         # In-budget retraining (retrain_full="budget") refits the best

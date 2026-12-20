@@ -1621,7 +1621,10 @@ class LGBMEstimator(BaseEstimator):
                     and psutil is not None
                 )
                 and n_iter > 1
-                and not is_retrain
+                # A retrain that receives a finite budget keeps
+                # calibration (and the caps below) enabled; only
+                # an unbounded retrain may skip the probe.
+                and (not is_retrain or budget is not None)
             ):
                 self.params[self.ITER_HP] = 1
                 self._t1 = self._fit(X_train, y_train, **kwargs)
@@ -1660,7 +1663,7 @@ class LGBMEstimator(BaseEstimator):
                     n_iter,
                     (
                         int((budget - time.time() + start_time - self._t1) / self._time_per_iter + 1)
-                        if budget is not None and not is_retrain
+                        if budget is not None
                         else n_iter
                     ),
                     (

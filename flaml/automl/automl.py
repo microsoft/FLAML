@@ -1427,7 +1427,11 @@ class AutoML(BaseEstimator):
             best_estimator,
             best_config,
             sample_size=sample_size,
-            is_retrain=True,
+            # is_retrain is the forecasting full-history signal. For
+            # other tasks it would skip RF/ExtraTrees memory
+            # calibration (leaving _mem_per_iter at -1, so no
+            # available-memory cap) when replaying a logged forest.
+            is_retrain=task.is_ts_forecast(),
         )[0]
         logger.info("retrain from log succeeded")
         return training_duration
@@ -3755,7 +3759,14 @@ class AutoML(BaseEstimator):
                         self._best_estimator,
                         state.best_config,
                         self.data_size_full,
-                        is_retrain=True,
+                        # Forecasting only, as in the in-budget and
+                        # log-replay paths: for RF/ExtraTrees the flag
+                        # skips memory calibration and the
+                        # remaining-time cap, so a final retrain with
+                        # a finite budget (e.g. max_iter=1, where the
+                        # budget is not reset above) could exhaust
+                        # memory or run well past the budget.
+                        is_retrain=self._state.task.is_ts_forecast(),
                     )
                     logger.info(f"retrain {self._best_estimator} for {retrain_time:.1f}s")
                     state.best_config_train_time = retrain_time

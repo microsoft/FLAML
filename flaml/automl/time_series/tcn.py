@@ -265,6 +265,16 @@ class TCNEstimator(TimeSeriesEstimator):
         )
         X_train = self.enrich(X_train, fresh_fit=True, validate_prediction=usable_validation)
         super().fit(X_train, y_train, budget, **kwargs)
+        if not usable_validation:
+            # The test partition was not labeled validation (empty, an
+            # unlabeled future frame, or shorter than the horizon) and
+            # validation fell back to the training window below. The
+            # base fit still set end_date to that partition's last
+            # timestamp, so predict(n) would build its forward frame
+            # after the supplied future frame instead of immediately
+            # after the training history. Reset the prediction
+            # boundary to the last training timestamp.
+            self.end_date = self.train_end_date
         self.user_regressors = original_regressors
 
         self.batch_size = kwargs.get("batch_size", 64)
