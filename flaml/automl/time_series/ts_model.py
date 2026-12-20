@@ -158,7 +158,7 @@ class TimeSeriesEstimator(SKLearnEstimator):
         if self._metric:
             return metric_loss_score(self._metric, y_pred, y_val)
         else:
-            return r2_score(y_pred, y_val)
+            return r2_score(y_val, y_pred)
 
 
 class Orbit(TimeSeriesEstimator):
@@ -333,13 +333,47 @@ class Prophet(TimeSeriesEstimator):
 
 
 class StatsModelsEstimator(TimeSeriesEstimator):
+    def _target_name(self) -> str:
+        # ``self.target_names`` is set either as a string (e.g., ARIMA.fit
+        # at line 447) or as a list (the TimeSeriesEstimator default), so
+        # indexing with ``[0]`` on a string would yield only the first
+        # character of the column name. Normalize via type check.
+        names = self.target_names
+        if isinstance(names, str):
+            return names
+        return names[0]
+
+    def _forecast_frequency(self):
+        model_frequency = getattr(getattr(self._model, "model", None), "_index_freq", None)
+        return (
+            model_frequency
+            if isinstance(model_frequency, pd.DateOffset)
+            else pd.tseries.frequencies.to_offset(self.frequency)
+        )
+
     def predict(self, X, **kwargs) -> pd.Series:
-        X = self.enrich(X)
         if self._model is None or self._model is False:
             return np.ones(X if isinstance(X, int) else X.shape[0])
 
-        if isinstance(X, int):
-            return self._model.forecast(steps=X)
+        train_end_date = getattr(self, "train_end_date", None)
+        if train_end_date is None:
+            fitted_index = getattr(getattr(self._model, "model", None), "_index", None)
+            if isinstance(fitted_index, pd.DatetimeIndex) and len(fitted_index):
+                train_end_date = fitted_index[-1]
+        if isinstance(X, int) and train_end_date is not None:
+            X = create_forward_frame(self._forecast_frequency(), X, train_end_date, self.time_col)
+
+        if (
+            isinstance(X, int)
+            and not self.regressors
+            and not hasattr(self._model, "get_forecast")
+            and self.end_date == getattr(self, "train_end_date", None)
+        ):
+            forecast = self._model.forecast(steps=X)
+            forecast.name = self._target_name()
+            return forecast
+
+        X = self.enrich(X)
 
         if isinstance(X, TimeSeriesDataset):
             data = X
@@ -355,14 +389,19 @@ class StatsModelsEstimator(TimeSeriesEstimator):
 
         if isinstance(X, DataFrame):
             if X.shape[0] == 0:
-                return pd.Series([], name=self.target_names[0], dtype=float)
-            start = X[self.time_col].iloc[0]
-            end = X[self.time_col].iloc[-1]
+                return pd.Series([], name=self._target_name(), dtype=float)
+            requested_dates = pd.DatetimeIndex(X[self.time_col])
+            if requested_dates.hasnans or not requested_dates.is_unique or not requested_dates.is_monotonic_increasing:
+                raise ValueError(
+                    "Prediction timestamps must be unique, increasing, and aligned with the training frequency."
+                )
+            start, end = requested_dates[0], requested_dates[-1]
             exog = self._preprocess(X[self.regressors]).values if len(self.regressors) else None
-            if self.train_end_date is not None and start > self.train_end_date:
-                first_forecast_date = self.train_end_date + pd.tseries.frequencies.to_offset(self.frequency)
-                forecast_dates = pd.date_range(start=first_forecast_date, end=end, freq=self.frequency)
-                requested_dates = pd.DatetimeIndex(X[self.time_col])
+            if train_end_date is not None and start > train_end_date:
+                # A regular CV training fold can have a different calendar from the full dataset.
+                frequency = self._forecast_frequency()
+                first_forecast_date = train_end_date + frequency
+                forecast_dates = pd.date_range(start=first_forecast_date, end=end, freq=frequency)
                 positions = forecast_dates.get_indexer(requested_dates)
                 if (positions < 0).any() or (positions[1:] <= positions[:-1]).any():
                     raise ValueError(
@@ -376,24 +415,70 @@ class StatsModelsEstimator(TimeSeriesEstimator):
                     forecast_frame = pd.DataFrame({self.time_col: forecast_dates})
                     forecast_frame = self.enrich(forecast_frame)
                     exog = self._preprocess(forecast_frame[self.regressors]).values
+                forecast_kwargs = kwargs.copy()
+                if (
+                    hasattr(self._model, "get_forecast")
+                    and getattr(getattr(self._model, "model", None), "_index_generated", False) is True
+                ):
+                    # statsmodels 0.15 requires an explicit index when training dates were irregular.
+                    forecast_kwargs.setdefault("index", forecast_dates)
                 if exog is not None:
-                    forecast = self._model.forecast(steps=len(forecast_dates), exog=exog, **kwargs)
+                    forecast = self._model.forecast(steps=len(forecast_dates), exog=exog, **forecast_kwargs)
                 else:
-                    forecast = self._model.forecast(steps=len(forecast_dates), **kwargs)
+                    forecast = self._model.forecast(steps=len(forecast_dates), **forecast_kwargs)
+                if len(forecast) != len(forecast_dates):
+                    raise ValueError("Forecast output length does not match the requested time grid.")
+                if "index" not in kwargs and not isinstance(forecast.index, pd.DatetimeIndex):
+                    forecast = forecast.copy()
+                    forecast.index = forecast_dates.rename(self.time_col)
                 if len(forecast_dates) != len(requested_dates):
                     forecast = forecast.iloc[positions]
-            elif self.train_end_date is not None and end > self.train_end_date:
+            elif train_end_date is not None and end > train_end_date:
                 raise ValueError("Prediction timestamps cannot span both training and future periods.")
-            elif exog is not None:
-                forecast = self._model.predict(start=start, end=end, exog=exog, **kwargs)
+            elif (
+                train_end_date is None
+                and getattr(getattr(self._model, "model", None), "_index_generated", False) is True
+            ):
+                # Legacy irregular models cannot resolve dates against a generated integer index.
+                forecast_kwargs = kwargs.copy()
+                if exog is not None:
+                    forecast_kwargs["exog"] = exog
+                if hasattr(self._model, "get_forecast"):
+                    forecast_kwargs.setdefault("index", pd.DatetimeIndex(X[self.time_col]))
+                    forecast = self._model.get_forecast(steps=len(X), **forecast_kwargs).predicted_mean
+                else:
+                    forecast = self._model.forecast(steps=len(X), **forecast_kwargs)
+                if len(forecast) != len(requested_dates):
+                    raise ValueError("Forecast output length does not match the requested timestamps.")
+                if "index" not in kwargs and not isinstance(forecast.index, pd.DatetimeIndex):
+                    forecast = forecast.copy()
+                    forecast.index = requested_dates
             else:
-                forecast = self._model.predict(start=start, end=end, **kwargs)
+                fitted_index = getattr(getattr(self._model, "model", None), "_index", None)
+                if not isinstance(fitted_index, pd.DatetimeIndex):
+                    fitted_index = getattr(getattr(self._model, "fittedvalues", None), "index", None)
+                if isinstance(fitted_index, pd.DatetimeIndex) and (fitted_index.get_indexer(requested_dates) < 0).any():
+                    raise ValueError(
+                        "Prediction timestamps must be unique, increasing, and aligned with the training frequency."
+                    )
+                if exog is not None:
+                    forecast = self._model.predict(start=start, end=end, exog=exog, **kwargs)
+                else:
+                    forecast = self._model.predict(start=start, end=end, **kwargs)
+                # The model predicts every period from start to end; keep only the requested timestamps
+                positions = pd.DatetimeIndex(forecast.index).get_indexer(requested_dates)
+                if (positions < 0).any() or (positions[1:] <= positions[:-1]).any():
+                    raise ValueError(
+                        "Prediction timestamps must be unique, increasing, and aligned with the training frequency."
+                    )
+                if len(positions) != len(forecast):
+                    forecast = forecast.iloc[positions]
         else:
             raise ValueError(
                 "X needs to be either a pandas Dataframe with dates as the first column"
                 " or an int number of periods for predict()."
             )
-        forecast.name = self.target_names[0]
+        forecast.name = self._target_name()
         return forecast
 
 
@@ -672,7 +757,9 @@ class HoltWinters(StatsModelsEstimator):
             train_df[[target_col]],
             damped_trend=self.params["damped_trend"],
             seasonal=self.params["seasonal"],
+            seasonal_periods=self.params["seasonal_periods"] if self.params["seasonal"] else None,
             trend=self.params["trend"],
+            initialization_method="estimated",
         )
         with suppress_stdout_stderr():
             model = model.fit()
@@ -686,10 +773,13 @@ class SimpleForecaster(StatsModelsEstimator):
 
     @classmethod
     def _search_space(cls, data: TimeSeriesDataset, task: Task, pred_horizon: int, **params):
+        # A season cannot be longer than the training history; with holdout, data.train_data
+        # excludes the validation rows, and every cross-validation fold has at least pred_horizon rows
+        max_season = max(1, min(pred_horizon, len(data.train_data)))
         return {
             "season": {
-                "domain": tune.randint(1, pred_horizon),
-                "init_value": pred_horizon,
+                "domain": tune.randint(1, max_season + 1),
+                "init_value": max_season,
             }
         }
 
@@ -736,33 +826,54 @@ class SimpleForecaster(StatsModelsEstimator):
         return train_time
 
 
+class SeasonalRandomWalk:
+    """Point forecasts of a seasonal random walk, where each value repeats the one a season earlier."""
+
+    def __init__(self, y: pd.Series, season: int, frequency: str):
+        self.season = season
+        self.frequency = frequency
+        self.last_date = y.index[-1]
+        self.last_cycle = y.to_numpy()[-season:]
+        # In-sample predictions; only the first season has no earlier value and uses the first
+        # observation, while a missing target later on stays missing one season ahead
+        self.fittedvalues = y.shift(season)
+        self.fittedvalues.iloc[:season] = y.iloc[0]
+
+    def forecast(self, steps: int, **kwargs) -> pd.Series:
+        start = self.last_date + pd.tseries.frequencies.to_offset(self.frequency)
+        index = pd.date_range(start=start, periods=steps, freq=self.frequency)
+        return pd.Series(np.resize(self.last_cycle, steps), index=index)
+
+    def predict(self, start, end, **kwargs) -> pd.Series:
+        return self.fittedvalues.loc[start:end]
+
+
 class SeasonalNaive(SimpleForecaster):
     smoothing_level = 1.0
 
-    def predict(self, X, **kwargs):
-        if isinstance(X, int):
-            forecasts = []
-            for i in range(X):
-                forecast = self._model.forecast(steps=self.season)[0]
-                forecasts.append(forecast)
-            return pd.Series(forecasts)
-        else:
-            return super().predict(X, **kwargs)
+    def fit(self, X_train, y_train=None, budget=None, **kwargs):
+        season = self.params.get("season", 1)
+        if isinstance(season, bool) or not isinstance(season, (int, np.integer)) or season < 1:
+            raise ValueError(f"season must be a positive integer, got {season!r}.")
+        if season == 1:
+            return super().fit(X_train, y_train, budget=budget, **kwargs)
+        current_time = time.time()
+        self.season = int(season)
+        train_df, target_col = self.joint_preprocess(X_train, y_train)
+        if len(train_df) < self.season:
+            raise ValueError(
+                f"SeasonalNaive needs at least season={self.season} training observations, got {len(train_df)}."
+            )
+        self._model = SeasonalRandomWalk(train_df[target_col], self.season, self.frequency)
+        return time.time() - current_time
 
 
 class Naive(SimpleForecaster):
-    smoothing_level = 0.0
+    smoothing_level = 1.0
 
     @classmethod
     def _search_space(cls, data: TimeSeriesDataset, task: Task, pred_horizon: int, **params):
         return {}
-
-    def predict(self, X, **kwargs):
-        if isinstance(X, int):
-            last_observation = self._model.params["initial_level"]
-            return pd.Series([last_observation] * X)
-        else:
-            return super().predict(X, **kwargs)
 
 
 class SeasonalAverage(SimpleForecaster):
@@ -771,9 +882,12 @@ class SeasonalAverage(SimpleForecaster):
 
         start_time = time.time()
 
-        self.season = kwargs.get("season", 1)  # seasonality period
+        self.season = kwargs.get("season", self.params.get("season", 1))  # seasonality period
         train_df, target_col = self.joint_preprocess(X_train, y_train)
-        selection_res = ar_select_order(train_df[target_col], maxlag=self.season)
+        # The lag order is selected up to the season, as far as the training rows allow: after
+        # dropping the first maxlag rows, the maxlag lags and the constant need one residual degree of freedom
+        maxlag = min(self.season, (len(train_df) - 2) // 2)
+        selection_res = ar_select_order(train_df[target_col], maxlag=maxlag)
 
         # Fit autoregressive model with optimal order
         model = AutoReg(train_df[target_col], lags=selection_res.ar_lags)

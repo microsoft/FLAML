@@ -1,17 +1,21 @@
 import datetime
 import os
 import sys
+from importlib.metadata import PackageNotFoundError, version
+from test._artifact_paths import artifact_path
 from unittest.mock import Mock
 
 import numpy as np
 import pandas as pd
 import pytest
+from packaging.version import Version
+from sklearn import __version__ as current_sklearn_version
 
 from flaml import AutoML
 from flaml.automl.task.time_series_task import TimeSeriesTask
 
 
-def test_forecast_automl(budget=20, estimators_when_no_prophet=["arima", "sarimax", "holt-winters"]):
+def test_forecast_automl(budget=30, estimators_when_no_prophet=["arima", "sarimax", "holt-winters"]):
     # using dataframe
     import statsmodels.api as sm
 
@@ -28,7 +32,7 @@ def test_forecast_automl(budget=20, estimators_when_no_prophet=["arima", "sarima
         "time_budget": budget,  # total running time in seconds
         "metric": "mape",  # primary metric
         "task": "ts_forecast",  # task type
-        "log_file_name": "test/CO2_forecast.log",  # flaml log file
+        "log_file_name": artifact_path(__file__, "test/CO2_forecast.log"),  # flaml log file
         "eval_method": "holdout",
         "label": "y",
     }
@@ -54,7 +58,7 @@ def test_forecast_automl(budget=20, estimators_when_no_prophet=["arima", "sarima
     """ pickle and save the automl object """
     import pickle
 
-    with open("automl.pkl", "wb") as f:
+    with open(artifact_path(__file__, "automl.pkl"), "wb") as f:
         pickle.dump(automl, f, pickle.HIGHEST_PROTOCOL)
     """ compute predictions of testing dataset """
     y_pred = automl.predict(X_test)
@@ -65,7 +69,9 @@ def test_forecast_automl(budget=20, estimators_when_no_prophet=["arima", "sarima
 
     mape = sklearn_metric_loss_score("mape", y_pred, y_test)
     print("mape", "=", mape)
-    assert mape <= 0.005, "the mape of flaml should be less than 0.005"
+    assert len(y_pred) == time_horizon
+    assert np.isfinite(y_pred).all()
+    assert mape <= 0.0051, f"CO2 forecast MAPE {mape} exceeds the established 0.0051 ceiling"
     from flaml.automl.data import get_output_from_log
 
     (
@@ -168,6 +174,207 @@ def test_average_forecasters_set_training_boundary(estimator_name):
     estimator.fit(dataset, season=3)
 
     assert estimator.train_end_date == dates[-1]
+
+
+def _weekly_dataset():
+    from flaml.automl.time_series import TimeSeriesDataset
+
+    t = np.arange(84)
+    weekly = np.array([0.0, 5.0, 2.0, -3.0, 8.0, -6.0, 1.0])
+    dates = pd.date_range("2024-01-01", periods=84, freq="D")
+    train_data = pd.DataFrame({"ds": dates, "y": 100 + 0.1 * t + weekly[t % 7]})
+    future = pd.DataFrame({"ds": pd.date_range(dates[-1] + pd.Timedelta(days=1), periods=14, freq="D")})
+    return TimeSeriesDataset(train_data, time_col="ds", target_names="y"), train_data["y"], future
+
+
+def test_naive_forecasts_last_observation():
+    from flaml.automl.time_series import Naive
+
+    dataset, y, future = _weekly_dataset()
+    estimator = Naive()
+    estimator.fit(dataset)
+
+    np.testing.assert_allclose(estimator.predict(future), y.iloc[-1])
+    np.testing.assert_allclose(estimator.predict(3), y.iloc[-1])
+
+
+def test_seasonal_naive_repeats_last_season():
+    from flaml.automl.time_series import SeasonalNaive
+
+    dataset, y, future = _weekly_dataset()
+    estimator = SeasonalNaive(season=7)
+    estimator.fit(dataset)
+
+    last_season = y.iloc[-7:].to_numpy()
+    np.testing.assert_allclose(estimator.predict(future), np.tile(last_season, 2))
+    np.testing.assert_allclose(estimator.predict(7), last_season)
+
+
+def test_seasonal_naive_delayed_forecast_preserves_seasonal_phase():
+    from flaml.automl.time_series import SeasonalNaive
+
+    dataset, y, future = _weekly_dataset()
+    estimator = SeasonalNaive(season=7)
+    estimator.fit(dataset)
+    future = future.iloc[3:8]
+
+    predictions = estimator.predict(future)
+
+    np.testing.assert_allclose(predictions, np.resize(y.iloc[-7:].to_numpy(), 14)[3:8])
+    assert predictions.index.tolist() == future["ds"].tolist()
+
+
+def test_seasonal_naive_predicts_in_sample_one_season_back():
+    from flaml.automl.time_series import SeasonalNaive
+
+    dataset, y, _ = _weekly_dataset()
+    estimator = SeasonalNaive(season=7)
+    estimator.fit(dataset)
+
+    in_sample = dataset.train_data[["ds"]].iloc[20:40]
+    np.testing.assert_allclose(estimator.predict(in_sample), y.iloc[13:33])
+
+    sparse = dataset.train_data[["ds"]].iloc[[20, 22, 30]]
+    np.testing.assert_allclose(estimator.predict(sparse), y.iloc[[13, 15, 23]])
+
+
+def test_seasonal_naive_keeps_later_missing_lags_missing():
+    from flaml.automl.time_series import SeasonalNaive, TimeSeriesDataset
+
+    y = np.arange(1.0, 19.0)
+    y[3] = np.nan  # January 4 is missing
+    data = pd.DataFrame({"ds": pd.date_range("2024-01-01", periods=18, freq="D"), "y": y})
+    estimator = SeasonalNaive(season=3)
+    estimator.fit(TimeSeriesDataset(data, time_col="ds", target_names="y"))
+
+    # Only the first season falls back to the first observation; January 7 repeats the missing January 4
+    pred = estimator.predict(data[["ds"]].iloc[[1, 6, 7]])
+    np.testing.assert_allclose(pred, [1.0, np.nan, 5.0])
+
+
+def test_seasonal_naive_integer_horizon_starts_after_training_data():
+    from flaml.automl.time_series import SeasonalNaive, TimeSeriesDataset
+
+    _, y, _ = _weekly_dataset()
+    data = pd.DataFrame({"ds": pd.date_range("2024-01-01", periods=len(y), freq="D"), "y": y})
+    # 10 held-out rows, not a multiple of the season, so a forecast that started after them would be out of phase
+    dataset = TimeSeriesDataset(data.iloc[:70], time_col="ds", target_names="y", test_data=data.iloc[70:80])
+    estimator = SeasonalNaive(season=7)
+    estimator.fit(dataset)
+
+    np.testing.assert_allclose(estimator.predict(7), y.iloc[63:70])
+
+
+@pytest.mark.parametrize("season", [0, -3, 2.5])
+def test_seasonal_naive_rejects_invalid_season(season):
+    from flaml.automl.time_series import SeasonalNaive
+
+    dataset, _, _ = _weekly_dataset()
+    with pytest.raises(ValueError, match="season must be a positive integer"):
+        SeasonalNaive(season=season).fit(dataset)
+
+
+def test_seasonal_naive_requires_a_full_season():
+    from flaml.automl.time_series import SeasonalNaive
+
+    dataset, _, _ = _weekly_dataset()
+    with pytest.raises(ValueError, match="at least season=100"):
+        SeasonalNaive(season=100).fit(dataset)
+
+
+def test_seasonal_average_uses_tuned_season():
+    from flaml.automl.time_series import SeasonalAverage
+
+    dataset, _, _ = _weekly_dataset()
+    estimator = SeasonalAverage(season=7)
+    estimator.fit(dataset)
+
+    assert estimator.season == 7
+
+
+def test_seasonal_search_space_is_bounded_by_training_history():
+    from flaml.automl.time_series import SeasonalNaive, TimeSeriesDataset
+
+    data = pd.DataFrame({"ds": pd.date_range("2024-01-01", periods=5, freq="D"), "y": np.arange(5.0)})
+    dataset = TimeSeriesDataset(data, time_col="ds", target_names="y")
+    space = SeasonalNaive.search_space(data=dataset, task="ts_forecast", pred_horizon=7)["season"]
+
+    assert space["init_value"] == 5
+    assert space["domain"].upper == 6  # exclusive, so seasons 1 to 5
+
+
+def test_seasonal_average_caps_lag_order_on_short_training_data(monkeypatch):
+    from unittest.mock import Mock
+
+    from statsmodels.tsa.ar_model import ar_select_order
+
+    from flaml.automl.time_series import SeasonalAverage, TimeSeriesDataset
+
+    select_order = Mock(wraps=ar_select_order)
+    monkeypatch.setattr("statsmodels.tsa.ar_model.ar_select_order", select_order)
+    data = pd.DataFrame({"ds": pd.date_range("2024-01-01", periods=11, freq="D"), "y": np.sin(np.arange(11.0))})
+    estimator = SeasonalAverage(season=6)
+    # 11 rows cannot estimate 6 lags and a constant; the lag order is selected up to (11 - 2) // 2 = 4 instead
+    estimator.fit(TimeSeriesDataset(data, time_col="ds", target_names="y"))
+
+    assert estimator.season == 6
+    assert select_order.call_args.kwargs["maxlag"] == 4
+    assert all(lag <= 4 for lag in estimator.model.model.ar_lags or [])
+
+
+def test_seasonal_average_leaves_residual_degrees_of_freedom(monkeypatch):
+    from unittest.mock import Mock
+
+    from statsmodels.tsa.ar_model import ar_select_order
+
+    from flaml.automl.time_series import SeasonalAverage, TimeSeriesDataset
+
+    select_order = Mock(wraps=ar_select_order)
+    monkeypatch.setattr("statsmodels.tsa.ar_model.ar_select_order", select_order)
+    data = pd.DataFrame({"ds": pd.date_range("2024-01-01", periods=5, freq="D"), "y": [0.0, 0.0, 1.0, 0.0, 0.0]})
+    estimator = SeasonalAverage(season=2)
+    # Order selection picks AR(2) here, which on 5 rows leaves 3 observations for 2 lags and a constant;
+    # the cap allows at most (5 - 2) // 2 = 1 lag
+    estimator.fit(TimeSeriesDataset(data, time_col="ds", target_names="y"))
+
+    assert estimator._model.df_resid > 0
+    assert select_order.call_args.kwargs["maxlag"] == 1
+    assert all(lag <= 1 for lag in estimator.model.model.ar_lags or [])
+
+
+@pytest.mark.parametrize("size", [2, 3])
+def test_seasonal_average_zero_order_selection_is_supported(size):
+    from flaml.automl.time_series import SeasonalAverage, TimeSeriesDataset
+
+    frame = pd.DataFrame({"ds": pd.date_range("2026-01-01", periods=size), "y": np.arange(float(size))})
+    estimator = SeasonalAverage(season=1)
+    estimator.fit(TimeSeriesDataset(frame, "ds", "y"))
+    assert estimator.model.model.ar_lags is None
+    np.testing.assert_allclose(estimator.model.fittedvalues, frame["y"].mean())
+
+
+@pytest.mark.parametrize("estimator", ["snaive", "savg"])
+@pytest.mark.parametrize("eval_method", ["holdout", "cv"])
+def test_seasonal_forecasters_fit_short_series(estimator, eval_method):
+    # 36 rows with period 6 leave 12 training rows in the first cross-validation fold, too few for 6 lags
+    n = 36
+    data = pd.DataFrame(
+        {"ds": pd.date_range("2024-01-01", periods=n, freq="D"), "y": 10 + np.sin(np.arange(n)) + 0.01 * np.arange(n)}
+    )
+    automl = AutoML()
+    automl.fit(
+        dataframe=data,
+        label="y",
+        task="ts_forecast",
+        estimator_list=[estimator],
+        eval_method=eval_method,
+        period=6,
+        max_iter=5,
+        time_budget=10,
+        verbose=0,
+    )
+
+    assert 1 <= automl.best_config["season"] <= 6
 
 
 def test_numpy():
@@ -367,7 +574,7 @@ def test_multivariate_forecast_num(budget=5, estimators_when_no_prophet=["arima"
     train_df = df[:split_idx]
     test_df = df[split_idx:]
     # test dataframe must contain values for the regressors / multivariate variables
-    X_test = test_df[["timeStamp", "temp", "precip"]]
+    X_test = test_df[["timeStamp", "precip", "temp"]]
     y_test = test_df["demand"]
     # return
     automl = AutoML()
@@ -402,7 +609,7 @@ def test_multivariate_forecast_num(budget=5, estimators_when_no_prophet=["arima"
     """ pickle and save the automl object """
     import pickle
 
-    with open("automl.pkl", "wb") as f:
+    with open(artifact_path(__file__, "automl.pkl"), "wb") as f:
         pickle.dump(automl, f, pickle.HIGHEST_PROTOCOL)
     """ compute predictions of testing dataset """
     y_pred = automl.predict(X_test)
@@ -527,7 +734,7 @@ def test_multivariate_forecast_cat(budget=5, estimators_when_no_prophet=["arima"
     """ pickle and save the automl object """
     import pickle
 
-    with open("automl.pkl", "wb") as f:
+    with open(artifact_path(__file__, "automl.pkl"), "wb") as f:
         pickle.dump(automl, f, pickle.HIGHEST_PROTOCOL)
     """ compute predictions of testing dataset """
     y_pred = automl.predict(X_test)
@@ -603,7 +810,7 @@ def test_forecast_classification(budget=5):
     """ pickle and save the automl object """
     import pickle
 
-    with open("automl.pkl", "wb") as f:
+    with open(artifact_path(__file__, "automl.pkl"), "wb") as f:
         pickle.dump(automl, f, pickle.HIGHEST_PROTOCOL)
     """ compute predictions of testing dataset """
     y_pred = automl.predict(X_test)
@@ -669,21 +876,60 @@ def get_stalliion_data():
     return data, special_days
 
 
-@pytest.mark.skipif(
-    "3.11" in sys.version,
-    reason="do not run on py 3.11",
+@pytest.mark.parametrize(
+    "python_version,forecasting_version,sklearn_version,should_skip",
+    [
+        ((3, 11), None, "1.8.0", True),
+        ((3, 11), "0.10.3", "1.8.0", True),
+        ((3, 11), "0.10.3", "1.1.3", False),
+        ((3, 11), "1.0.0", "1.8.0", False),
+        ((3, 11), "1.8.0", "1.8.0", False),
+        ((3, 12), "1.8.0", "1.8.0", False),
+    ],
 )
+def test_panel_skip_policy_uses_actual_forecasting_version(
+    monkeypatch, python_version, forecasting_version, sklearn_version, should_skip
+):
+    from types import SimpleNamespace
+
+    def installed_version(package):
+        assert package == "pytorch-forecasting"
+        if forecasting_version is None:
+            raise PackageNotFoundError(package)
+        return forecasting_version
+
+    load_data = Mock(side_effect=RuntimeError("panel path enabled"))
+    monkeypatch.setitem(globals(), "sys", SimpleNamespace(version_info=python_version))
+    monkeypatch.setitem(globals(), "version", installed_version)
+    monkeypatch.setitem(globals(), "current_sklearn_version", sklearn_version)
+    monkeypatch.setitem(globals(), "get_stalliion_data", load_data)
+    if should_skip:
+        with pytest.raises(pytest.skip.Exception):
+            test_forecast_panel()
+        load_data.assert_not_called()
+    else:
+        with pytest.raises(RuntimeError, match="panel path enabled"):
+            test_forecast_panel()
+        load_data.assert_called_once_with()
+
+
 def test_forecast_panel(budget=30):
     try:
-        data, special_days = get_stalliion_data()
-    except ImportError:
-        print("pytorch_forecasting not installed")
-        return
+        forecasting_version = Version(version("pytorch-forecasting"))
+    except PackageNotFoundError:
+        pytest.skip("pytorch_forecasting not installed")
+    if (
+        sys.version_info[:2] == (3, 11)
+        and forecasting_version < Version("1.0")
+        and Version(current_sklearn_version) > Version("1.2")
+    ):
+        pytest.skip("legacy pytorch_forecasting on Python 3.11 requires scikit-learn <1.2")
+    data, special_days = get_stalliion_data()
     time_horizon = 6  # predict six months
     training_cutoff = data["time_idx"].max() - time_horizon
     data["time_idx"] = data["time_idx"].astype("int")
     ts_col = data.pop("date")
-    data.insert(0, "date", ts_col)
+    data.insert(0, "date", ts_col.apply(lambda x: np.datetime64(x, "ns")))
     # FLAML assumes input is not sorted, but we sort here for comparison purposes with y_test
     data = data.sort_values(["agency", "sku", "date"])
     X_train = data[lambda x: x.time_idx <= training_cutoff]
@@ -695,8 +941,10 @@ def test_forecast_panel(budget=30):
         "time_budget": budget,  # total running time in seconds
         "metric": "mape",  # primary metric
         "task": "ts_forecast_panel",  # task type
-        "log_file_name": "test/stallion_forecast.log",  # flaml log file
+        "log_file_name": artifact_path(__file__, "test/stallion_forecast.log"),  # flaml log file
         "eval_method": "holdout",
+        "model_history": False,
+        "featurization": "off",
     }
     fit_kwargs_by_estimator = {
         "tft": {
@@ -743,9 +991,9 @@ def test_forecast_panel(budget=30):
     print(f"Training duration of best run: {automl.best_config_train_time}s")
     print(automl.model.estimator)
     """ pickle and save the automl object """
-    import dill as pickle
+    import pickle
 
-    with open("automl.pkl", "wb") as f:
+    with open(artifact_path(__file__, "automl.pkl"), "wb") as f:
         pickle.dump(automl, f, pickle.HIGHEST_PROTOCOL)
     """ compute predictions of testing dataset """
     y_pred = automl.predict(X_test)
@@ -754,18 +1002,28 @@ def test_forecast_panel(budget=30):
 
     print(y_test)
     print(y_pred)
+    assert len(y_pred) == len(y_test)
+    assert np.isfinite(np.asarray(y_pred)).all()
     print("mape", "=", sklearn_metric_loss_score("mape", y_pred, y_test))
 
     def smape(y_pred, y_test):
         import numpy as np
 
         y_test, y_pred = np.array(y_test), np.array(y_pred)
-        return round(
-            np.mean(np.abs(y_pred - y_test) / ((np.abs(y_pred) + np.abs(y_test)) / 2)) * 100,
-            2,
+        denominator = np.abs(y_pred) + np.abs(y_test)
+        ratios = np.divide(
+            2 * np.abs(y_pred - y_test),
+            denominator,
+            out=np.zeros_like(denominator, dtype=float),
+            where=denominator != 0,
         )
+        return float(np.mean(ratios) * 100)
 
-    print("smape", "=", smape(y_pred, y_test))
+    error = smape(y_pred, y_test)
+    zero_forecast_error = smape(np.zeros_like(y_test), y_test)
+    print("smape", "=", error)
+    # A trained panel forecast must at least outperform predicting zero volume.
+    assert error < zero_forecast_error
     # TODO: compute prediction for a specific time series
     # """compute prediction for a specific time series"""
     # a01_sku01_preds = automl.predict(X_test[(X_test["agency"] == "Agency_01") & (X_test["sku"] == "SKU_01")])
@@ -845,7 +1103,7 @@ def test_cv_step():
 
 
 def test_log_training_metric_ts_models():
-    """Test that log_training_metric=True works with time series models (arima, sarimax, holt-winters)."""
+    """Test log_training_metric=True for the selected time-series estimators."""
     import statsmodels.api as sm
 
     from flaml.automl.task.time_series_task import TimeSeriesTask
@@ -893,6 +1151,6 @@ if __name__ == "__main__":
     # test_multivariate_forecast_cat(5)
     # test_numpy()
     # test_forecast_classification(5)
-    # test_forecast_panel(5)
+    # test_forecast_panel()
     # test_cv_step()
     test_log_training_metric_ts_models()

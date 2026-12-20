@@ -26,6 +26,7 @@ from typing import Any, Callable, Dict, List, Optional, Tuple, Union
 
 import numpy as np
 
+from .._objectives import _is_valid_score
 from ..sample import (
     Categorical,
     Domain,
@@ -260,6 +261,14 @@ class ConcurrencyLimiter(Searcher):
         self.cached_results = {}
         super().__init__(metric=self.searcher.metric, mode=self.searcher.mode)
 
+    @property
+    def metric(self):
+        return self.searcher.metric
+
+    @property
+    def mode(self):
+        return self.searcher.mode
+
     def suggest(self, trial_id: str) -> Optional[Dict]:
         assert trial_id not in self.live_trials, f"Trial ID {trial_id} must be unique: already found in set."
         if len(self.live_trials) >= self.max_concurrent:
@@ -280,18 +289,39 @@ class ConcurrencyLimiter(Searcher):
             return
         elif self.batch:
             self.cached_results[trial_id] = (result, error)
-            if len(self.cached_results) == self.max_concurrent:
+            if len(self.cached_results) == self.max_concurrent or (
+                len(self.cached_results) == len(self.live_trials)
+                and any(failed for _, failed in self.cached_results.values())
+            ):
                 # Update the underlying searcher once the
                 # full batch is completed.
-                for trial_id, (result, error) in self.cached_results.items():
-                    self.searcher.on_trial_complete(trial_id, result=result, error=error)
-                    self.live_trials.remove(trial_id)
-                self.cached_results = {}
+                self._flush_completed()
             else:
                 return
         else:
-            self.searcher.on_trial_complete(trial_id, result=result, error=error)
-            self.live_trials.remove(trial_id)
+            try:
+                self.searcher.on_trial_complete(trial_id, result=result, error=error)
+            finally:
+                self.live_trials.discard(trial_id)
+
+    def _flush_completed(self, trial_ids=None):
+        completed = {
+            key: self.cached_results.pop(key)
+            for key in list(self.cached_results)
+            if trial_ids is None or key in trial_ids
+        }
+        first_error = None
+        try:
+            for trial_id, (result, error) in completed.items():
+                try:
+                    self.searcher.on_trial_complete(trial_id, result=result, error=error)
+                except BaseException as failure:
+                    if first_error is None:
+                        first_error = failure
+        finally:
+            self.live_trials.difference_update(completed)
+        if first_error is not None:
+            raise first_error
 
     def get_state(self) -> Dict:
         state = self.__dict__.copy()
@@ -302,6 +332,7 @@ class ConcurrencyLimiter(Searcher):
         self.__dict__.update(state)
 
     def save(self, checkpoint_path: str):
+        self._flush_completed()
         self.searcher.save(checkpoint_path)
 
     def restore(self, checkpoint_path: str):
@@ -624,9 +655,9 @@ class OptunaSearch(Searcher):
         self._space = space
 
         self._points_to_evaluate = points_to_evaluate or []
-        # rewards should be a list of floats, not a dict
-        # After Optuna > 3.5.0, there is a check for NaN in the list "any(math.isnan(x) for x in self._values)"
-        # which will raise an error when encountering a dict
+        # rewards should be list of floats not dict
+        # After optuna > 3.5.0, there is check for NaN in the list "any(math.isnan(x) for x in self._values)"
+        # which will error when encounter dict
         if evaluated_rewards is not None:
             self._evaluated_rewards = [
                 list(item.values())[0] if isinstance(item, dict) else item for item in evaluated_rewards
@@ -765,22 +796,25 @@ class OptunaSearch(Searcher):
             raise RuntimeError(
                 UNDEFINED_METRIC_MODE.format(cls=self.__class__.__name__, metric=self._metric, mode=self._mode)
             )
-        if callable(self._space):
-            # Define-by-run case
-            if trial_id not in self._ot_trials:
-                self._ot_trials[trial_id] = self._ot_study.ask()
-
-            ot_trial = self._ot_trials[trial_id]
-
-            params = self._suggest_from_define_by_run_func(self._space, ot_trial)
-        else:
-            # Use Optuna ask interface (since version 2.6.0)
-            if trial_id not in self._ot_trials:
-                self._ot_trials[trial_id] = self._ot_study.ask(fixed_distributions=self._space)
-            ot_trial = self._ot_trials[trial_id]
-            params = ot_trial.params
-
-        return unflatten_dict(params)
+        if trial_id not in self._ot_trials:
+            arguments = {} if callable(self._space) else {"fixed_distributions": self._space}
+            self._ot_trials[trial_id] = self._ot_study.ask(**arguments)
+        ot_trial = self._ot_trials[trial_id]
+        try:
+            params = (
+                self._suggest_from_define_by_run_func(self._space, ot_trial)
+                if callable(self._space)
+                else ot_trial.params
+            )
+            return unflatten_dict(params)
+        except BaseException:
+            try:
+                self._ot_study.tell(ot_trial, state=OptunaTrialState.FAIL)
+            except BaseException:
+                logger.exception("Failed to settle an Optuna trial after configuration construction failed.")
+            else:
+                self._completed_trials.add(trial_id)
+            raise
 
     def on_trial_result(self, trial_id: str, result: Dict):
         if isinstance(self.metric, list):
@@ -792,7 +826,9 @@ class OptunaSearch(Searcher):
                 f"Received additional result for trial {trial_id}, but " f"it already finished. Result: {result}"
             )
             return
-        metric = result[self.metric]
+        metric = result.get(self.metric)
+        if not _is_valid_score(metric):
+            return
         step = result[TRAINING_ITERATION]
         ot_trial = self._ot_trials[trial_id]
         ot_trial.report(metric, step)
@@ -806,24 +842,21 @@ class OptunaSearch(Searcher):
 
         ot_trial = self._ot_trials[trial_id]
 
-        if result:
+        if result and not error:
             if isinstance(self.metric, list):
                 val = [result.get(metric, None) for metric in self.metric]
             else:
                 val = result.get(self.metric, None)
         else:
             val = None
-        ot_trial_state = OptunaTrialState.COMPLETE
-        if val is None:
-            if error:
-                ot_trial_state = OptunaTrialState.FAIL
-            else:
-                ot_trial_state = OptunaTrialState.PRUNED
-        try:
-            self._ot_study.tell(ot_trial, val, state=ot_trial_state)
-        except Exception as exc:
-            logger.warning(exc)  # E.g. if NaN was reported
-
+        ot_trial_state = OptunaTrialState.FAIL if error else OptunaTrialState.COMPLETE
+        if not error:
+            values = val if isinstance(val, list) else [val]
+            if any(value is None for value in values):
+                val, ot_trial_state = None, OptunaTrialState.PRUNED
+            elif not all(_is_valid_score(value) for value in values):
+                val, ot_trial_state = None, OptunaTrialState.FAIL
+        self._ot_study.tell(ot_trial, val, state=ot_trial_state)
         self._completed_trials.add(trial_id)
 
     def add_evaluated_point(
@@ -906,6 +939,8 @@ class OptunaSearch(Searcher):
 
         if not domain_vars and not grid_vars:
             return {}
+        if ot is None:
+            raise ImportError("Optuna search-space conversion requires optuna. Install optuna or flaml[blendsearch].")
 
         if grid_vars:
             raise ValueError("Grid search parameters cannot be automatically converted " "to an Optuna search space.")

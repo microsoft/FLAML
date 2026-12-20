@@ -16,7 +16,7 @@ Most contributions require you to agree to a
 Contributor License Agreement (CLA) declaring that you have the right to, and actually do, grant us
 the rights to use your contribution. For details, visit <https://cla.opensource.microsoft.com>.
 
-If you are new to GitHub [here](https://help.github.com/categories/collaborating-with-issues-and-pull-requests/) is a detailed help source on getting involved with development on GitHub.
+If you are new to GitHub [here](https://docs.github.com/en/pull-requests/collaborating-with-pull-requests) is a detailed help source on getting involved with development on GitHub.
 
 When you submit a pull request, a CLA bot will automatically determine whether you need to provide
 a CLA and decorate the PR appropriately (e.g., status check, comment). Simply follow the instructions
@@ -93,10 +93,34 @@ Any code you commit should not decrease coverage. To run all unit tests, install
 ```bash
 pip install -e."[test]"
 coverage run -m pytest test
+coverage combine
 ```
 
 Then you can see the coverage report by
 `coverage report -m` or `coverage html`.
+
+The notebook smoke tests use the existing 122 KB classification fixture in
+`test/pipeline_tuning_example/data/data.csv`, resolved relative to the test file.
+They still fit real models and verify predictions and model reloads without
+depending on a live data service. Keep small, redistributable fixtures in the
+repository rather than downloading them during ordinary CI.
+
+The Spark notebook and exception tests similarly use the existing 367 KB
+California housing cache, with downloads disabled. The Spark parallel-training
+smoke test reuses the classification fixture and requires a trained model;
+data errors or missing models no longer silently pass that test. The notebook keeps its
+original live-data default outside the test harness; `FLAML_TEST_DATA_HOME`
+explicitly selects the offline cache. Its models, logs, and published custom
+learner are isolated from the checkout. Spark CI retains executed notebooks
+and logs failures immediately so a later job timeout cannot hide an earlier
+test failure.
+
+To run the retained live OpenML integrations, set `FLAML_RUN_OPENML_LIVE=1`
+before test collection and select the `live_openml` pytest marker. These checks
+use the original OpenML dataset and task, including the Spark notebook and parallel-training test when
+Spark is available; TLS and response validation remain enabled.
+In this opt-in mode, the Spark notebook propagates OpenML loader errors rather
+than using its normal interactive California housing fallback.
 
 ### Documentation
 

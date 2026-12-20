@@ -162,10 +162,10 @@ test/nlp/testtmp.py
 test/nlp/testtmpfl.py
 output/
 flaml/tune/spark/mylearner.py
+flaml/tune/spark/.flaml-code-state/
 *.pkl
 
 data/
-benchmark/pmlb/csv_datasets
 benchmark/*.csv
 
 checkpoints/
@@ -183,6 +183,7 @@ patch.diff
 # Test things
 notebook/lightning_logs/
 lightning_logs/
+
 flaml/autogen/extensions/tmp/
 test/autogen/my_tmp/
 catboost_*
