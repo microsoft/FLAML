@@ -949,17 +949,30 @@ class TestEdgeCases:
 
 
 @pytest.mark.parametrize(
-    "lexico_objectives,expected_targets",
+    "lexico_objectives,expected_tolerances,expected_targets",
     [
-        ({"metrics": ["m1", "m2"]}, {"m1": -float("inf"), "m2": -float("inf")}),
-        ({"metrics": ["m1", "m2"], "modes": ["min", "max"]}, {"m1": -float("inf"), "m2": float("inf")}),
-        ({"metrics": ["m1", "m2"], "tolerances": {"m1": 0.1}}, {"m1": -float("inf"), "m2": -float("inf")}),
-        ({"metrics": ["m1", "m2"], "targets": {"m1": 1.0}}, {"m1": 1.0, "m2": -float("inf")}),
+        ({"metrics": ["m1", "m2"]}, {"m1": 0, "m2": 0}, {"m1": -float("inf"), "m2": -float("inf")}),
+        (
+            {"metrics": ["m1", "m2"], "modes": ["min", "max"]},
+            {"m1": 0, "m2": 0},
+            {"m1": -float("inf"), "m2": float("inf")},
+        ),
+        (
+            {"metrics": ["m1", "m2"], "tolerances": {"m1": 0.1}},
+            {"m1": 0.1, "m2": 0},
+            {"m1": -float("inf"), "m2": -float("inf")},
+        ),
+        (
+            {"metrics": ["m1", "m2"], "targets": {"m1": 1.0}},
+            {"m1": 0, "m2": 0},
+            {"m1": 1.0, "m2": -float("inf")},
+        ),
     ],
 )
-def test_lexico_objectives_optional_keys_defaulted(lexico_objectives, expected_targets):
+def test_lexico_objectives_optional_keys_defaulted(lexico_objectives, expected_tolerances, expected_targets):
     import copy
 
+    from flaml.tune.searcher.blendsearch import CFO
     from flaml.tune.searcher.flow2 import FLOW2
 
     def eval_fn(config):
@@ -971,7 +984,7 @@ def test_lexico_objectives_optional_keys_defaulted(lexico_objectives, expected_t
         space={"x": tune.uniform(0.0, 1.0)},
         lexico_objectives=copy.deepcopy(lexico_objectives),
     )
-    assert searcher.lexico_objectives["tolerances"]["m2"] == 0
+    assert searcher.lexico_objectives["tolerances"] == expected_tolerances
     assert searcher.lexico_objectives["targets"] == expected_targets
 
     analysis = run(
@@ -984,3 +997,24 @@ def test_lexico_objectives_optional_keys_defaulted(lexico_objectives, expected_t
         verbose=0,
     )
     assert analysis.best_trial is not None
+    assert analysis.lexico_objectives["tolerances"] == expected_tolerances
+    assert analysis.lexico_objectives["targets"] == expected_targets
+
+    preconstructed = CFO(
+        space={"x": tune.uniform(0.0, 1.0)},
+        lexico_objectives=copy.deepcopy(lexico_objectives),
+    )
+    run_objectives = copy.deepcopy(lexico_objectives)
+    analysis_preconstructed = run(
+        eval_fn,
+        config={"x": tune.uniform(0.0, 1.0)},
+        num_samples=2,
+        use_ray=False,
+        search_alg=preconstructed,
+        lexico_objectives=run_objectives,
+        mlflow_logging=False,
+        verbose=0,
+    )
+    assert analysis_preconstructed.best_trial is not None
+    assert analysis_preconstructed.lexico_objectives["tolerances"] == expected_tolerances
+    assert analysis_preconstructed.lexico_objectives["targets"] == expected_targets
