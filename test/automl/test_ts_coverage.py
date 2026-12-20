@@ -1065,6 +1065,49 @@ class TestEnrichDataframe:
         estimator.fit(X, y, budget=budget, is_retrain=True)
         assert estimator.params["n_estimators"] == 10
 
+    @pytest.mark.parametrize("estimator_name", ["RandomForestEstimator", "ExtraTreesEstimator"])
+    def test_forest_retrain_finite_budget_caps_after_calibration_probes(self, estimator_name, monkeypatch):
+        # The near-zero budget case above can return after a
+        # calibration probe without reaching the later
+        # remaining-time iteration cap. Drive that second branch
+        # with a controlled clock, independent of timer
+        # resolution: with budget=20 the one-iteration probe
+        # takes 1s and the four-iteration probe takes 4s, so
+        # both probes complete (1 + 4 < 20) and the estimated
+        # time per iteration is (4 - 1) / 3 = 1s. Five seconds
+        # have elapsed when the cap is computed, so it limits
+        # the requested 50 trees to
+        # int((20 - 5 - 1) / 1 + 1) = 15.
+        from types import SimpleNamespace
+
+        from flaml.automl import model as model_module
+
+        estimator_class = getattr(model_module, estimator_name)
+        rng = np.random.RandomState(0)
+        X = rng.randn(200, 5)
+        y = (X[:, 0] > 0).astype(int)
+        estimator = estimator_class(task="classification", n_estimators=50, n_jobs=1)
+
+        fit_sizes = []
+        original_fit = estimator._fit
+
+        def recording_fit(X_train, y_train, **kwargs):
+            fit_sizes.append(estimator.params["n_estimators"])
+            return original_fit(X_train, y_train, **kwargs)
+
+        monkeypatch.setattr(estimator, "_fit", recording_fit)
+        # time.time() calls in LGBMEstimator.fit/_fit, in order:
+        # fit start, probe-1 start/end, probe-2 start/end, cap
+        # computation, final fit start/end, train-time return.
+        clock_values = iter([1000.0, 1000.0, 1001.0, 1001.0, 1005.0, 1005.0, 1005.0, 1020.0, 1020.0])
+        monkeypatch.setattr(model_module, "time", SimpleNamespace(time=lambda: next(clock_values)))
+
+        estimator.fit(X, y, budget=20.0, is_retrain=True)
+
+        assert fit_sizes == [1, 4, 15]
+        assert estimator.params["n_estimators"] == 15
+        assert estimator._time_per_iter == 1.0
+
     def test_in_budget_retraining_keeps_non_forecast_bounded(self, monkeypatch):
         # In-budget retraining (retrain_full="budget") refits the best
         # config on the full data mid-search. For non-forecast tasks it
