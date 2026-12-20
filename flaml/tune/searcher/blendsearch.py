@@ -26,7 +26,7 @@ except (ImportError, AssertionError):
 import logging
 
 from .. import INCUMBENT_RESULT
-from .._objectives import _lexico_best_index
+from .._objectives import _is_valid_score, _lexico_best_index
 from ..result import TIME_TOTAL_S
 from ..space import add_cost_to_space, define_by_run_func, indexof, normalize
 from ..trial import flatten_dict, unflatten_dict
@@ -549,7 +549,7 @@ class BlendSearch(Searcher):
             objective += self._metric_constraint_penalty[i] * violation * self._ls.metric_op
             if update_penalty and self._metric_constraint_penalty[i] < self.penalty:
                 self._metric_constraint_penalty[i] += violation
-        if not np.isfinite(objective):
+        if not _is_valid_score(objective):
             # the weighted penalty can overflow even for a finite violation; the largest finite
             # objective keeps the result valid, and only ties violations that big
             objective = sys.float_info.max * self._ls.metric_op

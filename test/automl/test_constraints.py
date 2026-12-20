@@ -232,14 +232,16 @@ def test_non_finite_loss_is_never_the_best(caplog, monkeypatch):
     assert "metric_constraints are not checked when max_iter < 2" in caplog.text
 
 
+@pytest.mark.parametrize("metric_constraints", [None, [("n_trees", ">=", 1)]])
 @pytest.mark.parametrize("offset", [Fraction(1, 2), 10**20])
-def test_custom_loss_of_any_real_type(offset):
+def test_custom_loss_of_any_real_type(offset, metric_constraints):
     # a custom metric can return any real number, also one that np.isfinite rejects
     def metric(X_val, y_val, estimator, *args):
         n_trees = estimator.params["n_estimators"]
         return offset + n_trees, {"n_trees": n_trees}
 
-    automl = _fit_with_metric(metric, None, max_iter=3)
+    # with a constraint that every trial satisfies, the loss is penalized by nothing and checked as is
+    automl = _fit_with_metric(metric, metric_constraints, max_iter=3)
     assert automl.best_loss == offset + automl.model.estimator.n_estimators
 
 
