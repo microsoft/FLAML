@@ -946,3 +946,41 @@ class TestEdgeCases:
                 assert analysis.best_run_id == "run123"
         finally:
             tune_mod.internal_mlflow = old_internal
+
+
+@pytest.mark.parametrize(
+    "lexico_objectives,expected_targets",
+    [
+        ({"metrics": ["m1", "m2"]}, {"m1": -float("inf"), "m2": -float("inf")}),
+        ({"metrics": ["m1", "m2"], "modes": ["min", "max"]}, {"m1": -float("inf"), "m2": float("inf")}),
+        ({"metrics": ["m1", "m2"], "tolerances": {"m1": 0.1}}, {"m1": -float("inf"), "m2": -float("inf")}),
+        ({"metrics": ["m1", "m2"], "targets": {"m1": 1.0}}, {"m1": 1.0, "m2": -float("inf")}),
+    ],
+)
+def test_lexico_objectives_optional_keys_defaulted(lexico_objectives, expected_targets):
+    import copy
+
+    from flaml.tune.searcher.flow2 import FLOW2
+
+    def eval_fn(config):
+        x = config["x"]
+        return {"m1": x**2, "m2": -x}
+
+    searcher = FLOW2(
+        init_config={"x": 0.5},
+        space={"x": tune.uniform(0.0, 1.0)},
+        lexico_objectives=copy.deepcopy(lexico_objectives),
+    )
+    assert searcher.lexico_objectives["tolerances"]["m2"] == 0
+    assert searcher.lexico_objectives["targets"] == expected_targets
+
+    analysis = run(
+        eval_fn,
+        config={"x": tune.uniform(0.0, 1.0)},
+        num_samples=2,
+        use_ray=False,
+        lexico_objectives=copy.deepcopy(lexico_objectives),
+        mlflow_logging=False,
+        verbose=0,
+    )
+    assert analysis.best_trial is not None
