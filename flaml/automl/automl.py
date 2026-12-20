@@ -3526,7 +3526,13 @@ class AutoML(BaseEstimator):
                     self._best_estimator,
                     state.best_config,
                     self.data_size_full,
-                    is_retrain=True,
+                    # Forecasting estimators need is_retrain to train on
+                    # the full history instead of holding out a fallback
+                    # validation window. Other tasks stay on the bounded
+                    # fit path: for RF/ExtraTrees the flag skips the
+                    # remaining-time cap, so retrain_full="budget" could
+                    # exceed its budget.
+                    is_retrain=self._state.task.is_ts_forecast(),
                 )
                 logger.info(f"retrain {self._best_estimator} for {retrain_time:.1f}s")
                 self._retrained_config[best_config_sig] = state.best_config_train_time = retrain_time

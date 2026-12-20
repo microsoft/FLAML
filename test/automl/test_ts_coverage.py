@@ -920,6 +920,10 @@ class TestEnrichDataframe:
         estimator.params.update({"monthly_fourier_degree": 0, "fourier_time_features": 0})
         estimator.fit(short, period=30, max_epochs=1, is_retrain=True)
 
+    @pytest.mark.skipif(
+        not _can_import("statsmodels"),
+        reason="statsmodels not installed",
+    )
     def test_retrain_from_log_passes_is_retrain(self, tmp_path, monkeypatch):
         # retrain_from_log(train_full=True) refits on the full history
         # with the test partition cleared; it must pass is_retrain=True
@@ -953,12 +957,14 @@ class TestEnrichDataframe:
         restored.retrain_from_log(log, dataframe=frame, label="target", task="ts_forecast", period=3, train_full=True)
         assert calls == [("naive", 60, True)]
 
-    def test_in_budget_retraining_passes_is_retrain(self, monkeypatch):
+    def test_in_budget_retraining_keeps_non_forecast_bounded(self, monkeypatch):
         # In-budget retraining (retrain_full="budget") refits the best
-        # config on the full data mid-search; it must also pass
-        # is_retrain=True. The timing estimates are patched so the
-        # retrain window is hit deterministically instead of depending
-        # on wall-clock trial durations.
+        # config on the full data mid-search. For non-forecast tasks it
+        # must NOT pass is_retrain=True: for RF/ExtraTrees the flag
+        # skips calibration and the remaining-time cap, so the
+        # retraining could exceed its budget. The timing estimates are
+        # patched so the retrain window is hit deterministically
+        # instead of depending on wall-clock trial durations.
         from flaml import AutoML
         from flaml.automl.state import AutoMLState, SearchState
 
@@ -995,7 +1001,7 @@ class TestEnrichDataframe:
         )
         automl.fit(X, y, task="regression")
         assert calls
-        assert all(sample_size == 200 and is_retrain for _, sample_size, is_retrain in calls)
+        assert all(sample_size == 200 and not is_retrain for _, sample_size, is_retrain in calls)
 
     @pytest.mark.skipif(
         not _can_import("statsmodels"),
