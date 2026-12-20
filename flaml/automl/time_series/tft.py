@@ -17,6 +17,7 @@ except ImportError:
     DataFrame = Series = None
 
 from flaml import tune
+from flaml.automl.gpu import trainer_gpu_kwargs
 from flaml.automl.time_series.ts_data import TimeSeriesDataset, _concat_panel_frames
 from flaml.automl.time_series.ts_model import TimeSeriesEstimator
 
@@ -153,17 +154,11 @@ class TemporalFusionTransformerEstimator(TimeSeriesEstimator):
         # PyTorch Lightning >=2.0 replaced `gpus` with `accelerator`/`devices`.
         # Also, passing `gpus=None` is not accepted on newer versions.
         trainer_sig_params = inspect.signature(pl.Trainer.__init__).parameters
-        if torch.cuda.is_available() and "gpus" in trainer_sig_params:
-            gpus = self._kwargs.get("gpu_per_trial", None)
-            if gpus is not None:
-                default_trainer_kwargs["gpus"] = gpus
-        elif torch.cuda.is_available() and "devices" in trainer_sig_params:
-            devices = self._kwargs.get("gpu_per_trial", None)
-            if devices == -1:
-                devices = "auto"
-            if devices is not None:
-                default_trainer_kwargs["accelerator"] = "gpu"
-                default_trainer_kwargs["devices"] = devices
+        # gpu_per_trial arrives in fit's own kwargs: this estimator is a passthrough one, so FLAML leaves it there
+        # (``self._kwargs`` is only ever set by TransformersEstimator and does not exist here).
+        default_trainer_kwargs.update(
+            trainer_gpu_kwargs(kwargs.get("gpu_per_trial"), trainer_sig_params, torch.cuda.is_available())
+        )
         trainer = pl.Trainer(
             **default_trainer_kwargs,
         )

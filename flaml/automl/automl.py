@@ -1282,13 +1282,16 @@ class AutoML(BaseEstimator):
                         arima, sarimax) use their built-in forecasting capabilities. You do NOT need
                         to manually create lagged features of the target variable.
                     gpu_per_trial: float, default = 0 | A float of the number of gpus per trial.
-                        It is consumed by FLAML and never forwarded to the underlying library. It
-                        enables GPU training in XGBoostEstimator and XGBoostSklearnEstimator
-                        (including xgb_limitdepth) when a CUDA GPU is available (otherwise a warning
-                        is logged and training runs on CPU), and is read directly by
-                        TransformersEstimator and TemporalFusionTransformerEstimator. Other
-                        estimators ignore it. Custom learners can opt in by overriding
-                        `BaseEstimator.gpu_params`.
+                        FLAML consumes it for its own estimators and never forwards it to the
+                        underlying library. It enables GPU training in XGBoostEstimator and
+                        XGBoostSklearnEstimator (including xgb_limitdepth) when a usable CUDA GPU is
+                        available (otherwise a warning is logged and training runs on CPU), and is
+                        read directly by TransformersEstimator and
+                        TemporalFusionTransformerEstimator. Other FLAML estimators ignore it. A
+                        custom learner that overrides `fit` receives it unchanged; one that relies on
+                        `BaseEstimator.fit` can opt in by overriding `BaseEstimator.gpu_params`. With
+                        Ray, GPUs are only reserved for trials if the cluster has any. The final
+                        `ensemble` stage is trained on CPU.
                     group_ids: list of strings of column names identifying a time series, only
                         used by TemporalFusionTransformerEstimator, required for
                         'ts_forecast_panel' task. `group_ids` is a parameter for TimeSeriesDataSet object
@@ -2439,13 +2442,16 @@ class AutoML(BaseEstimator):
                         arima, sarimax) use their built-in forecasting capabilities. You do NOT need
                         to manually create lagged features of the target variable.
                     gpu_per_trial: float, default = 0 | A float of the number of gpus per trial.
-                        It is consumed by FLAML and never forwarded to the underlying library. It
-                        enables GPU training in XGBoostEstimator and XGBoostSklearnEstimator
-                        (including xgb_limitdepth) when a CUDA GPU is available (otherwise a warning
-                        is logged and training runs on CPU), and is read directly by
-                        TransformersEstimator and TemporalFusionTransformerEstimator. Other
-                        estimators ignore it. Custom learners can opt in by overriding
-                        `BaseEstimator.gpu_params`.
+                        FLAML consumes it for its own estimators and never forwards it to the
+                        underlying library. It enables GPU training in XGBoostEstimator and
+                        XGBoostSklearnEstimator (including xgb_limitdepth) when a usable CUDA GPU is
+                        available (otherwise a warning is logged and training runs on CPU), and is
+                        read directly by TransformersEstimator and
+                        TemporalFusionTransformerEstimator. Other FLAML estimators ignore it. A
+                        custom learner that overrides `fit` receives it unchanged; one that relies on
+                        `BaseEstimator.fit` can opt in by overriding `BaseEstimator.gpu_params`. With
+                        Ray, GPUs are only reserved for trials if the cluster has any. The final
+                        `ensemble` stage is trained on CPU.
                     group_ids: list of strings of column names identifying a time series, only
                         used by TemporalFusionTransformerEstimator, required for
                         'ts_forecast_panel' task. `group_ids` is a parameter for TimeSeriesDataSet object
@@ -2592,7 +2598,11 @@ class AutoML(BaseEstimator):
         if self._use_ray is not False:
             import ray
 
+            from flaml.automl.gpu import effective_gpu_reservation
+
             n_cpus = ray.is_initialized() and ray.available_resources()["CPU"] or os.cpu_count()
+            # reserving a GPU that does not exist would make Ray wait forever and block the CPU fallback
+            gpu_per_trial = effective_gpu_reservation(gpu_per_trial, ray)
 
             self._state.resources_per_trial = (
                 # when using gpu, default cpu is 1 per job; otherwise, default cpu is n_cpus / n_concurrent_trials

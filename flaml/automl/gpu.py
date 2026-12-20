@@ -119,15 +119,57 @@ def cuda_available() -> bool:
     return _torch_device_count(visible) > 0
 
 
-def warn_gpu_unavailable(estimator_name: str) -> None:
-    """Log (once per estimator class) that a GPU was requested but is not available.
+def warn_gpu_unavailable(estimator_name: str, reason: str = "no usable CUDA GPU was found") -> None:
+    """Log (once per estimator class and reason) that a GPU was requested but cannot be used.
 
     Nothing is logged, and the warning is not consumed, while ``verbose`` suppresses warnings.
     """
-    if estimator_name in _warned or not logger.isEnabledFor(logging.WARNING):
+    key = (estimator_name, reason)
+    if key in _warned or not logger.isEnabledFor(logging.WARNING):
         return
-    _warned.add(estimator_name)
-    logger.warning(
-        "gpu_per_trial was set but no usable CUDA GPU was found; %s will be trained on CPU.",
-        estimator_name,
-    )
+    _warned.add(key)
+    logger.warning("gpu_per_trial was set but %s; %s will be trained on CPU.", reason, estimator_name)
+
+
+def trainer_gpu_kwargs(gpu_per_trial, trainer_params, cuda: bool) -> dict:
+    """PyTorch Lightning ``Trainer`` arguments that train on ``gpu_per_trial`` GPUs.
+
+    Lightning < 2.0 takes ``gpus``; newer versions take ``accelerator`` and ``devices`` (``-1`` means all).
+    A falsy request, or a machine without CUDA, leaves the trainer on the CPU.
+
+    Args:
+        gpu_per_trial: The number of GPUs requested, as passed to ``fit``.
+        trainer_params: The parameter names of ``Trainer.__init__``.
+        cuda: Whether CUDA is available.
+    """
+    if not cuda or not gpu_per_trial:
+        return {}
+    if "gpus" in trainer_params:
+        return {"gpus": gpu_per_trial}
+    if "devices" in trainer_params:
+        return {"accelerator": "gpu", "devices": "auto" if gpu_per_trial == -1 else gpu_per_trial}
+    return {}
+
+
+def effective_gpu_reservation(gpu_per_trial, ray=None):
+    """The ``gpu_per_trial`` worth reserving for trials, so that a CPU fallback can actually run.
+
+    Reserving a GPU that does not exist makes Ray wait for it forever, which would stop the estimators'
+    CPU fallback from ever starting. A request that cannot be met at all is therefore dropped (with a
+    warning) and the trials are scheduled on CPUs.
+
+    Args:
+        gpu_per_trial: The requested number of GPUs per trial.
+        ray: The ``ray`` module when Ray runs the trials. If Ray is already initialized its cluster-wide
+            GPU count decides (workers may have GPUs that this machine lacks); otherwise this machine does.
+    """
+    if not gpu_per_trial:
+        return gpu_per_trial
+    if ray is not None and ray.is_initialized():
+        available = ray.cluster_resources().get("GPU", 0)
+    else:
+        available = 1 if cuda_available() else 0
+    if available > 0:
+        return gpu_per_trial
+    warn_gpu_unavailable("the trials", "no GPU is available to reserve")
+    return 0

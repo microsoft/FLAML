@@ -186,7 +186,10 @@ class BaseEstimator(sklearn.base.ClassifierMixin, sklearn.base.BaseEstimator):
     def __init_subclass__(cls, **kwargs):
         super().__init_subclass__(**kwargs)
         fit = cls.__dict__.get("fit")
-        if fit is not None and not getattr(fit, "_gpu_wrapped", False):
+        # Estimators defined outside FLAML keep full control of their own ``fit``, including the raw
+        # ``gpu_per_trial`` keyword they may read. They still get the GPU hook when they use (or call
+        # ``super().fit`` into) ``BaseEstimator.fit``, which is wrapped as well.
+        if fit is not None and cls.__module__.startswith("flaml.") and not getattr(fit, "_gpu_wrapped", False):
             cls.fit = _consume_gpu_per_trial(fit)
 
     def __init__(self, task="binary", **config):
@@ -1831,8 +1834,21 @@ _XGBOOST_GPU_REPLACEABLE = {"tree_method": (None, "auto", "hist")}
 _XGBOOST_GPU_INCOMPATIBLE = {"tree_method": ("exact",)}
 
 
+def _xgboost_built_with_cuda() -> bool:
+    """Whether the installed xgboost can train on a GPU at all (CPU-only builds cannot)."""
+    try:
+        import xgboost
+
+        return bool(xgboost.build_info().get("USE_CUDA", True))
+    except Exception:  # old versions have no build_info(); assume the build is capable
+        return True
+
+
 def _xgboost_gpu_params(gpu_per_trial) -> dict:
     """GPU parameters for XGBoost, depending on the installed version."""
+    if not _xgboost_built_with_cuda():
+        warn_gpu_unavailable("the XGBoost estimators", "the installed xgboost was built without CUDA support")
+        return {}
     if version_tuple(xgboost_version) >= (2, 0):
         # `tree_method="gpu_hist"` was deprecated in 2.0 and removed afterwards.
         return {"device": "cuda"}

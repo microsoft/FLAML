@@ -10,6 +10,7 @@ import pytest
 from scipy.sparse import csr_matrix
 
 from flaml.automl import gpu
+from flaml.automl import model as flaml_model
 from flaml.automl.logger import logger as flaml_logger
 from flaml.automl.model import (
     BaseEstimator,
@@ -25,8 +26,13 @@ from flaml.automl.model import XGBoostEstimator, XGBoostSklearnEstimator  # noqa
 SMI_OUTPUT = "GPU 0: NVIDIA A100 (UUID: GPU-aaaa1111-2222)\n" "GPU 1: NVIDIA A100 (UUID: GPU-bbbb3333-4444)\n"
 
 
+REAL_XGBOOST_BUILT_WITH_CUDA = flaml_model._xgboost_built_with_cuda
+
+
 @pytest.fixture(autouse=True)
 def _clean_state(monkeypatch):
+    # whatever the host's xgboost was built with: tests that care about the build check set it themselves
+    monkeypatch.setattr("flaml.automl.model._xgboost_built_with_cuda", lambda: True)
     gpu._warned.clear()
     gpu._nvidia_smi_devices.cache_clear()
     gpu._torch_device_count.cache_clear()
@@ -534,13 +540,30 @@ class _NestedFit(_OverridesFit):
         return super().fit(X_train, y_train, budget, free_mem_ratio, **kwargs)
 
 
-class _Passthrough(_OverridesFit):
+class _CallsBaseFit(_OverridesUnderscoreFit):
+    """Overrides fit but delegates to BaseEstimator.fit, like many custom learners do."""
+
+    def fit(self, X_train, y_train, budget=None, free_mem_ratio=0, **kwargs):
+        return super().fit(X_train, y_train, budget, free_mem_ratio, **kwargs)
+
+
+class _Passthrough(_OverridesUnderscoreFit):
     GPU_PER_TRIAL_PASSTHROUGH = True
 
 
-@pytest.mark.parametrize("cls", [_OverridesFit, _OverridesUnderscoreFit, _NestedFit])
+@pytest.mark.parametrize("cls", [_OverridesFit, _NestedFit])
+def test_a_custom_fit_override_receives_gpu_per_trial_unchanged(monkeypatch, cls):
+    """Review finding: existing custom learners that read gpu_per_trial in their own fit keep getting it."""
+    _cuda(monkeypatch, True)
+    est = cls(task="binary")
+    est.fit(np.zeros((3, 2)), np.zeros(3), gpu_per_trial=2)
+    assert est.seen["kwargs"] == {"gpu_per_trial": 2}
+    assert "my_device" not in est.seen["params"]  # it owns its fit, so FLAML does not configure the GPU for it
+
+
+@pytest.mark.parametrize("cls", [_OverridesUnderscoreFit, _CallsBaseFit])
 def test_custom_learner_opts_in_with_the_hook_alone(monkeypatch, cls):
-    """Review finding: overriding gpu_params must be enough, whether the learner overrides fit or _fit."""
+    """Overriding gpu_params is enough for learners that use BaseEstimator.fit, directly or through super()."""
     _cuda(monkeypatch, True)
     est = cls(task="binary")
     est.fit(np.zeros((3, 2)), np.zeros(3), gpu_per_trial=1)
@@ -638,6 +661,93 @@ def test_automl_end_to_end_with_gpu_per_trial(monkeypatch, data):
         verbose=0,
     )
     assert automl.model is not None
+
+
+# ------------------------------------------------------------------ xgboost build, TFT, Ray
+
+
+def test_xgboost_built_with_cuda_reads_build_info(monkeypatch):
+    monkeypatch.setattr(xgboost, "build_info", lambda: {"USE_CUDA": True}, raising=False)
+    assert REAL_XGBOOST_BUILT_WITH_CUDA() is True
+    monkeypatch.setattr(xgboost, "build_info", lambda: {"USE_CUDA": False}, raising=False)
+    assert REAL_XGBOOST_BUILT_WITH_CUDA() is False
+
+
+def test_xgboost_without_build_info_is_assumed_capable(monkeypatch):
+    def broken():
+        raise AttributeError("old xgboost")
+
+    monkeypatch.setattr(xgboost, "build_info", broken, raising=False)
+    assert REAL_XGBOOST_BUILT_WITH_CUDA() is True
+
+
+def test_cpu_only_xgboost_build_stays_on_cpu_with_one_warning(monkeypatch, stack, flaml_log):
+    """A GPU may exist while the installed xgboost cannot use it; requesting CUDA would only crash."""
+    monkeypatch.setattr("flaml.automl.model._xgboost_built_with_cuda", lambda: False)
+    h = Harness(monkeypatch, stack)
+    for _ in range(2):
+        assert "device" not in h.fit(monkeypatch, 1, cuda=True)
+    assert [r.getMessage() for r in flaml_log if "built without CUDA" in r.getMessage()] == [
+        "gpu_per_trial was set but the installed xgboost was built without CUDA support; "
+        "the XGBoost estimators will be trained on CPU."
+    ]
+
+
+@pytest.mark.parametrize(
+    "gpu_per_trial, params, cuda, expected",
+    [
+        (1, {"gpus", "max_epochs"}, True, {"gpus": 1}),
+        (2, {"gpus", "devices"}, True, {"gpus": 2}),  # the old argument wins where both exist, as before
+        (1, {"devices", "accelerator"}, True, {"accelerator": "gpu", "devices": 1}),
+        (-1, {"devices"}, True, {"accelerator": "gpu", "devices": "auto"}),
+        (1, {"devices"}, False, {}),  # no CUDA: stay on the CPU
+        (0, {"devices"}, True, {}),
+        (None, {"devices"}, True, {}),
+        (1, {"max_epochs"}, True, {}),
+    ],
+)
+def test_trainer_gpu_kwargs(gpu_per_trial, params, cuda, expected):
+    assert gpu.trainer_gpu_kwargs(gpu_per_trial, params, cuda) == expected
+
+
+def test_tft_reads_gpu_per_trial_from_fit_kwargs():
+    """Review finding: TFT read self._kwargs, which only TransformersEstimator ever sets (AttributeError on CUDA)."""
+    import pathlib
+
+    source = (pathlib.Path(gpu.__file__).parent / "time_series" / "tft.py").read_text()
+    assert "self._kwargs.get" not in source
+    assert 'trainer_gpu_kwargs(kwargs.get("gpu_per_trial")' in source
+
+
+def _fake_ray(initialized, gpus=None):
+    resources = {"CPU": 8.0} if gpus is None else {"CPU": 8.0, "GPU": gpus}
+    return types.SimpleNamespace(is_initialized=lambda: initialized, cluster_resources=lambda: resources)
+
+
+@pytest.mark.parametrize("cluster_gpus, expected", [(None, 0), (0.0, 0), (1.0, 1), (4.0, 1)])
+def test_ray_gpu_reservation_follows_the_cluster(cluster_gpus, expected):
+    """Review finding: reserving a GPU that no node has makes Ray wait forever and blocks the CPU fallback."""
+    assert gpu.effective_gpu_reservation(1, _fake_ray(True, cluster_gpus)) == expected
+
+
+@pytest.mark.parametrize("cuda, expected", [(True, 0.5), (False, 0)])
+def test_reservation_without_a_running_ray_uses_this_machine(monkeypatch, cuda, expected):
+    monkeypatch.setattr(gpu, "cuda_available", lambda: cuda)
+    assert gpu.effective_gpu_reservation(0.5, _fake_ray(False, gpus=8.0)) == expected
+    assert gpu.effective_gpu_reservation(0.5, None) == expected
+
+
+@pytest.mark.parametrize("request_", [0, None])
+def test_a_falsy_gpu_request_is_returned_unchanged(request_):
+    assert gpu.effective_gpu_reservation(request_, _fake_ray(True, None)) == request_
+
+
+def test_a_dropped_reservation_warns_once(flaml_log):
+    for _ in range(3):
+        assert gpu.effective_gpu_reservation(1, _fake_ray(True, None)) == 0
+    assert [r.getMessage() for r in flaml_log] == [
+        "gpu_per_trial was set but no GPU is available to reserve; the trials will be trained on CPU."
+    ]
 
 
 def test_custom_learner_registered_with_add_learner_accepts_gpu_per_trial(monkeypatch, data):
