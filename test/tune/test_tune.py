@@ -602,6 +602,8 @@ def test_metric_constraint_violations_of_special_values():
     assert _metric_constraint_violations({"p": Fraction(huge, 3)}, [("p", ">=", 0)]) == [-float("inf")]
     assert _metric_constraint_violations({"p": Decimal("1e400")}, [("p", ">=", 0)]) == [-float("inf")]
     assert _metric_constraint_violations({"p": Decimal("NaN")}, [("p", ">=", 0)]) == [float("inf")]
+    # a reported signaling NaN is infeasible, not an invalid constraint
+    assert _metric_constraint_violations({"p": Decimal("sNaN")}, [("p", ">=", 0)]) == [float("inf")]
     assert _metric_constraint_violations({"p": 0}, [("p", "<=", huge)]) == [-float("inf")]
 
 
@@ -689,6 +691,8 @@ def test_metric_constraints_must_match_search_alg():
         (("loss", "=>", 0), "must be '<=' or '>='"),
         (("loss", "<="), r"must be a \(metric, sign, threshold\) tuple"),
         (("loss", "<=", float("nan")), "must be a number other than NaN"),
+        # Decimal.is_nan() tells a signaling NaN apart; float() of it would raise instead
+        (("loss", "<=", Decimal("sNaN")), "must be a number other than NaN"),
         (("loss", "<=", "1"), "must be a number other than NaN"),
     ],
 )
