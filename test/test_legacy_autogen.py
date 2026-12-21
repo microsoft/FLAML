@@ -2,6 +2,8 @@
 
 import json
 
+import pytest
+
 
 def test_registered_reply_without_model_or_code_execution():
     from flaml.autogen import ConversableAgent
@@ -12,8 +14,13 @@ def test_registered_reply_without_model_or_code_execution():
     recipient.register_reply(
         sender, lambda recipient, messages, sender, config: (True, messages[-1]["content"].upper())
     )
+    recipient.register_reply("someone_else", lambda *args, **kwargs: (True, "wrong sender"))
     sender.initiate_chat(recipient, message="hello")
     assert sender.last_message(recipient)["content"] == "HELLO"
+    assert len(sender.chat_messages[recipient]) == 2
+    with pytest.raises(ValueError):
+        recipient.receive({"message": "invalid"}, sender)
+    assert len(recipient.chat_messages[sender]) == 2
 
 
 def test_config_list_filters_models_from_file_and_environment(tmp_path, monkeypatch):
@@ -34,8 +41,9 @@ def test_local_function_arguments():
     agent = ConversableAgent(
         "agent", llm_config=False, code_execution_config=False, function_map={"double": lambda x: 2 * x}
     )
-    success, result = agent.execute_function({"name": "double", "arguments": '{"x": 3}'})
-    assert success and result["content"] == "6"
+    call = {"name": "double", "arguments": '{"x": 3}'}
+    reply = agent.generate_reply(messages=[{"role": "assistant", "function_call": call}])
+    assert reply["content"] == "6"
     success, result = agent.execute_function({"name": "double", "arguments": "{x: 3}"})
     assert not success and "json" in result["content"]
 
@@ -55,7 +63,19 @@ def test_group_chat_reset_clears_history():
 
 
 def test_extract_code_preserves_language_and_order():
-    from flaml.autogen.code_utils import extract_code
+    from flaml.autogen.code_utils import UNKNOWN, extract_code, infer_lang
 
     message = "Example:\n```python\nprint(1)\n```\n```sh\necho done\n```"
     assert extract_code(message) == [("python", "print(1)"), ("sh", "echo done")]
+    assert extract_code("plain text") == [(UNKNOWN, "plain text")]
+    assert infer_lang("print(1)") == "python"
+    assert infer_lang("python example.py") == "sh"
+
+
+def test_prompt_conversion_and_opt_in_formatting():
+    from flaml.autogen import ChatCompletion, Completion
+
+    args = dict(context={"name": "Ada"}, config={"model": "example"}, prompt="Hello {name}")
+    assert ChatCompletion._construct_params(**args)["messages"] == [{"role": "user", "content": "Hello {name}"}]
+    assert Completion._construct_params(**args)["prompt"] == "Hello {name}"
+    assert Completion._construct_params(**args, allow_format_str_template=True)["prompt"] == "Hello Ada"

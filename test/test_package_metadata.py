@@ -350,6 +350,8 @@ def test_contributor_coverage_commands_can_report_fresh_data(tmp_path, document_
     if document_path.startswith("website/"):
         document = document.split("### Coverage\n", 1)[1].split("### Documentation\n", 1)[0]
         document += "\n" + re.search(r"`(coverage report -m)`", document)[1]
+    else:
+        document = document.split("### Running Tests\n", 1)[1].split("```bash\n", 1)[1].split("```", 1)[0]
     commands = re.findall(r"(?m)^coverage .+$", document)
     assert any(command.startswith(("coverage xml", "coverage report")) for command in commands)
     package = tmp_path / "flaml"
