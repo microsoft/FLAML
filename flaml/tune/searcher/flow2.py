@@ -501,7 +501,8 @@ class FLOW2(Searcher):
     @staticmethod
     def _valid_objective(obj):
         values = obj.values() if isinstance(obj, dict) else (obj,)
-        return all(_is_valid_score(value) for value in values)
+        # the search computes with floats, so a score must have a finite float form
+        return all(_is_valid_score(value, float_finite=True) for value in values)
 
     def on_trial_complete(self, trial_id: str, result: Optional[Dict] = None, error: bool = False):
         """

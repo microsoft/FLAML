@@ -30,7 +30,6 @@ from flaml.automl.ml import (
 from flaml.automl.pipeline import make_automl_feature_transformer, make_automl_pipeline
 from flaml.automl.spark import DataFrame, Series, pd, psDataFrame, psSeries
 from flaml.automl.state import AutoMLState, SearchState, satisfies_metric_constraints
-from flaml.tune._objectives import _is_valid_score
 from flaml.automl.task.factory import task_factory
 
 # TODO check to see when we can remove these
@@ -51,6 +50,7 @@ from flaml.default import suggest_learner
 from flaml.fabric import is_fabric_runtime
 from flaml.fabric.logger import init_kusto_logger
 from flaml.fabric.telemetry import log_telemetry
+from flaml.tune._objectives import _is_valid_score
 from flaml.tune.spark.utils import check_spark, get_broadcast_data
 from flaml.version import __version__ as flaml_version
 

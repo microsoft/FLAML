@@ -17,10 +17,18 @@ def _is_finite(value):
     return math.isfinite(value)
 
 
-def _is_valid_score(value, *, finite=True):
+def _is_valid_score(value, *, finite=True, float_finite=False):
+    """Whether ``value`` is a number that can be a score: a finite one, or with ``finite=False`` any.
+
+    Finiteness is checked exactly, so selecting the best trial also accepts a finite score beyond the
+    float range, such as an int of 10**400. The searchers compute with floats, so for them
+    ``float_finite`` also requires a finite float form, and such a score is skipped like inf.
+    """
     if not isinstance(value, Number):
         return False
     try:
+        if float_finite:
+            return math.isfinite(value)
         return _is_finite(value) or not finite
     except (TypeError, ValueError, OverflowError):
         return False

@@ -513,11 +513,13 @@ class BlendSearch(Searcher):
         against 2**60 + 1 is a violation of 1, not 0; when it can't be represented as a finite float
         (an overflow, or a NaN value) it is ``self.penalty``, and when it rounds to zero it is the
         smallest positive float. A value that can't be compared with the threshold, such as a Decimal NaN,
-        violates it by ``self.penalty``, like a float NaN.
+        violates it by ``self.penalty``, like a float NaN, and so does one whose comparison isn't a
+        Boolean, such as pd.NA.
         """
         try:
-            holds = value <= threshold if sign == "<=" else value >= threshold
-        except (ArithmeticError, TypeError):
+            # a scalar Boolean, so that a comparison which isn't one, such as with pd.NA, is caught here
+            holds = bool(value <= threshold if sign == "<=" else value >= threshold)
+        except (ArithmeticError, TypeError, ValueError):
             return float(self.penalty)
         if holds:
             return None
@@ -555,7 +557,7 @@ class BlendSearch(Searcher):
             objective += self._metric_constraint_penalty[i] * violation * self._ls.metric_op
             if update_penalty and self._metric_constraint_penalty[i] < self.penalty:
                 self._metric_constraint_penalty[i] += violation
-        if not _is_valid_score(objective):
+        if not _is_valid_score(objective, float_finite=True):
             # the weighted penalty can overflow even for a finite violation; the largest finite
             # objective keeps the result valid, and only ties violations that big
             objective = sys.float_info.max * self._ls.metric_op
@@ -590,7 +592,11 @@ class BlendSearch(Searcher):
                 # update target metric if improved
                 objective = result.get(self._ls.metric)
                 valid_result = self._valid_result(result)
-                if valid_result and (objective - self._metric_target) * self._ls.metric_op < 0:
+                # compared directly in the direction of the mode, as subtracting the float inf
+                # placeholder fails for numbers that don't mix with floats
+                if valid_result and (
+                    objective > self._metric_target if self._ls.metric_op < 0 else objective < self._metric_target
+                ):
                     self._metric_target = objective
                     if self._ls.resource:
                         self._best_resource = config[self._ls.resource_attr]

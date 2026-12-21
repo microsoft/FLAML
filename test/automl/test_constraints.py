@@ -275,9 +275,11 @@ def test_successive_fraction_improvements_on_one_thread(searcher, metric_constra
 
 
 @pytest.mark.parametrize("searcher", ["CFO", "BlendSearch"])
-def test_decimal_nan_constraint_value_is_a_violation(searcher):
-    # comparing a Decimal NaN raises InvalidOperation; the searcher counts it as a violation, like a float NaN,
-    # for intermediate and completed results
+def test_incomparable_constraint_value_is_a_violation(searcher):
+    # comparing a Decimal NaN raises InvalidOperation, and comparing pd.NA gives pd.NA, which isn't a Boolean;
+    # the searcher counts both as a violation, like a float NaN, for intermediate and completed results
+    import pandas as pd
+
     from flaml.tune.searcher import blendsearch
 
     search = getattr(blendsearch, searcher)(
@@ -287,7 +289,7 @@ def test_decimal_nan_constraint_value_is_a_violation(searcher):
         low_cost_partial_config={"x": 0.2},
         metric_constraints=[("m", "<=", 1.0)],
     )
-    for i, (m, violated) in enumerate([(Decimal("NaN"), True), (Decimal("sNaN"), True), (0.5, False)]):
+    for i, (m, violated) in enumerate([(Decimal("NaN"), True), (Decimal("sNaN"), True), (pd.NA, True), (0.5, False)]):
         trial_id = f"trial_{i}"
         config = search.suggest(trial_id)
         result = {"loss": 1.0, "m": m, "time_total_s": 1.0, "training_iteration": 1, "config": config}
@@ -297,26 +299,60 @@ def test_decimal_nan_constraint_value_is_a_violation(searcher):
 
 
 @pytest.mark.parametrize(
-    "score, valid",
+    "score, valid, searchable",
     [
-        (10**400, True),
-        (Fraction(10**400, 3), True),
-        (Decimal("1e400"), True),
-        (1.5, True),
-        (float("inf"), False),
-        (float("nan"), False),
-        (Decimal("Infinity"), False),
-        (Decimal("NaN"), False),
-        ("1.0", False),
+        (10**400, True, False),
+        (Fraction(10**400, 3), True, False),
+        (Decimal("1e400"), True, False),
+        (1.5, True, True),
+        (Fraction(1, 3), True, True),
+        (float("inf"), False, False),
+        (float("nan"), False, False),
+        (Decimal("Infinity"), False, False),
+        (Decimal("NaN"), False, False),
+        ("1.0", False, False),
     ],
-    ids=["int_beyond_float", "fraction_beyond_float", "decimal_beyond_float", "float", "inf", "nan"]
+    ids=["int_beyond_float", "fraction_beyond_float", "decimal_beyond_float", "float", "fraction", "inf", "nan"]
     + ["decimal_inf", "decimal_nan", "str"],
 )
-def test_finite_score_is_checked_without_float_conversion(score, valid):
-    # an int or Fraction beyond the float range is finite, and float() would round Decimal("1e400") to inf
+def test_finite_score_is_checked_without_float_conversion(score, valid, searchable):
+    # an int or Fraction beyond the float range is finite, and float() would round Decimal("1e400") to inf;
+    # the searchers, which compute with floats, also need a finite float form
     from flaml.tune._objectives import _is_valid_score
 
     assert _is_valid_score(score) == valid
+    assert _is_valid_score(score, float_finite=True) == searchable
+
+
+@pytest.mark.parametrize("searcher", ["CFO", "BlendSearch"])
+@pytest.mark.parametrize("mode", ["min", "max"])
+@pytest.mark.parametrize("metric_constraints", [None, [("m", "<=", 1.0)]])
+def test_score_beyond_the_float_range_does_not_stop_the_search(searcher, mode, metric_constraints):
+    # the searchers skip a score beyond the float range like inf, for intermediate and completed results,
+    # while selecting the best trial accepts it; the next ordinary score sets the target
+    from flaml.tune.searcher import blendsearch
+
+    kwargs = {"metric_constraints": metric_constraints} if metric_constraints else {}
+    search = getattr(blendsearch, searcher)(
+        metric="loss",
+        mode=mode,
+        space={"x": tune.uniform(0, 1)},
+        low_cost_partial_config={"x": 0.2},
+        **kwargs,
+    )
+    losses = [10**400, -(10**400), 3.0]
+    for i in range(20):
+        trial_id = f"trial_{i}"
+        config = search.suggest(trial_id)
+        if config is None:
+            continue
+        result = {"loss": losses.pop(0), "m": 0.5, "time_total_s": 1.0, "training_iteration": 1, "config": config}
+        search.on_trial_result(trial_id, dict(result))
+        search.on_trial_complete(trial_id, {**result, "training_iteration": 2})
+        if not losses:
+            break
+    assert not losses
+    assert search._metric_target == 3.0
 
 
 @pytest.mark.parametrize(
