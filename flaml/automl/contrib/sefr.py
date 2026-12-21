@@ -29,9 +29,10 @@ from __future__ import annotations
 
 import inspect
 import numbers
+import threading
 import time
 import warnings
-from contextlib import nullcontext
+from contextlib import contextmanager
 
 import numpy as np
 
@@ -73,30 +74,57 @@ _CALIBRATION_MAX_ENTRIES = 10_000_000
 # Strength of the pull of the Platt slope (relative to the closed form) towards the
 # closed form, against the weighted mean log loss; keeps separable data finite.
 _CALIBRATION_PENALTY = 1e-3
-# rows x heads per chunk when scoring the training data, and rows x features per
-# chunk when gathering a calibration subsample
+# entries per chunk when scoring rows: the chunk's scores, and the feature values it
+# copies (see _chunk_rows)
 _CHUNK_ENTRIES = 1_000_000
 # created on first use: building a controller inspects the loaded libraries, while
 # applying a limit through it is cheap, and SEFR-boost applies one per round
 _BLAS_CONTROLLER = []
+# BLAS thread counts are process-wide and threadpoolctl restores the count it found on
+# entry, so overlapping limits in two threads could restore each other's counts
+_BLAS_LOCK = threading.RLock()
 
 
+@contextmanager
 def _limit_blas(n_jobs):
-    """A context that limits BLAS to ``n_jobs`` threads (joblib's convention).
+    """Limit BLAS to ``n_jobs`` threads (joblib's convention) inside the block.
 
-    None and -1 leave BLAS at its default. A no-op without threadpoolctl >= 3 or joblib,
-    which scikit-learn installs.
+    None and -1 leave BLAS at its default. Limited blocks in different threads run one
+    at a time. A no-op without threadpoolctl or joblib, which scikit-learn installs.
     """
-    if n_jobs is None or n_jobs == -1:
-        return nullcontext()
     try:
+        import threadpoolctl
         from joblib import effective_n_jobs
-        from threadpoolctl import ThreadpoolController
     except ImportError:
-        return nullcontext()
-    if not _BLAS_CONTROLLER:
-        _BLAS_CONTROLLER.append(ThreadpoolController())
-    return _BLAS_CONTROLLER[0].limit(limits=effective_n_jobs(n_jobs), user_api="blas")
+        threadpoolctl = None
+    if n_jobs is None or n_jobs == -1 or threadpoolctl is None:
+        yield
+        return
+    limits = effective_n_jobs(n_jobs)
+    with _BLAS_LOCK:
+        if hasattr(threadpoolctl, "ThreadpoolController"):  # threadpoolctl >= 3
+            if not _BLAS_CONTROLLER:
+                _BLAS_CONTROLLER.append(threadpoolctl.ThreadpoolController())
+            limiter = _BLAS_CONTROLLER[0].limit(limits=limits, user_api="blas")
+        else:  # threadpoolctl 2.x, which scikit-learn 1.0 allows
+            limiter = threadpoolctl.threadpool_limits(limits=limits, user_api="blas")
+        with limiter:
+            yield
+
+
+def _chunk_rows(X, n_heads, gather=False):
+    """Rows per chunk when scoring ``X`` against ``n_heads`` heads.
+
+    A chunk holds about ``_CHUNK_ENTRIES`` scores, and copies about as many feature values:
+    a sparse row slice copies its stored entries, and gathering dense rows by index
+    (``gather``) copies them whole, while a dense row slice is a view.
+    """
+    per_row = n_heads
+    if issparse(X):
+        per_row = max(per_row, -(-X.nnz // max(1, X.shape[0])))
+    elif gather:
+        per_row = max(per_row, X.shape[1])
+    return max(1, _CHUNK_ENTRIES // max(1, per_row))
 
 
 def _class_sums(X, y_index, sample_weight, n_classes):
@@ -350,8 +378,10 @@ class SEFRClassifier(ClassifierMixin, SKLearnBaseEstimator):
             # the input anyway, and skipping it would score sparse input differently
             X = X.toarray()
         if issparse(X):
-            # multiply() keeps the matrix sparse; dividing by a dense row would not
-            X = X.multiply(1.0 / self.spread_).tocsr()
+            # divide each stored entry by its column's spread: this keeps X sparse, and
+            # unlike multiplying by 1 / spread it cannot overflow for a tiny spread
+            X = X.tocsr(copy=True)
+            X.data /= self.spread_[X.indices]
             np.clip(X.data, 0.0, 1.0, out=X.data)
             return X
         X = X - self.offset_ if self.offset_ is not None else X.copy()
@@ -359,13 +389,20 @@ class SEFRClassifier(ClassifierMixin, SKLearnBaseEstimator):
         return np.clip(X, 0.0, 1.0, out=X)
 
     def _class_costs(self, class_totals):
+        """Per-class costs, up to a common factor: only their ratios are used.
+
+        They are scaled to a maximum of 1, so the inverse of a tiny class total
+        ("balanced") or a huge cost cannot overflow.
+        """
         if self.class_weight == "balanced":
-            return class_totals.sum() / (self.classes_.size * class_totals)
+            # proportional to class_totals.sum() / (n_classes * class_totals)
+            return class_totals.min() / class_totals
         if isinstance(self.class_weight, dict):
             costs = np.array([self.class_weight.get(label, 1.0) for label in self.classes_], dtype=np.float64)
             if not np.all(np.isfinite(costs)) or np.any(costs < 0):
                 raise ValueError("class_weight values must be finite and non-negative")
-            return costs
+            largest = costs.max()
+            return costs / largest if largest > 0 else costs
         return np.ones(self.classes_.size)
 
     def _fit_heads(self, X, y_index, sample_weight, class_totals):
@@ -398,10 +435,12 @@ class SEFRClassifier(ClassifierMixin, SKLearnBaseEstimator):
 
     def _score_std(self, X, sample_weight, score_mean):
         """Weighted standard deviation of each head's training scores, in row chunks."""
-        chunk = max(1, _CHUNK_ENTRIES // self.coef_.shape[0])
+        chunk = _chunk_rows(X, self.coef_.shape[0])
         second = np.zeros(self.coef_.shape[0])
         for start in range(0, X.shape[0], chunk):
-            centered = np.asarray(X[start : start + chunk] @ self.coef_.T) - score_mean
+            # a sparse row slice is a copy, so take X itself when it is a single chunk
+            rows = X if chunk >= X.shape[0] else X[start : start + chunk]
+            centered = np.asarray(rows @ self.coef_.T) - score_mean
             second += sample_weight[start : start + chunk] @ (centered * centered)
         return np.sqrt(second / sample_weight.sum())
 
@@ -460,7 +499,8 @@ class SEFRClassifier(ClassifierMixin, SKLearnBaseEstimator):
         # otherwise overflow their sums
         weights /= weights.max()
         if self.classes_.size == 2:
-            bias = np.log(costs[[1]] / costs[[0]])
+            # a difference of logs: the ratio itself can overflow when it is huge
+            bias = np.log(costs[[1]]) - np.log(costs[[0]])
         else:
             bias = np.log(np.bincount(y_index, weights=weights, minlength=self.classes_.size) / weights.sum())
         if self.calibration == "sigmoid":
@@ -480,7 +520,7 @@ class SEFRClassifier(ClassifierMixin, SKLearnBaseEstimator):
         else:
             # gather the subsample in row chunks, so the copied features stay bounded
             margins = np.empty((rows.size, self.coef_.shape[0]))
-            chunk = max(1, _CHUNK_ENTRIES // max(1, X.shape[1]))
+            chunk = _chunk_rows(X, self.coef_.shape[0], gather=True)
             for start in range(0, rows.size, chunk):
                 margins[start : start + chunk] = np.asarray(X[rows[start : start + chunk]] @ self.coef_.T)
         margins -= self.intercept_
@@ -533,9 +573,21 @@ class SEFRClassifier(ClassifierMixin, SKLearnBaseEstimator):
         check_is_fitted(self)
         X = _validate_data(self, X=X, accept_sparse="csr", dtype=np.float64, reset=False)
         with _limit_blas(self.n_jobs):
-            scores = np.asarray(self._scale(X) @ self.coef_.T) - self.intercept_
+            scores = self._raw_scores(X) - self.intercept_
         scores = scores * self.calibration_scale_ + self.calibration_bias_
         return scores.ravel() if self.coef_.shape[0] == 1 else scores
+
+    def _raw_scores(self, X):
+        """``scale(X) @ coef.T`` for validated input."""
+        if not (issparse(X) and self.offset_ is not None and np.any(self.offset_)):
+            return np.asarray(self._scale(X) @ self.coef_.T)
+        # fitted on dense data with a nonzero minimum: subtracting it densifies a
+        # sparse batch, so densify and score a bounded block of rows at a time
+        scores = np.empty((X.shape[0], self.coef_.shape[0]))
+        chunk = max(1, _CHUNK_ENTRIES // max(1, X.shape[1], self.coef_.shape[0]))
+        for start in range(0, X.shape[0], chunk):
+            scores[start : start + chunk] = self._scale(X[start : start + chunk].toarray()) @ self.coef_.T
+        return scores
 
     def predict(self, X):
         scores = self.decision_function(X)
@@ -662,9 +714,9 @@ class SEFRBoostEstimator(SKLearnEstimator):
 
     def config2params(self, config: dict) -> dict:
         params = super().config2params(config)
-        # AdaBoost runs no parallel work; the SEFR base learners use n_jobs for BLAS
-        base_keys = ("scaling", "class_weight", "calibration", "n_jobs")
-        base_params = {key: params.pop(key) for key in base_keys if key in params}
+        # every SEFRClassifier option configures the base learners, n_jobs included
+        # (AdaBoost runs no parallel work); the two estimators share no parameter name
+        base_params = {key: params.pop(key) for key in SEFRClassifier().get_params() if key in params}
         params.setdefault(_adaboost_estimator_param(), SEFRClassifier(**base_params))
         if "random_state" not in params:
             params["random_state"] = 24092023
@@ -677,8 +729,9 @@ class SEFRBoostEstimator(SKLearnEstimator):
 
     def fit(self, X_train, y_train, budget=None, free_mem_ratio=0, **kwargs):
         # stop adding rounds once the next one would overrun the budget, keeping the
-        # rounds fitted so far, as FLAML does for LightGBM and XGBoost
-        self._deadline = time.time() + budget if budget else None
+        # rounds fitted so far, as FLAML does for LightGBM and XGBoost. A budget of 0 or
+        # less (time already used up) keeps only the first round; None is no budget.
+        self._deadline = time.time() + budget if budget is not None else None
         try:
             return super().fit(X_train, y_train, budget, free_mem_ratio, **kwargs)
         finally:
@@ -699,7 +752,12 @@ class SEFRBoostEstimator(SKLearnEstimator):
             if "worse than random" not in str(e):
                 raise
             model = clone(self.params[_adaboost_estimator_param()]).fit(X_train, y_train, **kwargs)
+            rounds = 1
         else:
             del model._deadline  # back to the class default: the fitted model has no deadline
+            rounds = len(model.estimators_)
+        # FLAML saves params[ITER_HP] as the trial's config, and the final model is retrained
+        # from it (usually without a budget), so record the rounds that were kept
+        self.params[self.ITER_HP] = rounds
         self._model = model
         return time.time() - start

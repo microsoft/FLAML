@@ -692,15 +692,176 @@ def test_sefr_boost_budget():
     unbudgeted = SEFRBoostEstimator(task="binary", n_estimators=8)
     unbudgeted.fit(X, y)
     assert len(unbudgeted.model.estimators_) == 8
+    assert unbudgeted.params["n_estimators"] == 8
 
+    # a budget of 0 (time already used up) keeps only the first round, and the config
+    # that FLAML saves for retraining records that one round
     budgeted = SEFRBoostEstimator(task="binary", n_estimators=8)
-    budgeted.fit(X, y, budget=1e-9)
+    budgeted.fit(X, y, budget=0)
     assert len(budgeted.model.estimators_) == 1
+    assert budgeted.params["n_estimators"] == 1
     assert budgeted.predict_proba(X).shape == (300, 2)
     # the deadline belongs to one fit: neither the wrapper nor the model keeps it
     assert budgeted._deadline is None and "_deadline" not in vars(budgeted.model)
-    # the one round kept is the unbudgeted fit's first round
+    # the one round kept is the unbudgeted fit's first round, and retraining reproduces it
     np.testing.assert_array_equal(budgeted.predict(X), unbudgeted.model.estimators_[0].predict(X))
+    retrained = SEFRBoostEstimator(task="binary", **budgeted.params)
+    retrained.fit(X, y)
+    assert len(retrained.model.estimators_) == 1
+    np.testing.assert_array_equal(retrained.predict(X), budgeted.predict(X))
+
+    # the standalone fallback (scikit-learn >= 1.6) records one round too
+    Xi, yi = make_classification(2000, 8, weights=[0.85], flip_y=0.1, class_sep=0.3, random_state=0)
+    fallback = SEFRBoostEstimator(task="binary", n_estimators=4, class_weight="balanced", calibration="sigmoid")
+    fallback.fit(Xi, yi)
+    kept = len(fallback.model.estimators_) if hasattr(fallback.model, "estimators_") else 1
+    assert fallback.params["n_estimators"] == kept
+
+
+def test_sefr_boost_routes_all_sefr_options():
+    # every SEFRClassifier option configures the base learner, not AdaBoost
+    X, y = make_classification(300, 8, random_state=0)
+    options = {"threshold": "balanced", "threshold_shift": 0.2, "eps": 1e-6, "scaling": "none"}
+    boost = SEFRBoostEstimator(task="binary", n_estimators=4, **options)
+    boost.fit(np.abs(X), y)
+    base = boost.model.estimators_[0]
+    assert {key: base.get_params()[key] for key in options} == options
+
+
+def test_sefr_blas_limit_fallback_and_serialized(monkeypatch):
+    import threading
+
+    import threadpoolctl
+
+    import flaml.automl.contrib.sefr as sefr
+
+    X, y = make_classification(200, 8, random_state=0)
+
+    # threadpoolctl 2.x (allowed by scikit-learn 1.0) has no ThreadpoolController
+    calls = []
+
+    class Limits:
+        def __init__(self, limits, user_api):
+            calls.append((limits, user_api))
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+    monkeypatch.delattr(threadpoolctl, "ThreadpoolController")
+    monkeypatch.setattr(threadpoolctl, "threadpool_limits", Limits)
+    SEFRClassifier(n_jobs=1).fit(X, y)
+    assert calls and set(calls) == {(1, "blas")}
+    monkeypatch.undo()
+
+    # limits change process-wide state, so limited blocks in two threads never overlap
+    active, peak = [0], [0]
+
+    class Counted(Limits):
+        def __enter__(self):
+            active[0] += 1
+            peak[0] = max(peak[0], active[0])
+            return self
+
+        def __exit__(self, *exc):
+            active[0] -= 1
+            return False
+
+    class Controller:
+        def limit(self, limits, user_api):
+            return Counted(limits, user_api)
+
+    monkeypatch.setattr(sefr, "_BLAS_CONTROLLER", [Controller()])
+    X_big, y_big = make_classification(5000, 20, random_state=0)
+    threads = [threading.Thread(target=lambda: SEFRClassifier(n_jobs=1).fit(X_big, y_big)) for _ in range(4)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+    assert peak[0] == 1 and active[0] == 0
+
+
+def test_sefr_sparse_tiny_spread():
+    # a column whose maximum is subnormal: 1 / spread overflows, so the sparse scaling
+    # divides by the spread instead
+    rng = np.random.default_rng(0)
+    X = np.where(rng.random((200, 4)) < 0.5, rng.random((200, 4)), 0.0)
+    X[:, 0] *= 1e-310
+    y = (X[:, 1] > 0.3).astype(int)
+    dense = SEFRClassifier().fit(X, y)
+    sparse = SEFRClassifier().fit(scipy.sparse.csr_matrix(X), y)
+    np.testing.assert_allclose(sparse._scale(scipy.sparse.csr_matrix(X)).toarray(), dense._scale(X), rtol=1e-12)
+    np.testing.assert_allclose(sparse.decision_function(scipy.sparse.csr_matrix(X)), dense.decision_function(X))
+
+
+def test_sefr_extreme_class_costs():
+    # balanced costs of a class with a tiny total weight, and a huge cost ratio, used to
+    # overflow into NaN probabilities and infinite scores
+    X = np.array([[0.0, 1.0], [0.1, 0.9], [0.5, 0.5], [0.6, 0.4], [1.0, 0.0], [0.9, 0.1]])
+    y = np.array([0, 0, 1, 1, 2, 2])
+    weights = np.array([1, 1, 1e-310, 1e-310, 1, 1])
+    for calibration in ("sigmoid", "platt"):
+        model = SEFRClassifier(class_weight="balanced", calibration=calibration).fit(X, y, sample_weight=weights)
+        proba = model.predict_proba(X)
+        assert np.all(np.isfinite(proba))
+        np.testing.assert_allclose(proba.sum(axis=1), 1.0)
+
+    Xb, yb = make_classification(200, 5, random_state=0)
+    for calibration in ("sigmoid", "platt"):
+        model = SEFRClassifier(class_weight={0: 1e-310, 1: 1.0}, calibration=calibration).fit(Xb, yb)
+        assert np.all(np.isfinite(model.decision_function(Xb)))
+    sigmoid = SEFRClassifier(class_weight={0: 1e-310, 1: 1.0}).fit(Xb, yb)
+    np.testing.assert_allclose(sigmoid.calibration_bias_, [-np.log(1e-310)])
+
+
+def test_sefr_sparse_scoring_does_not_copy(monkeypatch):
+    import tracemalloc
+
+    # 600,000 stored entries fit one chunk, so scoring the training rows uses the sparse X
+    # itself: a CSR row slice would copy every stored entry
+    rng = np.random.default_rng(0)
+    X = scipy.sparse.random(20000, 100, density=0.3, format="csr", random_state=0)
+    y = rng.integers(0, 2, 20000)
+    score_std = SEFRClassifier._score_std
+    extra = []
+
+    def traced(self, *args):
+        before = tracemalloc.get_traced_memory()[0]
+        tracemalloc.reset_peak()
+        result = score_std(self, *args)
+        extra.append(tracemalloc.get_traced_memory()[1] - before)
+        return result
+
+    monkeypatch.setattr(SEFRClassifier, "_score_std", traced)
+    tracemalloc.start()
+    try:
+        SEFRClassifier().fit(X, y)
+    finally:
+        tracemalloc.stop()
+    assert extra[0] < X.data.nbytes / 4
+
+
+def test_sefr_sparse_batch_on_dense_model_in_chunks(monkeypatch):
+    import flaml.automl.contrib.sefr as sefr
+
+    # a model fitted on dense data with a nonzero minimum densifies sparse input, one
+    # bounded block of rows at a time
+    X, y = make_classification(400, 10, random_state=0)
+    model = SEFRClassifier().fit(X, y)
+    expected = model.decision_function(X)
+    monkeypatch.setattr(sefr, "_CHUNK_ENTRIES", 500)
+    rows = []
+    scale = SEFRClassifier._scale
+
+    def traced(self, data):
+        rows.append(data.shape[0])
+        return scale(self, data)
+
+    monkeypatch.setattr(SEFRClassifier, "_scale", traced)
+    np.testing.assert_allclose(model.decision_function(scipy.sparse.csr_matrix(X)), expected)
+    assert max(rows) == 50 and sum(rows) == 400
 
 
 def test_sefr_boost_first_round_worse_than_random():
