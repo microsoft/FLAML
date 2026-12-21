@@ -293,29 +293,54 @@ class TestEnrichDataframe:
         result = est.enrich(pd.DataFrame({"date": pd.date_range("2020-01-01", periods=5, freq="D")}))
         assert "date_month" not in result.columns and "date_quarter" in result.columns
 
-    @pytest.mark.parametrize("estimator", ["ARIMA", "TCNEstimator"])
+    @pytest.mark.parametrize("estimator", ["TCNEstimator", "Prophet"])
     @pytest.mark.parametrize("fourier_time_features", [False, True])
     def test_model_saved_before_input_columns_rebuilds_its_generated_features(self, estimator, fourier_time_features):
-        # an earlier TCN enriched before the base fit, so its user regressors include the calendar
+        # an earlier TCN or Prophet enriched before the base fit, so its user regressors include the calendar
         # features of that time; they are generated again for a timestamp-only frame, and only the
         # genuine input stays reserved
         if estimator == "TCNEstimator":
             pytest.importorskip("torch")
+            pytest.importorskip("pytorch_lightning")
             from flaml.automl.time_series.tcn import TCNEstimator as Estimator
         else:
-            from flaml.automl.time_series.ts_model import ARIMA as Estimator
+            pytest.importorskip("prophet")
+            from flaml.automl.time_series.ts_model import Prophet as Estimator
 
-        params = {} if estimator == "TCNEstimator" else {"p": 1, "d": 0, "q": 0}
-        est = Estimator(
-            task="ts_forecast", fourier_time_features=fourier_time_features, monthly_fourier_degree=1, **params
-        )
+        est = Estimator(task="ts_forecast", fourier_time_features=fourier_time_features, monthly_fourier_degree=1)
         generated = ["date_month_sin", "date_month_cos", "date_dayofweek_sin", "date_cos1", "date_sin1"]
-        est.time_col, est.user_regressors = "date", [*generated, "date_month"]
+        est.time_col, est.target_names = "date", ["y"]
+        est.user_regressors = [*generated, "date_month"]
         est.feature_cols = generated
         result = est.enrich(pd.DataFrame({"date": pd.date_range("2020-01-01", periods=5, freq="D")}))
         assert set(generated) <= set(result.columns)
         # date_month was never a generated name before, so it was an input
         assert "date_month" not in result.columns
+
+    def test_model_saved_before_input_columns_keeps_recorded_inputs_with_generated_names(self):
+        # ARIMA recorded its user regressors before enrichment, so they are all inputs, also one whose name
+        # enrichment generates (an input date_hour_cos is not replaced by the calendar feature)
+        from flaml.automl.time_series.ts_model import ARIMA
+
+        est = ARIMA(task="ts_forecast", p=1, d=0, q=0, fourier_time_features=False, monthly_fourier_degree=0)
+        est.time_col, est.target_names, est.user_regressors = "date", ["y"], ["date_hour_cos"]
+        est.regressors = ["date_hour_cos", "date_month"]
+        result = est.enrich(pd.DataFrame({"date": pd.date_range("2020-01-01", periods=5, freq="D")}))
+        assert "date_hour_cos" not in result.columns and "date_month" in result.columns
+
+    def test_model_saved_before_input_columns_keeps_its_target(self):
+        # the target of a saved model is not synthesized as a calendar feature for a timestamp-only test
+        # partition, also when its name is one (date_month)
+        from flaml.automl.time_series.ts_data import TimeSeriesDataset
+        from flaml.automl.time_series.ts_model import ARIMA
+
+        est = ARIMA(task="ts_forecast", p=1, d=0, q=0, fourier_time_features=False, monthly_fourier_degree=0)
+        est.time_col, est.target_names = "date", ["date_month"]
+        train = pd.DataFrame({"date": pd.date_range("2020-01-01", periods=31, freq="D"), "date_month": 5.0})
+        test = pd.DataFrame({"date": pd.date_range("2020-02-01", periods=2, freq="D")})
+        result = est.enrich(TimeSeriesDataset(train, time_col="date", target_names=["date_month"], test_data=test))
+        assert (result.train_data["date_month"] == 5.0).all()
+        assert "date_month" not in result.test_data.columns
 
     def test_enrich_remove_constants(self):
         from flaml.automl.time_series.ts_data import enrich_dataframe

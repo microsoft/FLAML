@@ -47,6 +47,10 @@ from flaml.automl.time_series.ts_data import (
 
 
 class TimeSeriesEstimator(SKLearnEstimator):
+    # whether an earlier version recorded this estimator's user regressors after enrichment, so that they
+    # include the calendar features it generated (Prophet and TCN enriched before the base fit)
+    _legacy_regressors_enriched = False
+
     def __init__(self, task="ts_forecast", n_jobs=1, **params):
         super().__init__(task, **params)
         self.time_col: Optional[str] = None
@@ -87,10 +91,15 @@ class TimeSeriesEstimator(SKLearnEstimator):
         input_columns = getattr(self, "_input_columns", None)
         if input_columns is not None:
             return input_columns
-        # a model saved before they were recorded: its regressors can include calendar features that
-        # enrichment added then, which must be generated again; the others are inputs. Before this
-        # version enrichment never generated raw calendar names such as date_month, so a regressor of
-        # that name was an input
+        # a model saved before they were recorded: its targets and user regressors were inputs
+        targets = getattr(self, "target_names", None) or ()
+        targets = [targets] if isinstance(targets, str) else list(targets)
+        regressors = self._legacy_regressors()
+        if not self._legacy_regressors_enriched:
+            return [*targets, *(c for c in regressors if c not in targets)]
+        # but for an estimator that enriched before the base fit, the regressors also include the calendar
+        # features enrichment added then, which must be generated again. Before this version enrichment
+        # never generated raw calendar names such as date_month, so a regressor of that name was an input
         data = X.train_data if isinstance(X, TimeSeriesDataset) else X
         datetime_columns = {getattr(self, "time_col", None)}
         datetime_columns.update(
@@ -100,7 +109,7 @@ class TimeSeriesEstimator(SKLearnEstimator):
         generated = set()
         for column in datetime_columns - {None}:
             generated |= _legacy_generated_columns(column, fourier_degree)
-        return [c for c in self._legacy_regressors() if c not in generated]
+        return [*targets, *(c for c in regressors if c not in generated and c not in targets)]
 
     def _legacy_regressors(self):
         # the regressors a model saved before the input columns were recorded knows by name
@@ -276,6 +285,8 @@ class Orbit(TimeSeriesEstimator):
 
 class Prophet(TimeSeriesEstimator):
     """The class for tuning Prophet."""
+
+    _legacy_regressors_enriched = True
 
     @classmethod
     def _search_space(cls, **params):

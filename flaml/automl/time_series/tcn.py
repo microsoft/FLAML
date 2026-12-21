@@ -158,6 +158,8 @@ class DataframeDataset(torch.utils.data.Dataset):
 class TCNEstimator(TimeSeriesEstimator):
     """The class for tuning TCN Forecaster"""
 
+    _legacy_regressors_enriched = True
+
     @classmethod
     def search_space(cls, data, task, pred_horizon, **params):
         space = {
