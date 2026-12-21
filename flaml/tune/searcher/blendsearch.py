@@ -520,6 +520,13 @@ class BlendSearch(Searcher):
             # account for metric constraints if any
             objective = result[self._metric]
             reward_only = trial_id == self._reward_only_trial
+            # the largest penalty term, for a missing or infinite value; it grows with the objective,
+            # so that a large violation outweighs a large objective as the uncapped penalty did
+            cap = self.penalty**2
+            try:
+                cap = max(cap, abs(float(objective)) * self.penalty)
+            except OverflowError:
+                pass
             violations = _metric_constraint_violations(result, self._metric_constraints)
             for i, violation in enumerate(violations):
                 if violation is None:
@@ -539,7 +546,6 @@ class BlendSearch(Searcher):
                         # add penalty term to the metric; it grows with the violation but never
                         # exceeds the term for a missing or infinite value, also when the product overflows
                         term = self._metric_constraint_penalty[i] * violation
-                        cap = self.penalty**2
                         if term <= cap:
                             # this form keeps a tiny term, for which cap / term would overflow
                             objective += term / (1 + term / cap) * self._ls.metric_op
@@ -550,7 +556,7 @@ class BlendSearch(Searcher):
                     else:
                         # a missing, NaN or infinite value adds a fixed large term, which keeps the
                         # penalized objective finite, so the global search still learns from the trial
-                        objective += self.penalty**2 * self._ls.metric_op
+                        objective += cap * self._ls.metric_op
                     metric_constraint_satisfied = False
             result[self._metric + self.lagrange] = objective
             # a reward alone doesn't show that the constraints hold

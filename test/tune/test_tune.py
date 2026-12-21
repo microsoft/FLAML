@@ -645,6 +645,30 @@ def test_large_constraint_violation_is_not_penalized_more_than_a_missing_value()
     assert math.isclose(tiny, PENALTY * 1e-300, rel_tol=1e-9, abs_tol=0)
 
 
+@pytest.mark.parametrize("mode, sign", [("min", 1), ("max", -1)])
+@pytest.mark.parametrize("cost", [1e30, float("inf"), None])
+def test_violation_outweighs_a_large_objective(mode, sign, cost):
+    # the penalty is bounded, but its bound grows with the objective, so a trial that violates a
+    # constraint by far doesn't outrank a feasible one when the objective is beyond 1e20
+    from flaml import tune
+
+    searcher = CFO(
+        metric="loss",
+        mode=mode,
+        space={"x": tune.uniform(0, 1)},
+        low_cost_partial_config={"x": 0.2},
+        metric_constraints=[("cost", "<=", 1.0)],
+    )
+    feasible = {"loss": 0.0, "cost": 0.5, "config": searcher.suggest("feasible"), "time_total_s": 1}
+    searcher.on_trial_complete("feasible", feasible)
+    violating = {"loss": -sign * 1e21, "config": searcher.suggest("violating"), "time_total_s": 1}
+    if cost is not None:
+        violating["cost"] = cost
+    searcher.on_trial_complete("violating", violating)
+    assert violating["loss_lagrange"] * sign > 0
+    assert searcher._metric_target == 0.0
+
+
 def test_metric_constraints_must_match_search_alg():
     from flaml import tune
 
@@ -691,7 +715,7 @@ def test_metric_constraints_must_match_search_alg():
         (("loss", "=>", 0), "must be '<=' or '>='"),
         (("loss", "<="), r"must be a \(metric, sign, threshold\) tuple"),
         (("loss", "<=", float("nan")), "must be a number other than NaN"),
-        # Decimal.is_nan() tells a signaling NaN apart; float() of it would raise instead
+        # Decimal.is_nan() recognizes a signaling NaN without converting it; float() of it would raise
         (("loss", "<=", Decimal("sNaN")), "must be a number other than NaN"),
         (("loss", "<=", "1"), "must be a number other than NaN"),
     ],
