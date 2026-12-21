@@ -185,6 +185,61 @@ def test_explicit_daily_frequency_validates_jittered_grid():
         add_time_idx_col(pd.DataFrame({"ds": dates}), freq="not-a-frequency")
 
 
+def test_explicit_month_start_frequency_validates_alignment_and_collisions():
+    with pytest.raises(ValueError, match="do not align"):
+        add_time_idx_col(pd.DataFrame({"ds": pd.to_datetime(["2024-01-05", "2024-01-06"])}), freq="MS")
+    colliding = pd.DatetimeIndex([pd.Timestamp("2024-01-01"), pd.Timestamp("2024-01-01 12:00")])
+    with pytest.raises(ValueError, match="do not align"):
+        add_time_idx_col(pd.DataFrame({"ds": colliding}), freq="MS")
+
+    dates = pd.date_range("2024-01-01", periods=3, freq="MS")
+    result = add_time_idx_col(pd.DataFrame({"ds": dates}), freq="MS")
+    assert result["time_idx"].tolist() == (dates.year * 12 + dates.month).tolist()
+
+
+@pytest.mark.parametrize("start", ["2021-03-14 00:00", "2021-11-07 00:00"])
+def test_explicit_hourly_frequency_preserves_dst_instants(start):
+    dates = pd.date_range(start, periods=5, freq="h", tz="America/New_York")
+    result = add_time_idx_col(pd.DataFrame({"ds": dates}), freq="h")
+    assert result["time_idx"].tolist() == [0, 1, 2, 3, 4]
+    assert result["time_idx"].dtype == pd.Int64Dtype()
+
+
+def test_explicit_hourly_frequency_distinguishes_repeated_dst_hour():
+    dates = pd.date_range("2021-11-07 00:00", periods=5, freq="h", tz="America/New_York")[1:3]
+    result = add_time_idx_col(pd.DataFrame({"ds": dates}), freq="h")
+    assert result["time_idx"].tolist() == [0, 1]
+
+
+def test_explicit_nanosecond_frequency_uses_bounded_indexing(monkeypatch):
+    timestamps = pd.DatetimeIndex([pd.Timestamp("2024-01-01"), pd.Timestamp("2024-01-01 01:00")])
+    real_date_range = pd.date_range
+
+    def recording_date_range(*args, **kwargs):
+        if "end" in kwargs or len(args) > 1:
+            raise AssertionError("explicit frequency materialized a dense grid")
+        assert int(kwargs.get("periods", 0)) <= len(timestamps)
+        return real_date_range(*args, **kwargs)
+
+    monkeypatch.setattr(pd, "date_range", recording_date_range)
+    result = add_time_idx_col(pd.DataFrame({"ds": timestamps}), freq="ns")
+    assert result["time_idx"].tolist() == [0, 3_600_000_000_000]
+    assert result["time_idx"].dtype == pd.Int64Dtype()
+
+
+def test_explicit_custom_business_day_preserves_holidays():
+    offset = pd.offsets.CustomBusinessDay(holidays=["2024-01-15"])
+    dates = pd.DatetimeIndex(["2024-01-12", "2024-01-16", "2024-01-17"])
+    result = add_time_idx_col(pd.DataFrame({"ds": dates}), freq=offset)
+    assert result["time_idx"].tolist() == [0, 1, 2]
+
+
+def test_explicit_elapsed_hour_offset_is_not_a_calendar_day():
+    dates = pd.DatetimeIndex([pd.Timestamp("2024-01-01"), pd.Timestamp("2024-01-02 12:00"), pd.Timestamp("2024-01-04")])
+    result = add_time_idx_col(pd.DataFrame({"ds": dates}), freq=pd.offsets.Hour(36))
+    assert result["time_idx"].tolist() == [0, 1, 2]
+
+
 def test_explicit_hourly_frequency_keeps_missing_hour():
     dates = pd.date_range("2024-01-01", periods=5, freq=pd.offsets.Hour()).delete(2)
     result = add_time_idx_col(pd.DataFrame({"ds": dates}), freq=pd.offsets.Hour())
@@ -228,9 +283,15 @@ def test_infer_freq_receives_datetime_index(monkeypatch):
     assert result["time_idx"].tolist() == [0, 1, 2, 3]
 
 
-def test_wide_timestamp_span_does_not_overflow():
-    dates = pd.to_datetime(["1800-01-01", "2200-01-01"])
-    result = add_time_idx_col(pd.DataFrame({"ds": dates}))
+@pytest.mark.parametrize(
+    "dates",
+    [
+        ["1800-01-01", "2200-01-01"],
+        ["1800-01-01", "2200-01-02"],
+    ],
+)
+def test_wide_timestamp_span_does_not_overflow(dates):
+    result = add_time_idx_col(pd.DataFrame({"ds": pd.to_datetime(dates)}))
     assert result["time_idx"].tolist() == [0, 1]
 
 
