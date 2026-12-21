@@ -1071,7 +1071,9 @@ class TestEnrichDataframe:
         # calibration probe without reaching the later
         # remaining-time iteration cap. Drive that second branch
         # with a controlled clock, independent of timer
-        # resolution: with budget=20 the one-iteration probe
+        # resolution, and pin the memory reading by disabling
+        # psutil so host activity cannot let the memory cap win
+        # over the time cap: with budget=20 the one-iteration probe
         # takes 1s and the four-iteration probe takes 4s, so
         # both probes complete (1 + 4 < 20) and the estimated
         # time per iteration is (4 - 1) / 3 = 1s. Five seconds
@@ -1101,6 +1103,7 @@ class TestEnrichDataframe:
         # computation, final fit start/end, train-time return.
         clock_values = iter([1000.0, 1000.0, 1001.0, 1001.0, 1005.0, 1005.0, 1005.0, 1020.0, 1020.0])
         monkeypatch.setattr(model_module, "time", SimpleNamespace(time=lambda: next(clock_values)))
+        monkeypatch.setattr(model_module, "psutil", None)
 
         estimator.fit(X, y, budget=20.0, is_retrain=True)
 
