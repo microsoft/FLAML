@@ -207,12 +207,12 @@ seqeval==1.2.2
 shellingham==1.5.4
 six==1.17.0
 smmap==5.0.3
-soupsieve==4.1.5
+soupsieve==4.1.6
 SQLAlchemy==2.0.59
 sqlparse==0.6.1
 stack-data==0.6.3
 stanio==0.5.1
-starlette==1.11.1
+starlette==1.11.2
 statsmodels==0.15.0
 sympy==1.14.0
 tensorboardX==2.6.5
@@ -230,7 +230,7 @@ traitlets==5.16.1
 transformers==5.27.1
 triton==3.9.0
 truststore==0.10.5
-turbohtml==1.17.4
+turbohtml==1.17.5
 typer==0.29.5
 typing-inspection==0.4.5
 typing_extensions==4.16.0
