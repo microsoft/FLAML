@@ -38,9 +38,9 @@ from flaml.automl.model import (
 from flaml.automl.task import Task
 from flaml.automl.time_series.ts_data import (
     TimeSeriesDataset,
+    _legacy_generated_columns,
     create_forward_frame,
     enrich_dataframe,
-    _legacy_generated_columns,
     enrich_dataset,
     normalize_ts_data,
 )

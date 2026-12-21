@@ -293,29 +293,50 @@ class TestEnrichDataframe:
         result = est.enrich(pd.DataFrame({"date": pd.date_range("2020-01-01", periods=5, freq="D")}))
         assert "date_month" not in result.columns and "date_quarter" in result.columns
 
-    @pytest.mark.parametrize("estimator", ["TCNEstimator", "Prophet"])
-    @pytest.mark.parametrize("fourier_time_features", [False, True])
-    def test_model_saved_before_input_columns_rebuilds_its_generated_features(self, estimator, fourier_time_features):
-        # an earlier TCN or Prophet enriched before the base fit, so its user regressors include the calendar
-        # features of that time; they are generated again for a timestamp-only frame, and only the
-        # genuine input stays reserved
-        if estimator == "TCNEstimator":
-            pytest.importorskip("torch")
-            pytest.importorskip("pytorch_lightning")
-            from flaml.automl.time_series.tcn import TCNEstimator as Estimator
-        else:
-            pytest.importorskip("prophet")
-            from flaml.automl.time_series.ts_model import Prophet as Estimator
+    # calendar features an earlier version generated, which a model saved by it requires by name
+    LEGACY_GENERATED = ["date_month_sin", "date_month_cos", "date_dayofweek_sin", "date_cos1", "date_sin1"]
 
-        est = Estimator(task="ts_forecast", fourier_time_features=fourier_time_features, monthly_fourier_degree=1)
-        generated = ["date_month_sin", "date_month_cos", "date_dayofweek_sin", "date_cos1", "date_sin1"]
-        est.time_col, est.target_names = "date", ["y"]
-        est.user_regressors = [*generated, "date_month"]
-        est.feature_cols = generated
+    def _assert_rebuilds_legacy_generated_features(self, est):
         result = est.enrich(pd.DataFrame({"date": pd.date_range("2020-01-01", periods=5, freq="D")}))
-        assert set(generated) <= set(result.columns)
+        assert set(self.LEGACY_GENERATED) <= set(result.columns)
         # date_month was never a generated name before, so it was an input
         assert "date_month" not in result.columns
+
+    @pytest.mark.parametrize("fourier_time_features", [False, True])
+    def test_model_saved_before_input_columns_rebuilds_tcn_generated_features(self, fourier_time_features):
+        # an earlier TCN enriched before the base fit, so its user regressors include the calendar features of
+        # that time, and it keeps their names in feature_cols. They are generated again for a timestamp-only
+        # frame, and only the genuine input stays reserved
+        pytest.importorskip("torch")
+        pytest.importorskip("pytorch_lightning")
+        from flaml.automl.time_series.tcn import TCNEstimator
+
+        est = TCNEstimator(task="ts_forecast", fourier_time_features=fourier_time_features, monthly_fourier_degree=1)
+        est.time_col, est.target_names = "date", ["y"]
+        est.user_regressors = [*self.LEGACY_GENERATED, "date_month"]
+        est.feature_cols = self.LEGACY_GENERATED
+        self._assert_rebuilds_legacy_generated_features(est)
+
+    @pytest.mark.parametrize("fourier_time_features", [False, True])
+    @pytest.mark.parametrize("user_regressors_saved", [False, True])
+    def test_model_saved_before_input_columns_rebuilds_prophet_generated_features(
+        self, fourier_time_features, user_regressors_saved
+    ):
+        # an earlier Prophet also enriched before the base fit, but it has no feature_cols: the fitted model
+        # keeps the regressor names in extra_regressors. A stand-in for the fitted model is enough, so this
+        # runs without the prophet package. Without user_regressors, extra_regressors is the only source
+        from types import SimpleNamespace
+
+        from flaml.automl.time_series.ts_model import Prophet as ProphetEst
+
+        est = ProphetEst(task="ts_forecast", fourier_time_features=fourier_time_features, monthly_fourier_degree=1)
+        est.time_col, est.target_names = "date", ["y"]
+        regressors = [*self.LEGACY_GENERATED, "date_month"]
+        est._model = SimpleNamespace(extra_regressors={name: {} for name in regressors})
+        if user_regressors_saved:
+            est.user_regressors = regressors
+        assert getattr(est, "feature_cols", None) is None
+        self._assert_rebuilds_legacy_generated_features(est)
 
     def test_model_saved_before_input_columns_keeps_recorded_inputs_with_generated_names(self):
         # ARIMA recorded its user regressors before enrichment, so they are all inputs, also one whose name
