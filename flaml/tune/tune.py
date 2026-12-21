@@ -505,6 +505,13 @@ def _primary_objective(searcher):
     return (metric[0] if metric else None) if isinstance(metric, (list, tuple)) else metric
 
 
+def _objective_names(searcher):
+    # every objective a configured searcher optimizes, not just the primary one
+    objectives = getattr(searcher, "lexico_objectives", None)
+    metric = objectives["metrics"] if objectives else getattr(searcher, "metric", None)
+    return list(metric) if isinstance(metric, (list, tuple)) else [metric]
+
+
 @contextmanager
 def _tuning_runtime():
     global _use_ray, _verbose, _runner, _running_trial, _training_iteration
@@ -1084,7 +1091,7 @@ def run(
             searcher.set_search_properties(metric, mode, config, **setting)
         else:
             searcher.set_search_properties(metric, mode, config)
-        if _primary_objective(searcher) == "training_iteration":
+        if "training_iteration" in _objective_names(searcher):
             try:
                 raise ValueError(
                     "training_iteration is reserved for framework progress; configure a different searcher objective."

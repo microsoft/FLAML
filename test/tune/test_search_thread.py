@@ -1267,3 +1267,30 @@ def test_training_iteration_is_rejected_as_a_later_objective_of_any_searcher(sea
             verbose=0,
         )
     objective.assert_not_called()
+
+
+@pytest.mark.parametrize("metric", [None, "loss", ["loss", "other"]])
+def test_training_iteration_is_rejected_in_a_configured_searchers_metric_list(metric):
+    from unittest.mock import Mock
+
+    pytest.importorskip("optuna")
+    from flaml import tune
+    from flaml.tune.searcher.suggestion import OptunaSearch
+
+    space = {"x": tune.uniform(0, 1)}
+    # the searcher keeps its own metric list when tune.run passes another metric
+    searcher = OptunaSearch(space, metric=["loss", "training_iteration"], mode=["min", "max"])
+    mode = None if metric is None else ("min" if isinstance(metric, str) else ["min", "max"])
+    objective = Mock(return_value={"loss": 1.0, "other": 1.0})
+    with pytest.raises(ValueError, match="training_iteration.*reserved"):
+        tune.run(
+            objective,
+            search_alg=searcher,
+            metric=metric,
+            mode=mode,
+            num_samples=1,
+            use_ray=False,
+            mlflow_logging=False,
+            verbose=0,
+        )
+    objective.assert_not_called()
