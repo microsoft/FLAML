@@ -450,18 +450,22 @@ def _searcher_chain(searcher):
 def _lexico_metric_and_mode(metric, mode, searcher, lexico_objectives, attached=False):
     """Return the metric and mode tune.run uses with the lexico_objectives of ``searcher``.
 
-    The metric is the given one, else the searcher's, else the first objective. It must be an objective
-    or the searcher's own metric. For an objective, the mode is the objective's mode, and a given mode or
-    the searcher's own mode for that metric must match it. For the searcher's own metric that is not an
-    objective, the mode is the given one, else the searcher's.
+    The metric is the given one, else the searcher's, else the first objective. A given metric must be an
+    objective or the searcher's own metric. Without a given metric, the searcher's own metric is used if it
+    is an objective, or if the searcher has run trials, which reported it; otherwise the evaluation may
+    report only the objectives, so the first objective is used. For an objective, the mode is the
+    objective's mode, and a given mode or the searcher's own mode for that metric must match it. For the
+    searcher's own metric that is not an objective, the mode is the given one, else the searcher's.
 
     With ``attached``, tune.run attaches its lexico_objectives to a searcher created without them. The
     metric must then be an objective: the searcher's own metric is only used if it is one, otherwise the
     first objective is.
     """
     metrics = lexico_objectives["metrics"]
-    own_metric = searcher.metric if not attached or searcher.metric in metrics else None
-    if metric is not None and metric not in metrics and metric != own_metric:
+    own_metric = searcher.metric
+    if own_metric not in metrics and (attached or not searcher._has_run_trials()):
+        own_metric = None
+    if metric is not None and metric not in metrics and (attached or metric != searcher.metric):
         raise ValueError(f"metric {metric!r} is not one of the lexico_objectives {metrics} of search_alg.")
     used_metric = metric or own_metric or metrics[0]
     if used_metric not in metrics:

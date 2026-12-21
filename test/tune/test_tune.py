@@ -695,17 +695,23 @@ def test_lexico_objectives_given_to_tune_run_reach_the_searcher():
         conflicting = CFO(metric="f2", mode="max", lexico_objectives=lexico())
         with pytest.raises(ValueError, match="the mode of search_alg 'max' differs from the mode 'min' of 'f2'"):
             run(conflicting, None, **kwargs)
-    # the searcher's own metric may be one that isn't an objective; it keeps its mode or takes a given one
-    for kwargs, expected_mode in [({"metric": "loss"}, "min"), ({"mode": "max"}, "max")]:
+    # the searcher's own metric may be one that isn't an objective when it is given; it keeps its mode or
+    # takes a given one. Without a given metric, a searcher that has run trials keeps it too
+    def report_loss(config):
+        return {"loss": 1.0, "f1": 0.0, "f2": (config["x"] - 7) ** 2}
+
+    for kwargs, expected_mode in [({"metric": "loss"}, "min"), ({"metric": "loss", "mode": "max"}, "max")]:
         own = CFO(metric="loss", mode="min", low_cost_partial_config={"x": -10.0}, lexico_objectives=lexico())
-        tune.run(
-            lambda config: {"loss": 1.0, "f1": 0.0, "f2": (config["x"] - 7) ** 2},
-            config=space,
-            search_alg=own,
-            num_samples=3,
-            **kwargs,
-        )
+        tune.run(report_loss, config=space, search_alg=own, num_samples=3, **kwargs)
         assert (own.metric, own.mode) == ("loss", expected_mode)
+        tune.run(report_loss, config=space, search_alg=own, num_samples=5)
+        assert (own.metric, own.mode) == ("loss", expected_mode)
+    # but a new searcher whose metric isn't an objective uses the first objective, with the objectives given
+    # again or not, so that the evaluation only needs to report the objectives
+    for objectives in [lexico(), None]:
+        own = CFO(metric="loss", mode="min", low_cost_partial_config={"x": -10.0}, lexico_objectives=lexico())
+        run(own, objectives)
+        assert (own.metric, own.mode) == ("f1", "min")
     # when tune.run attaches its objectives, a searcher metric that isn't an objective is replaced by the
     # first objective, so the evaluation only needs to report the objectives; an objective is kept
     for metric, expected in [("loss", ("f1", "min")), ("f2", ("f2", "min"))]:
