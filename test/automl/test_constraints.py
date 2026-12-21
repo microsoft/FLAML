@@ -1,5 +1,6 @@
 import re
 import sys
+from decimal import Decimal
 from fractions import Fraction
 from functools import partial
 from urllib.error import URLError
@@ -245,6 +246,46 @@ def test_custom_loss_of_any_real_type(offset, metric_constraints):
     assert automl.best_loss == offset + automl.model.estimator.n_estimators
 
 
+@pytest.mark.parametrize("searcher", ["CFO", "BlendSearch"])
+@pytest.mark.parametrize("metric_constraints", [None, [("m", "<=", 1.0)]])
+def test_successive_fraction_improvements_on_one_thread(searcher, metric_constraints):
+    # the first objective replaces the float inf placeholder of the thread's best objective
+    from flaml.tune.searcher import blendsearch
+
+    kwargs = {"metric_constraints": metric_constraints} if metric_constraints else {}
+    search = getattr(blendsearch, searcher)(
+        metric="loss",
+        mode="min",
+        space={"x": tune.uniform(0, 1)},
+        low_cost_partial_config={"x": 0.2},
+        **kwargs,
+    )
+    losses = []
+    for i in range(20):
+        trial_id = f"trial_{i}"
+        config = search.suggest(trial_id)
+        if config is None:
+            continue
+        losses.append(Fraction(100 - i, 2))
+        search.on_trial_complete(trial_id, {"loss": losses[-1], "m": 0.5, "time_total_s": 1.0, "config": config})
+    # the TypeError came at the fourth improvement
+    assert len(losses) >= 4
+    threads = [thread for thread_id, thread in search._search_thread_pool.items() if thread_id]
+    assert any(thread.obj_best1 == min(losses) for thread in threads)
+
+
+@pytest.mark.parametrize(
+    "loss, text",
+    [(Fraction(1, 3), "3.3333e-01"), (Decimal("0.25"), "2.5000e-01"), (0.5, "5.0000e-01"), (10**400, str(10**400))],
+    ids=["fraction", "decimal", "float", "int_beyond_float"],
+)
+def test_format_loss(loss, text):
+    # Fraction has no "e" format before Python 3.12, and an int beyond the float range has no float
+    from flaml.automl.automl import _format_loss
+
+    assert _format_loss(loss) == text
+
+
 def test_retained_model_is_checked_like_the_selection(monkeypatch):
     # a logged metric named trained_estimator is looked up in metric_for_logging for both
     from types import SimpleNamespace
@@ -276,6 +317,9 @@ def test_retained_model_is_checked_like_the_selection(monkeypatch):
         ({"b": 2}, False),
         ({"a": None, "b": 2}, False),
         ({"a": float("nan"), "b": 2}, False),
+        # comparing a Decimal NaN raises InvalidOperation
+        ({"a": Decimal("NaN"), "b": 2}, False),
+        ({"metric_for_logging": {"a": 0, "b": Decimal("NaN")}}, False),
         # an unsigned value doesn't wrap around
         ({"a": np.uint8(0), "b": np.uint8(2)}, True),
     ],

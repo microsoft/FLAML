@@ -140,6 +140,14 @@ _AUTOML_SETTING_KEYS = frozenset(
 )
 
 
+def _format_loss(loss):
+    """Format a loss of any real type for the log; Fraction has no "e" format before Python 3.12."""
+    try:
+        return f"{float(loss):.4e}"
+    except (TypeError, ValueError, OverflowError):
+        return str(loss)
+
+
 def _restore_mlflow_after_fit(fit):
     @wraps(fit)
     def wrapped(self, *args, **kwargs):
@@ -3494,12 +3502,12 @@ class AutoML(BaseEstimator):
                     )
 
                 logger.info(
-                    " at {:.1f}s,\testimator {}'s best error={:.4e},\tbest estimator {}'s best error={:.4e}".format(
+                    " at {:.1f}s,\testimator {}'s best error={},\tbest estimator {}'s best error={}".format(
                         self._state.time_from_start,
                         estimator,
-                        search_state.best_loss,
+                        _format_loss(search_state.best_loss),
                         self._best_estimator,
-                        self._state.best_loss,
+                        _format_loss(self._state.best_loss),
                     )
                 )
                 if (

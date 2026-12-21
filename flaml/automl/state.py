@@ -32,7 +32,8 @@ def satisfies_metric_constraints(result, metric_constraints) -> bool:
         try:
             # compare directly, as subtracting unsigned integers can wrap around
             satisfied = bool(value <= threshold if sign == "<=" else value >= threshold)
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, ArithmeticError):
+            # ArithmeticError: comparing a Decimal NaN raises InvalidOperation
             return False
         if not satisfied:
             return False
