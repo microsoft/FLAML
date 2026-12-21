@@ -695,6 +695,7 @@ def test_lexico_objectives_given_to_tune_run_reach_the_searcher():
         conflicting = CFO(metric="f2", mode="max", lexico_objectives=lexico())
         with pytest.raises(ValueError, match="the mode of search_alg 'max' differs from the mode 'min' of 'f2'"):
             run(conflicting, None, **kwargs)
+
     # the searcher's own metric may be one that isn't an objective when it is given; it keeps its mode or
     # takes a given one. Without a given metric, a searcher that has run trials keeps it too
     def report_loss(config):
