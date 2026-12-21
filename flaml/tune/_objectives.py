@@ -1,16 +1,27 @@
 """Shared score eligibility and lexicographic comparison rules."""
 
 import math
-from numbers import Number
+from numbers import Number, Rational
 
 import numpy as np
+
+
+def _is_finite(value):
+    # without converting to float: an int or Fraction beyond the float range is finite, and so is a large
+    # Decimal, which float() would round to inf
+    if isinstance(value, Rational):
+        return True
+    is_finite = getattr(value, "is_finite", None)
+    if callable(is_finite):
+        return bool(is_finite())
+    return math.isfinite(value)
 
 
 def _is_valid_score(value, *, finite=True):
     if not isinstance(value, Number):
         return False
     try:
-        return math.isfinite(value) or not finite
+        return _is_finite(value) or not finite
     except (TypeError, ValueError, OverflowError):
         return False
 

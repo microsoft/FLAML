@@ -274,6 +274,51 @@ def test_successive_fraction_improvements_on_one_thread(searcher, metric_constra
     assert any(thread.obj_best1 == min(losses) for thread in threads)
 
 
+@pytest.mark.parametrize("searcher", ["CFO", "BlendSearch"])
+def test_decimal_nan_constraint_value_is_a_violation(searcher):
+    # comparing a Decimal NaN raises InvalidOperation; the searcher counts it as a violation, like a float NaN,
+    # for intermediate and completed results
+    from flaml.tune.searcher import blendsearch
+
+    search = getattr(blendsearch, searcher)(
+        metric="loss",
+        mode="min",
+        space={"x": tune.uniform(0, 1)},
+        low_cost_partial_config={"x": 0.2},
+        metric_constraints=[("m", "<=", 1.0)],
+    )
+    for i, (m, violated) in enumerate([(Decimal("NaN"), True), (Decimal("sNaN"), True), (0.5, False)]):
+        trial_id = f"trial_{i}"
+        config = search.suggest(trial_id)
+        result = {"loss": 1.0, "m": m, "time_total_s": 1.0, "training_iteration": 1, "config": config}
+        search.on_trial_result(trial_id, result)
+        assert (result["loss_lagrange"] > 1.0) == violated
+        search.on_trial_complete(trial_id, {**result, "training_iteration": 2})
+
+
+@pytest.mark.parametrize(
+    "score, valid",
+    [
+        (10**400, True),
+        (Fraction(10**400, 3), True),
+        (Decimal("1e400"), True),
+        (1.5, True),
+        (float("inf"), False),
+        (float("nan"), False),
+        (Decimal("Infinity"), False),
+        (Decimal("NaN"), False),
+        ("1.0", False),
+    ],
+    ids=["int_beyond_float", "fraction_beyond_float", "decimal_beyond_float", "float", "inf", "nan"]
+    + ["decimal_inf", "decimal_nan", "str"],
+)
+def test_finite_score_is_checked_without_float_conversion(score, valid):
+    # an int or Fraction beyond the float range is finite, and float() would round Decimal("1e400") to inf
+    from flaml.tune._objectives import _is_valid_score
+
+    assert _is_valid_score(score) == valid
+
+
 @pytest.mark.parametrize(
     "loss, text",
     [(Fraction(1, 3), "3.3333e-01"), (Decimal("0.25"), "2.5000e-01"), (0.5, "5.0000e-01"), (10**400, str(10**400))],

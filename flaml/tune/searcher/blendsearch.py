@@ -511,9 +511,14 @@ class BlendSearch(Searcher):
         for the penalty. It is computed exactly where the numbers are rational, so float(2**60)
         against 2**60 + 1 is a violation of 1, not 0; when it can't be represented as a finite float
         (an overflow, or a NaN value) it is ``self.penalty``, and when it rounds to zero it is the
-        smallest positive float.
+        smallest positive float. A value that can't be compared with the threshold, such as a Decimal NaN,
+        violates it by ``self.penalty``, like a float NaN.
         """
-        if value <= threshold if sign == "<=" else value >= threshold:
+        try:
+            holds = value <= threshold if sign == "<=" else value >= threshold
+        except (ArithmeticError, TypeError):
+            return float(self.penalty)
+        if holds:
             return None
         try:
             try:
