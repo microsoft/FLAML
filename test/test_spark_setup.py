@@ -361,7 +361,9 @@ def test_ensemble_still_skips_missing_prerequisites(monkeypatch, spark_dependenc
     spark_dependencies.automl.assert_not_called()
 
 
-@pytest.mark.parametrize("outcome", ["passed", "skipped", "missing", "deselected"])
+@pytest.mark.parametrize(
+    "outcome", ["passed", "skipped", "missing", "deselected", "teardown_skip", "retry", "retry_skip"]
+)
 def test_required_spark_tests_reject_incomplete_selection(outcome):
     module = _load_spark_test(Path("containers") / "run_tests")
     guard = module.RequiredSparkTests(["test_dtype.py", "test_utils.py::test_cancel"])
@@ -373,10 +375,16 @@ def test_required_spark_tests_reject_incomplete_selection(outcome):
         guard.pytest_deselected([session.items.pop()])
     guard.pytest_collection_finish(session)
     for item in session.items:
-        passed = outcome != "skipped" or not item.nodeid.endswith("[1]")
-        guard.pytest_runtest_logreport(SimpleNamespace(nodeid=item.nodeid, when="call", passed=passed))
+        case = outcome if item.nodeid.endswith("[1]") else "passed"
+        phases = [("setup", True), ("call", case != "skipped"), ("teardown", case not in ("teardown_skip", "retry"))]
+        if case == "retry":
+            phases.extend([("setup", True), ("call", True), ("teardown", True)])
+        elif case == "retry_skip":
+            phases.extend([("setup", False), ("teardown", True)])
+        for when, passed in phases:
+            guard.pytest_runtest_logreport(SimpleNamespace(nodeid=item.nodeid, when=when, passed=passed))
     guard.pytest_sessionfinish(session, 0)
-    assert session.exitstatus == (0 if outcome == "passed" else pytest.ExitCode.TESTS_FAILED)
+    assert session.exitstatus == (0 if outcome in ("passed", "retry") else pytest.ExitCode.TESTS_FAILED)
 
 
 @pytest.mark.parametrize("outcome", ["passed", "failed", "rerun"])

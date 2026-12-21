@@ -329,7 +329,9 @@ def test_missing_panel_default_explains_supported_alternatives(monkeypatch):
     from flaml.automl.time_series.tft import TemporalFusionTransformerEstimator
 
     monkeypatch.setitem(sys.modules, "pytorch_forecasting", None)
-    with pytest.raises(ImportError, match=r"pytorch-forecasting.*Python 3\.14.*lgbm"):
+    with pytest.raises(
+        ImportError, match=r"3\.10 through 3\.14.*flaml\[forecast\].*3\.15.*flaml\[automl,forecast\].*lgbm"
+    ):
         TemporalFusionTransformerEstimator(task="ts_forecast_panel").fit(None, None)
 
 

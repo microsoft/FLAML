@@ -139,7 +139,9 @@ class RequiredSparkTests:
         self.pending.update(item.nodeid for item in items)
 
     def pytest_runtest_logreport(self, report):
-        if report.when == "call" and report.passed:
+        if report.when == "setup" or not report.passed:
+            self.passed.discard(report.nodeid)
+        elif report.when == "call":
             self.passed.add(report.nodeid)
 
     def pytest_sessionfinish(self, session, exitstatus):
