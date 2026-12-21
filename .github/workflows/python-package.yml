@@ -82,7 +82,7 @@ jobs:
         if: matrix.python-version == '3.15' && matrix.os == 'ubuntu-latest'
         shell: bash
         run: |
-          for extra in test synapse fabric_python; do
+          for extra in test synapse fabric_python forecast; do
             python -m pip install --dry-run --ignore-installed ".[$extra]"
           done
 

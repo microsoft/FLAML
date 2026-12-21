@@ -184,14 +184,21 @@ def test_modern_python_uses_the_compatible_spark_backend(extra, python_version):
 
 @pytest.mark.parametrize("extra", ["test", "synapse", "fabric_python"])
 @pytest.mark.parametrize("platform,machine", [("linux", "x86_64"), ("win32", "AMD64"), ("win32", "ARM64")])
-def test_python_315_excludes_optional_packages_without_wheels(extra, platform, machine):
-    unavailable = {"catboost", "torchvision"} if extra == "test" else {"catboost"}
+def test_python_315_excludes_incompatible_optional_packages(extra, platform, machine):
+    unavailable = {"catboost", "torchvision", "pytorch-forecasting"} if extra == "test" else {"catboost"}
     previous = requirements_for(extra, "3.14", machine, platform)
     if extra == "test" and machine == "ARM64":
         assert not unavailable & previous.keys()
     else:
         assert unavailable <= previous.keys()
     assert not unavailable & requirements_for(extra, "3.15", machine, platform).keys()
+
+
+def test_python_315_forecast_keeps_supported_forecasters():
+    assert "pytorch-forecasting" in requirements_for("forecast", "3.14")
+    dependencies = requirements_for("forecast", "3.15")
+    assert "pytorch-forecasting" not in dependencies
+    assert {"prophet", "statsmodels"} <= dependencies.keys()
 
 
 def test_arm64_dependencies_keep_plotting_and_async_support():

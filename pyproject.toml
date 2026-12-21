@@ -92,7 +92,8 @@ test = [
     "rouge_score",
     "hcrystalball",
     "seqeval",
-    "pytorch-forecasting; sys_platform!='win32' or platform_machine!='ARM64'",
+    # Recent releases exclude Python 3.15; older ones require pandas 1 and torch 1.
+    "pytorch-forecasting; python_version<'3.15' and (sys_platform!='win32' or platform_machine!='ARM64')",
     "cryptography==46.0.3; sys_platform=='win32' and platform_machine=='ARM64'",
     "mlflow-skinny<=2.22.1",
     # MLflow 2.x SQL tracking uses APIs removed in SQLAlchemy 2.1.
@@ -158,7 +159,7 @@ forecast = [
     "prophet>=1.1.5",
     "statsmodels>=0.12.2",
     "hcrystalball>=0.1.10",
-    "pytorch-forecasting>=0.10.4",
+    "pytorch-forecasting>=0.10.4; python_version<'3.15'",
     "pytorch-lightning>=1.9.0",
     "tensorboardX>=2.6",
 ]

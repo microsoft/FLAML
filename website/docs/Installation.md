@@ -100,6 +100,10 @@ pip install "flaml[vw]"
 pip install "flaml[forecast]"
 ```
 
+On Python 3.15, the `forecast` and `test` extras omit `pytorch-forecasting`
+because its current releases require Python below 3.15. Use Python 3.14
+for the Temporal Fusion Transformer. Prophet and statsmodels remain available.
+
 - huggingface transformers
 
 ```bash
