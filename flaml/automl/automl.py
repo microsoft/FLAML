@@ -2504,8 +2504,9 @@ class AutoML(BaseEstimator):
         mem_thres = mem_thres or self._settings.get("mem_thres")
         pred_time_limit = pred_time_limit or self._settings.get("pred_time_limit")
         train_time_limit = train_time_limit or self._settings.get("train_time_limit")
-        self._metric_constraints = metric_constraints or self._settings.get("metric_constraints")
-        for constraint in self._metric_constraints or ():
+        # a copy, so adding pred_time_limit below changes neither the caller's list nor the settings
+        self._metric_constraints = list(metric_constraints or self._settings.get("metric_constraints") or [])
+        for constraint in self._metric_constraints:
             try:
                 valid = (
                     len(constraint) == 3
