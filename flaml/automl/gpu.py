@@ -102,8 +102,8 @@ def _visible_count(total: int, uuids: tuple, visible: str) -> int:
     return len(seen)
 
 
-def cuda_available() -> bool:
-    """Whether at least one CUDA GPU is usable by this process.
+def cuda_device_count() -> int:
+    """Number of CUDA GPUs this process may use.
 
     ``CUDA_VISIBLE_DEVICES`` is evaluated on every call (Ray and FLAML set it per worker/trial).
     ``nvidia-smi`` is tried first because it is cheap and sees GPUs that libraries such as XGBoost can use
@@ -113,10 +113,15 @@ def cuda_available() -> bool:
     devices = _nvidia_smi_devices()
     if devices is not None:
         total, uuids = devices
-        return True if visible is None else _visible_count(total, uuids, visible) > 0
+        return total if visible is None else _visible_count(total, uuids, visible)
     if visible is not None and visible.strip() in ("", "-1"):
-        return False  # nothing is visible: no need to import torch
-    return _torch_device_count(visible) > 0
+        return 0  # nothing is visible: no need to import torch
+    return _torch_device_count(visible)
+
+
+def cuda_available() -> bool:
+    """Whether at least one CUDA GPU is usable by this process (see :func:`cuda_device_count`)."""
+    return cuda_device_count() > 0
 
 
 def warn_gpu_unavailable(estimator_name: str, reason: str = "no usable CUDA GPU was found") -> None:
@@ -151,25 +156,50 @@ def trainer_gpu_kwargs(gpu_per_trial, trainer_params, cuda: bool) -> dict:
     return {}
 
 
-def effective_gpu_reservation(gpu_per_trial, ray=None):
-    """The ``gpu_per_trial`` worth reserving for trials, so that a CPU fallback can actually run.
+def _gpus(n) -> str:
+    return f"{n:g} GPU" + ("" if n == 1 else "s")
 
-    Reserving a GPU that does not exist makes Ray wait for it forever, which would stop the estimators'
-    CPU fallback from ever starting. A request that cannot be met at all is therefore dropped (with a
-    warning) and the trials are scheduled on CPUs.
+
+def _ray_gpus_per_node(ray) -> float:
+    """The most GPUs any single live node of the running Ray cluster has (a trial cannot span nodes)."""
+    total = ray.cluster_resources().get("GPU", 0)
+    try:
+        per_node = max((n.get("Resources", {}).get("GPU", 0) for n in ray.nodes() if n.get("Alive", True)), default=0)
+    except Exception:  # no per-node information available: the cluster total is the best bound we have
+        return total
+    return per_node if per_node > 0 else total
+
+
+def effective_gpu_reservation(gpu_per_trial, ray=None):
+    """The ``gpu_per_trial`` that can really be reserved, so that a CPU fallback can actually run.
+
+    A trial needs all of its GPUs on one node. If the request is larger than what any single node offers
+    (including the case where there is no GPU at all), Ray would wait for it forever and the estimators'
+    CPU fallback would never start. Such a request is therefore dropped, with a warning that says why, and
+    the trials run on CPUs. Valid requests, including fractional ones such as 0.5, are returned unchanged.
+
+    Capacity is what the cluster has right now: GPU nodes that an autoscaler could add later are not counted.
 
     Args:
         gpu_per_trial: The requested number of GPUs per trial.
-        ray: The ``ray`` module when Ray runs the trials. If Ray is already initialized its cluster-wide
-            GPU count decides (workers may have GPUs that this machine lacks); otherwise this machine does.
+        ray: The ``ray`` module when Ray runs the trials. If Ray is already initialized its per-node GPU
+            counts decide (workers may have GPUs that this machine lacks); otherwise this machine does,
+            because Ray will start a local cluster.
     """
     if not gpu_per_trial:
         return gpu_per_trial
     if ray is not None and ray.is_initialized():
-        available = ray.cluster_resources().get("GPU", 0)
+        capacity, where = _ray_gpus_per_node(ray), "a single node of the Ray cluster"
     else:
-        available = 1 if cuda_available() else 0
-    if available > 0:
+        capacity, where = cuda_device_count(), "this machine"
+    if capacity > 0 and gpu_per_trial <= capacity:
         return gpu_per_trial
-    warn_gpu_unavailable("the trials", "no GPU is available to reserve")
+    if capacity <= 0:
+        reason = "no GPU is available to reserve"
+    else:
+        reason = (
+            f"the request for {_gpus(gpu_per_trial)} per trial exceeds the {_gpus(capacity)} available on {where} "
+            "(lower gpu_per_trial or add GPUs)"
+        )
+    warn_gpu_unavailable("the trials", reason)
     return 0

@@ -1290,7 +1290,8 @@ class AutoML(BaseEstimator):
                         TemporalFusionTransformerEstimator. Other FLAML estimators ignore it. A
                         custom learner that overrides `fit` receives it unchanged; one that relies on
                         `BaseEstimator.fit` can opt in by overriding `BaseEstimator.gpu_params`. With
-                        Ray, GPUs are only reserved for trials if the cluster has any. The final
+                        Ray, a request that no single node can satisfy (more GPUs than any node has, or
+                        none at all) is dropped with a warning and the trials run on CPU. The final
                         `ensemble` stage is trained on CPU.
                     group_ids: list of strings of column names identifying a time series, only
                         used by TemporalFusionTransformerEstimator, required for
@@ -2450,7 +2451,8 @@ class AutoML(BaseEstimator):
                         TemporalFusionTransformerEstimator. Other FLAML estimators ignore it. A
                         custom learner that overrides `fit` receives it unchanged; one that relies on
                         `BaseEstimator.fit` can opt in by overriding `BaseEstimator.gpu_params`. With
-                        Ray, GPUs are only reserved for trials if the cluster has any. The final
+                        Ray, a request that no single node can satisfy (more GPUs than any node has, or
+                        none at all) is dropped with a warning and the trials run on CPU. The final
                         `ensemble` stage is trained on CPU.
                     group_ids: list of strings of column names identifying a time series, only
                         used by TemporalFusionTransformerEstimator, required for
@@ -2603,6 +2605,10 @@ class AutoML(BaseEstimator):
             n_cpus = ray.is_initialized() and ray.available_resources()["CPU"] or os.cpu_count()
             # reserving a GPU that does not exist would make Ray wait forever and block the CPU fallback
             gpu_per_trial = effective_gpu_reservation(gpu_per_trial, ray)
+            if "gpu_per_trial" in fit_kwargs:
+                # if the request was dropped the trials (and the estimators in them) must run on CPU too,
+                # otherwise an estimator could still grab a GPU that was never reserved for it
+                fit_kwargs["gpu_per_trial"] = gpu_per_trial
 
             self._state.resources_per_trial = (
                 # when using gpu, default cpu is 1 per job; otherwise, default cpu is n_cpus / n_concurrent_trials
