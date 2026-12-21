@@ -245,6 +245,11 @@ def test_sgd_regression_uses_tuned_epsilon(loss):
     assert sgd.model.epsilon == 0.01
 
 
+def test_sgd_modified_huber_drops_epsilon():
+    sgd = SGDEstimator(task="binary", loss="modified_huber", epsilon=0.01)
+    assert "epsilon" not in sgd.get_params()
+
+
 if __name__ == "__main__":
     test_lrl2()
     test_prep()
