@@ -34,7 +34,7 @@ cuda-bindings==13.5.1
 cuda-pathfinder==1.10.1
 cuda-toolkit==13.2.2
 cycler==0.12.1
-databricks-sdk==0.178.0
+databricks-sdk==0.179.0
 datasets==5.2.0
 debugpy==1.8.23
 defusedxml==0.7.1
@@ -43,10 +43,10 @@ distlib==0.4.5
 evaluate==0.4.6
 execnet==2.1.2
 executing==2.3.0
-fastapi==0.168.3
+fastapi==0.168.4
 fastjsonschema==2.22.3
 filelock==4.7.0
--e git+https://github.com/microsoft/FLAML@349517468693738151380669c41585e62196ef86#egg=FLAML
+-e git+https://github.com/microsoft/FLAML@9aee6cf7889f1e00eded9fadb2e46941a530ab16#egg=FLAML
 fonttools==4.69.1
 formulaic==1.2.2
 fqdn==1.6.0
