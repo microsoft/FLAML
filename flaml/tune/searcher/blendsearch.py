@@ -367,7 +367,7 @@ class BlendSearch(Searcher):
                     self.cost_attr = self._ls.cost_attr = TIME_TOTAL_S
             if "metric_target" in spec:
                 self._metric_target = spec.get("metric_target")
-                self._metric_target_infeasible = False
+                self._metric_target_unverified = False
             num_samples = spec.get("num_samples")
             if num_samples is not None:
                 self._num_samples = (
@@ -396,8 +396,9 @@ class BlendSearch(Searcher):
         self._is_ls_ever_converged = False
         self._subspace = {}  # the subspace for each trial id
         self._metric_target = np.inf * self._ls.metric_op
-        # whether a result that violates the metric constraints set the target; None before any result
-        self._metric_target_infeasible = None
+        # whether the target comes from a result that isn't known to satisfy the metric constraints: one that
+        # violates them, or a reward from evaluated_rewards alone; None before any result
+        self._metric_target_unverified = None
         self._search_thread_pool = {
             # id: int -> thread: SearchThread
             0: SearchThread(self._ls.mode, self._gs, self.cost_attr, self._eps)
@@ -484,13 +485,14 @@ class BlendSearch(Searcher):
     def metric_target(self):
         return self._metric_target
 
-    def _improves_metric_target(self, objective, infeasible):
-        """Whether a result improves the target: a feasible result goes before one that violates the
-        metric constraints, then the better penalized objective wins."""
-        target_infeasible = getattr(self, "_metric_target_infeasible", None)
-        if target_infeasible is not None and infeasible != target_infeasible:
-            return target_infeasible
-        return (objective - self._metric_target) * self._ls.metric_op < 0
+    def _improves_metric_target(self, objective, unverified):
+        """Whether a result improves the target: a result known to satisfy the metric constraints goes
+        before one that violates them or only has a reward, then the better penalized objective wins."""
+        target_unverified = getattr(self, "_metric_target_unverified", None)
+        if target_unverified is not None and unverified != target_unverified:
+            return target_unverified
+        # compared directly in the direction of the mode, without subtracting the float inf placeholder
+        return objective > self._metric_target if self._ls.metric_op < 0 else objective < self._metric_target
 
     @property
     def is_ls_ever_converged(self):
@@ -528,10 +530,11 @@ class BlendSearch(Searcher):
         if (error or not result) and reserved_signature is not None and not self._result.get(reserved_signature):
             self._result.pop(reserved_signature, None)
         metric_constraint_satisfied = True
+        # a result with only the reward, e.g., from evaluated_rewards, has no values for the metric constraints
+        reward_only = bool(self._metric_constraints) and trial_id == self._reward_only_trial
         if result and not error and self._metric_constraints and FLOW2._valid_objective(result.get(self._metric)):
             # account for metric constraints if any
             objective = result[self._metric]
-            reward_only = trial_id == self._reward_only_trial
             # the largest penalty term, for a missing or infinite value. It is the same for every trial,
             # so a trial with a worse objective and a larger violation never scores better, and it keeps
             # the penalized objective finite. A violating trial can then still score better than a
@@ -590,9 +593,11 @@ class BlendSearch(Searcher):
                 # update target metric if improved
                 objective = result.get(self._ls.metric)
                 valid_result = self._valid_result(result)
-                if valid_result and self._improves_metric_target(objective, not metric_constraint_satisfied):
+                # a reward alone guides the search until a result is known to satisfy the constraints
+                unverified = reward_only or not metric_constraint_satisfied
+                if valid_result and self._improves_metric_target(objective, unverified):
                     self._metric_target = objective
-                    self._metric_target_infeasible = not metric_constraint_satisfied
+                    self._metric_target_unverified = unverified
                     if self._ls.resource:
                         self._best_resource = config[self._ls.resource_attr]
                 if thread_id:

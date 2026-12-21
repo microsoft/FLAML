@@ -535,13 +535,14 @@ def test_searcher_checks_metric_constraints(name, report, satisfied):
     assert searcher._metric_constraint_satisfied == satisfied
 
 
-def test_evaluated_rewards_start_search_under_metric_constraints():
+@pytest.mark.parametrize("mode, worse", [("min", 2.0), ("max", 0.0)])
+def test_evaluated_rewards_start_search_under_metric_constraints(mode, worse):
     from flaml import tune
 
     # evaluated_rewards only give the objective, not the constrained metric
     searcher = CFO(
         metric="loss",
-        mode="min",
+        mode=mode,
         space={"x": tune.uniform(-5, 5)},
         low_cost_partial_config={"x": -5.0},
         metric_constraints=[("precision", ">=", 0.5)],
@@ -549,9 +550,15 @@ def test_evaluated_rewards_start_search_under_metric_constraints():
         evaluated_rewards=[1.0],
     )
     # the search goes on from the evaluated point rather than the low-cost one
-    assert searcher.suggest("t1")["x"] > 0
+    config = searcher.suggest("t1")
+    assert config["x"] > 0
     # but the point isn't known to satisfy the constraint
     assert not searcher._metric_constraint_satisfied
+    # so its reward is the target only until a result is: a feasible one takes over with a worse loss
+    assert searcher._metric_target == 1.0
+    searcher.on_trial_complete("t1", {"loss": worse, "precision": 0.9, "time_total_s": 1, "config": config})
+    assert searcher._metric_constraint_satisfied
+    assert searcher._metric_target == worse
 
 
 def test_nni_tuner_reads_reported_metric_constraints():
