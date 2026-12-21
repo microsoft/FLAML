@@ -713,6 +713,19 @@ def test_lexico_objectives_given_to_tune_run_reach_the_searcher():
         own = CFO(metric="loss", mode="min", low_cost_partial_config={"x": -10.0}, lexico_objectives=lexico())
         run(own, objectives)
         assert (own.metric, own.mode) == ("f1", "min")
+    # also with a mode alone: a new searcher uses the first objective, whose mode the given one must match,
+    # while a used searcher keeps its own metric, and a different mode for it would restart the search
+    own = CFO(metric="loss", mode="min", low_cost_partial_config={"x": -10.0}, lexico_objectives=lexico())
+    run(own, None, mode="min")
+    assert (own.metric, own.mode) == ("f1", "min")
+    with pytest.raises(ValueError, match="mode 'max' differs from the mode 'min' of 'f1'"):
+        run(CFO(metric="loss", mode="min", lexico_objectives=lexico()), None, mode="max")
+    used = CFO(metric="loss", mode="min", low_cost_partial_config={"x": -10.0}, lexico_objectives=lexico())
+    tune.run(report_loss, config=space, search_alg=used, num_samples=3, metric="loss")
+    tune.run(report_loss, config=space, search_alg=used, num_samples=5, mode="min")
+    assert (used.metric, used.mode) == ("loss", "min")
+    with pytest.raises(ValueError, match="search_alg has already run trials with metric 'loss' and mode 'min'"):
+        tune.run(report_loss, config=space, search_alg=used, num_samples=7, mode="max")
     # when tune.run attaches its objectives, a searcher metric that isn't an objective is replaced by the
     # first objective, so the evaluation only needs to report the objectives; an objective is kept
     for metric, expected in [("loss", ("f1", "min")), ("f2", ("f2", "min"))]:

@@ -763,9 +763,11 @@ def run(
             objective as the `search_alg`. A given `search_alg` object must be a CFO or a CFO subclass: the
             lexico_objectives are passed to one that has none and has not run trials yet, and must match the
             lexico_objectives of one that has them. When lexico_objectives is None, those of a given CFO or CFO
-            subclass are used. With a given CFO, the metric is the given `metric`, else the searcher's metric,
-            else the first objective, on the first and on every later call; it must be an objective or the
-            searcher's own metric, and not "training_iteration". When tune.run passes its lexico_objectives
+            subclass are used. With a given CFO, a given `metric` must be an objective or the searcher's own
+            metric, and not "training_iteration". Without a given `metric`, the metric is the searcher's own
+            metric if it is an objective, or if the searcher has already run trials, which reported it;
+            otherwise it is the first objective, so that the evaluation only needs to report the objectives.
+            The same rule applies on every call. When tune.run passes its lexico_objectives
             to the searcher, the metric must be an objective: a searcher's own metric that is not one is
             replaced by the first objective. The mode of an objective is the objective's
             mode, and a given `mode` or a searcher's own mode that differs from it raises ValueError. For the
