@@ -1,6 +1,7 @@
 import os
 import unittest
 from test._artifact_paths import artifact_path
+from test.conftest import CatBoostClassifier
 
 import numpy as np
 import pytest
@@ -321,8 +322,9 @@ class TestMultiClass(unittest.TestCase):
             "use_spark": True,
         }
         X_train, y_train = load_iris(return_X_y=True, as_frame=True)
-        automl_experiment.fit(X_train=X_train, y_train=y_train, **automl_settings)
-        print(automl_experiment.model.params)
+        if CatBoostClassifier is not None:
+            automl_experiment.fit(X_train=X_train, y_train=y_train, **automl_settings)
+            print(automl_experiment.model.params)
         automl_settings["estimator_list"] = ["large_xgb"]
         automl_experiment.fit(X_train=X_train, y_train=y_train, **automl_settings)
         print(automl_experiment.model)

@@ -1,5 +1,6 @@
 import os
 import unittest
+from test.conftest import available_estimators
 
 import pytest
 from sklearn.datasets import load_wine
@@ -43,7 +44,7 @@ class TestEnsemble(unittest.TestCase):
         X_train, y_train = load_wine(return_X_y=True)
         settings = {
             "time_budget": 5,  # total running time in seconds
-            "estimator_list": ["rf", "xgboost", "catboost"],
+            "estimator_list": available_estimators("rf", "xgboost", "catboost"),
             "task": "classification",  # task type
             "sample": True,  # whether to subsample training data
             "log_file_name": "test/wine.log",

@@ -102,7 +102,9 @@ pip install "flaml[forecast]"
 
 On Python 3.15, the `forecast` and `test` extras omit `pytorch-forecasting`
 because its current releases require Python below 3.15. Use Python 3.14
-for the Temporal Fusion Transformer. Prophet and statsmodels remain available.
+for the Temporal Fusion Transformer (TFT), the default for `ts_forecast_panel`.
+On Python 3.15, install `flaml[automl,forecast]` and set `estimator_list=["lgbm"]`
+for panel forecasting instead. Prophet and statsmodels remain available.
 
 - huggingface transformers
 

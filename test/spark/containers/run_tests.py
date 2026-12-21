@@ -135,6 +135,9 @@ class RequiredSparkTests:
     def pytest_collection_finish(self, session):
         self.pending.update(item.nodeid for item in session.items)
 
+    def pytest_deselected(self, items):
+        self.pending.update(item.nodeid for item in items)
+
     def pytest_runtest_logreport(self, report):
         if report.when == "call" and report.passed:
             self.passed.add(report.nodeid)

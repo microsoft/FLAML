@@ -185,23 +185,18 @@ def test_group_split_with_sample_weight_series_alignment():
 
 
 def test_groups_for_classification_task():
-    from sklearn.externals._arff import ArffException
+    from sklearn.datasets import make_classification
 
-    try:
-        X, y = fetch_openml(name=dataset, return_X_y=True)
-    except (ArffException, ValueError, URLError):
-        from sklearn.datasets import make_classification
-
-        X, y = make_classification(n_samples=1000, n_features=20, n_informative=10, random_state=42)
+    X, y = make_classification(n_samples=1000, n_features=20, n_informative=10, random_state=42)
 
     automl = AutoML()
     automl_settings = {
         "time_budget": 2,
         "task": "classification",
-        "log_file_name": f"test/{dataset}.log",
+        "log_file_name": artifact_path(__file__, "test/groups.log"),
         "model_history": True,
         "eval_method": "cv",
-        "groups": np.random.randint(low=0, high=10, size=len(y)),
+        "groups": np.random.default_rng(42).integers(10, size=len(y)),
         "estimator_list": available_estimators("catboost", "lgbm", "rf", "xgboost", "kneighbor"),
         "learner_selector": "roundrobin",
     }

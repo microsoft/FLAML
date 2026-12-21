@@ -8,7 +8,9 @@ from sklearn.metrics import f1_score, r2_score
 
 try:
     from catboost import CatBoostClassifier, CatBoostRegressor, Pool
-except ImportError:  # pragma: no cover
+except ModuleNotFoundError as exc:  # pragma: no cover
+    if exc.name != "catboost":
+        raise
     CatBoostClassifier = None
     CatBoostRegressor = None
     Pool = None

@@ -323,6 +323,16 @@ def test_explicit_panel_partitions_keep_mixed_integer_group_keys_exact():
     pd.testing.assert_frame_equal(dataset.test_data, before_test)
 
 
+def test_missing_panel_default_explains_supported_alternatives(monkeypatch):
+    import sys
+
+    from flaml.automl.time_series.tft import TemporalFusionTransformerEstimator
+
+    monkeypatch.setitem(sys.modules, "pytorch_forecasting", None)
+    with pytest.raises(ImportError, match=r"pytorch-forecasting.*Python 3\.14.*lgbm"):
+        TemporalFusionTransformerEstimator(task="ts_forecast_panel").fit(None, None)
+
+
 def test_panel_numeric_group_features_work_with_a_real_tree_estimator():
     pytest.importorskip("lightgbm")
     frame = pd.DataFrame(

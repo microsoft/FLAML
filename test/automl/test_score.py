@@ -117,6 +117,7 @@ class TestScore:
         y = pd.Series([0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 1, 1, 1])
 
         automl = AutoML()
+        automl.score(X, y)  # for covering the case no estimator is trained
         for each_estimator in available_estimators(
             "catboost",
             "lrl2",
@@ -135,11 +136,9 @@ class TestScore:
                 "metric": "accuracy",
                 "log_training_metric": True,
             }
-        automl.score(X, y)  # for covering the case no estimator is trained
-
-        automl.fit(X, y, **automl_settings)
-        automl.score(X, y)
-        automl.score(X, y, **{"metric": "accuracy"})
+            automl.fit(X, y, **automl_settings)
+            automl.score(X, y)
+            automl.score(X, y, metric="accuracy")
 
         automl.pickle(artifact_path(__file__, "automl.pkl"))
 

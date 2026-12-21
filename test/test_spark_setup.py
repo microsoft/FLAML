@@ -4,6 +4,7 @@ import importlib.util
 import sys
 import unittest
 from pathlib import Path
+from test import conftest
 from test._artifact_paths import TEST_DATA_HOME
 from types import SimpleNamespace
 from unittest.mock import Mock, call
@@ -53,6 +54,7 @@ def spark_dependencies(monkeypatch):
         "sklearn": SimpleNamespace(__path__=[]),
         "sklearn.datasets": datasets,
         "test": SimpleNamespace(__path__=[]),
+        "test.conftest": conftest,
         "test.spark": SimpleNamespace(__path__=[]),
         "test.spark.custom_mylearner": SimpleNamespace(__all__=[]),
     }
@@ -308,8 +310,10 @@ def test_container_registration_wait_requires_distinct_alive_workers(monkeypatch
     request.assert_called_once_with("http://master:8080/json/", timeout=5)
 
 
-@pytest.mark.parametrize("python_version", [(3, 10), (3, 11), (3, 12), (3, 13)])
-def test_ensemble_is_not_skipped_on_supported_python(monkeypatch, spark_dependencies, python_version):
+@pytest.mark.parametrize("python_version", [(3, 10), (3, 11), (3, 12), (3, 13), (3, 14), (3, 15)])
+@pytest.mark.parametrize("has_catboost", [False, True])
+def test_ensemble_is_not_skipped_on_supported_python(monkeypatch, spark_dependencies, python_version, has_catboost):
+    monkeypatch.setattr(conftest, "CatBoostClassifier", Mock() if has_catboost else None)
     with monkeypatch.context() as version_patch:
         version_patch.setattr(sys, "version_info", (*python_version, 0, "final", 0))
         module = _load_spark_test("test_ensemble")
@@ -330,7 +334,7 @@ def test_ensemble_is_not_skipped_on_supported_python(monkeypatch, spark_dependen
     assert settings["y_train"] is spark_dependencies.datasets.load_wine.return_value[1]
     assert settings["use_spark"] is True
     assert settings["n_concurrent_trials"] == 2
-    assert settings["estimator_list"] == ["rf", "xgboost", "catboost"]
+    assert settings["estimator_list"] == (["rf", "xgboost", "catboost"] if has_catboost else ["rf", "xgboost"])
     assert settings["ensemble"] == {
         "final_estimator": spark_dependencies.learner.return_value,
         "passthrough": False,
@@ -357,7 +361,7 @@ def test_ensemble_still_skips_missing_prerequisites(monkeypatch, spark_dependenc
     spark_dependencies.automl.assert_not_called()
 
 
-@pytest.mark.parametrize("outcome", ["passed", "skipped", "missing"])
+@pytest.mark.parametrize("outcome", ["passed", "skipped", "missing", "deselected"])
 def test_required_spark_tests_reject_incomplete_selection(outcome):
     module = _load_spark_test(Path("containers") / "run_tests")
     guard = module.RequiredSparkTests(["test_dtype.py", "test_utils.py::test_cancel"])
@@ -365,6 +369,8 @@ def test_required_spark_tests_reject_incomplete_selection(outcome):
     session.items = [SimpleNamespace(nodeid="test_dtype.py::test_cast")]
     if outcome != "missing":
         session.items.extend(SimpleNamespace(nodeid=f"test_utils.py::test_cancel[{i}]") for i in range(2))
+    if outcome == "deselected":
+        guard.pytest_deselected([session.items.pop()])
     guard.pytest_collection_finish(session)
     for item in session.items:
         passed = outcome != "skipped" or not item.nodeid.endswith("[1]")
