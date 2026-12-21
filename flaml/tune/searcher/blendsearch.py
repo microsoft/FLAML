@@ -366,6 +366,7 @@ class BlendSearch(Searcher):
                     self.cost_attr = self._ls.cost_attr = TIME_TOTAL_S
             if "metric_target" in spec:
                 self._metric_target = spec.get("metric_target")
+                self._metric_target_infeasible = False
             num_samples = spec.get("num_samples")
             if num_samples is not None:
                 self._num_samples = (
@@ -394,6 +395,8 @@ class BlendSearch(Searcher):
         self._is_ls_ever_converged = False
         self._subspace = {}  # the subspace for each trial id
         self._metric_target = np.inf * self._ls.metric_op
+        # whether a result that violates the metric constraints set the target; None before any result
+        self._metric_target_infeasible = None
         self._search_thread_pool = {
             # id: int -> thread: SearchThread
             0: SearchThread(self._ls.mode, self._gs, self.cost_attr, self._eps)
@@ -480,6 +483,14 @@ class BlendSearch(Searcher):
     def metric_target(self):
         return self._metric_target
 
+    def _improves_metric_target(self, objective, infeasible):
+        """Whether a result improves the target: a feasible result goes before one that violates the
+        metric constraints, then the better penalized objective wins."""
+        target_infeasible = getattr(self, "_metric_target_infeasible", None)
+        if target_infeasible is not None and infeasible != target_infeasible:
+            return target_infeasible
+        return (objective - self._metric_target) * self._ls.metric_op < 0
+
     @property
     def is_ls_ever_converged(self):
         return self._is_ls_ever_converged
@@ -520,13 +531,11 @@ class BlendSearch(Searcher):
             # account for metric constraints if any
             objective = result[self._metric]
             reward_only = trial_id == self._reward_only_trial
-            # the largest penalty term, for a missing or infinite value; it grows with the objective,
-            # so that a large violation outweighs a large objective as the uncapped penalty did
+            # the largest penalty term, for a missing or infinite value. It is the same for every trial,
+            # so a trial with a worse objective and a larger violation never scores better, and it keeps
+            # the penalized objective finite. A violating trial can then still score better than a
+            # feasible one when its objective is far better; _metric_target prefers the feasible one
             cap = self.penalty**2
-            try:
-                cap = max(cap, abs(float(objective)) * self.penalty)
-            except OverflowError:
-                pass
             violations = _metric_constraint_violations(result, self._metric_constraints)
             for i, violation in enumerate(violations):
                 if violation is None:
@@ -580,8 +589,9 @@ class BlendSearch(Searcher):
                 # update target metric if improved
                 objective = result.get(self._ls.metric)
                 valid_result = self._valid_result(result)
-                if valid_result and (objective - self._metric_target) * self._ls.metric_op < 0:
+                if valid_result and self._improves_metric_target(objective, not metric_constraint_satisfied):
                     self._metric_target = objective
+                    self._metric_target_infeasible = not metric_constraint_satisfied
                     if self._ls.resource:
                         self._best_resource = config[self._ls.resource_attr]
                 if thread_id:

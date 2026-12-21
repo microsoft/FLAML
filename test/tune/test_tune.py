@@ -645,28 +645,75 @@ def test_large_constraint_violation_is_not_penalized_more_than_a_missing_value()
     assert math.isclose(tiny, PENALTY * 1e-300, rel_tol=1e-9, abs_tol=0)
 
 
-@pytest.mark.parametrize("mode, sign", [("min", 1), ("max", -1)])
-@pytest.mark.parametrize("cost", [1e30, float("inf"), None])
-def test_violation_outweighs_a_large_objective(mode, sign, cost):
-    # the penalty is bounded, but its bound grows with the objective, so a trial that violates a
-    # constraint by far doesn't outrank a feasible one when the objective is beyond 1e20
+def _cost_constrained_cfo(mode, threshold=1.0):
     from flaml import tune
 
-    searcher = CFO(
-        metric="loss",
+    return CFO(
+        metric="reward" if mode == "max" else "loss",
         mode=mode,
         space={"x": tune.uniform(0, 1)},
         low_cost_partial_config={"x": 0.2},
-        metric_constraints=[("cost", "<=", 1.0)],
+        metric_constraints=[("cost", "<=", threshold)],
     )
-    feasible = {"loss": 0.0, "cost": 0.5, "config": searcher.suggest("feasible"), "time_total_s": 1}
-    searcher.on_trial_complete("feasible", feasible)
-    violating = {"loss": -sign * 1e21, "config": searcher.suggest("violating"), "time_total_s": 1}
+
+
+def _complete(searcher, trial_id, objective, cost):
+    result = {searcher._ls.metric.replace(searcher.lagrange, ""): objective, "time_total_s": 1}
+    # CFO suggests nothing more until a pending trial completes; any other point is a result too
+    result["config"] = searcher.suggest(trial_id) or {"x": len(searcher._result) / 100}
     if cost is not None:
-        violating["cost"] = cost
-    searcher.on_trial_complete("violating", violating)
-    assert violating["loss_lagrange"] * sign > 0
+        result["cost"] = cost
+    searcher.on_trial_complete(trial_id, result)
+    return result[searcher._ls.metric]
+
+
+@pytest.mark.parametrize("mode, sign", [("min", 1), ("max", -1)])
+@pytest.mark.parametrize("cost", [1e30, float("inf"), None])
+def test_feasible_result_keeps_the_metric_target(mode, sign, cost):
+    # a violating trial whose objective is far better than a feasible one's can score better, since
+    # the penalty is bounded; it doesn't replace the feasible result as the target
+    searcher = _cost_constrained_cfo(mode)
+    _complete(searcher, "feasible", 0.0, 0.5)
+    penalized = _complete(searcher, "violating", -sign * 1e21, cost)
+    assert np.isfinite(penalized)
     assert searcher._metric_target == 0.0
+    # a later, better feasible result still replaces it
+    _complete(searcher, "better", -sign * 1.0, 0.5)
+    assert searcher._metric_target == -sign * 1.0
+
+
+@pytest.mark.parametrize("mode, sign", [("min", 1), ("max", -1)])
+def test_violating_result_sets_the_metric_target_until_a_feasible_one(mode, sign):
+    searcher = _cost_constrained_cfo(mode)
+    first = _complete(searcher, "violating", 5.0 * sign, 2.0)
+    assert searcher._metric_target == first
+    # a better violating result improves it, and any feasible result replaces it
+    second = _complete(searcher, "less violating", 4.0 * sign, 1.5)
+    assert searcher._metric_target == second
+    _complete(searcher, "feasible", 100.0 * sign, 0.5)
+    assert searcher._metric_target == 100.0 * sign
+
+
+@pytest.mark.parametrize("mode, sign", [("min", 1), ("max", -1)])
+def test_penalty_keeps_the_order_of_objective_and_violation(mode, sign):
+    # with the same penalty coefficient, a trial with a worse objective and a larger violation never
+    # scores better, also beyond 1e20
+    for better, worse in [((2e10, 3e10), (1e10, 4e10)), ((1e30, 2e30), (1e29, 3e30)), ((5.0, 2.0), (4.0, 3.0))]:
+        scores = []
+        for objective, cost in (better, worse):
+            searcher = _cost_constrained_cfo(mode, threshold=1e10 if objective > 100 else 1.0)
+            # better and worse are given as rewards; a loss is their negative
+            scores.append(_complete(searcher, "t", objective if mode == "max" else -objective, cost))
+        assert scores[0] * -sign > scores[1] * -sign
+
+
+@pytest.mark.parametrize("mode, sign", [("min", 1), ("max", -1)])
+@pytest.mark.parametrize("cost", [1e300, float("inf"), None])
+def test_penalized_objective_stays_finite(mode, sign, cost):
+    # the penalty term is bounded, so a finite objective near the float range stays finite
+    for objective in (1e300, -1e300, sys.float_info.max, -sys.float_info.max):
+        searcher = _cost_constrained_cfo(mode, threshold=0.0)
+        assert np.isfinite(_complete(searcher, "t", objective, cost))
 
 
 def test_metric_constraints_must_match_search_alg():
