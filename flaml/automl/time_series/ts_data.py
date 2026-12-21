@@ -484,6 +484,15 @@ def date_feature_dict(timestamps: pd.Series) -> dict:
     return {k: v.astype(float) for k, v in pre_columns_dict.items()}
 
 
+def _legacy_generated_columns(column, fourier_degree: int) -> set:
+    """Names of the features enrichment added for a datetime column before it kept raw calendar values:
+    the monthly Fourier features and the sin and cos of each calendar value, with either encoding."""
+    timestamps = pd.Series(pd.DatetimeIndex([]), name=column)
+    names = {f"{column}_{c}" for c in monthly_fourier_features(timestamps, fourier_degree).columns}
+    names.update(_legacy_date_feature_dict(timestamps))
+    return names
+
+
 def _legacy_date_feature_dict(timestamps: pd.Series) -> dict:
     # what date_feature_dict returned before it kept the raw values: fourier_series of the integer
     # calendar values (sin and cos of whole turns), which models saved then still ask for by name

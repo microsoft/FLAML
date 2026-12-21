@@ -40,6 +40,7 @@ from flaml.automl.time_series.ts_data import (
     TimeSeriesDataset,
     create_forward_frame,
     enrich_dataframe,
+    _legacy_generated_columns,
     enrich_dataset,
     normalize_ts_data,
 )
@@ -72,7 +73,7 @@ class TimeSeriesEstimator(SKLearnEstimator):
         enrich_kwargs = dict(
             remove_constants=remove_constants,
             fourier_time=self.params.get("fourier_time_features"),
-            reserved_columns=self._reserved_input_columns(),
+            reserved_columns=self._reserved_input_columns(X),
             required_columns=self._trained_feature_columns(),
         )
 
@@ -81,13 +82,29 @@ class TimeSeriesEstimator(SKLearnEstimator):
 
         return enrich_dataframe(X, fourier_degree, **enrich_kwargs)
 
-    def _reserved_input_columns(self):
-        # the columns given for training; a model saved before they were recorded still has its
-        # user regressors, which the base fit recorded before calendar features were added
+    def _reserved_input_columns(self, X=None):
+        # the columns given for training
         input_columns = getattr(self, "_input_columns", None)
-        if input_columns is None:
-            return list(getattr(self, "user_regressors", None) or ())
-        return input_columns
+        if input_columns is not None:
+            return input_columns
+        # a model saved before they were recorded: its regressors can include calendar features that
+        # enrichment added then, which must be generated again; the others are inputs. Before this
+        # version enrichment never generated raw calendar names such as date_month, so a regressor of
+        # that name was an input
+        data = X.train_data if isinstance(X, TimeSeriesDataset) else X
+        datetime_columns = {getattr(self, "time_col", None)}
+        datetime_columns.update(
+            c for c in getattr(data, "columns", ()) if pd.api.types.is_datetime64_any_dtype(data[c])
+        )
+        fourier_degree = self.params.get("monthly_fourier_degree", 4)
+        generated = set()
+        for column in datetime_columns - {None}:
+            generated |= _legacy_generated_columns(column, fourier_degree)
+        return [c for c in self._legacy_regressors() if c not in generated]
+
+    def _legacy_regressors(self):
+        # the regressors a model saved before the input columns were recorded knows by name
+        return list(getattr(self, "user_regressors", None) or ())
 
     def _trained_feature_columns(self):
         # the feature columns the fitted model takes, which enrichment must produce
@@ -319,10 +336,10 @@ class Prophet(TimeSeriesEstimator):
         self._model = model
         return train_time
 
-    def _reserved_input_columns(self):
-        # an earlier version enriched before the base fit, so the user regressors of a model it saved
-        # include the calendar features, which must be generated again
-        return getattr(self, "_input_columns", ())
+    def _legacy_regressors(self):
+        # an earlier version enriched before the base fit, so these include calendar features too
+        model = getattr(self, "_model", None)
+        return [*super()._legacy_regressors(), *(getattr(model, "extra_regressors", None) or ())]
 
     def _trained_feature_columns(self):
         # Prophet keeps its regressors in the fitted model, also in a model saved by an earlier version

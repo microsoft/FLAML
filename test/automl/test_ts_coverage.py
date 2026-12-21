@@ -293,6 +293,30 @@ class TestEnrichDataframe:
         result = est.enrich(pd.DataFrame({"date": pd.date_range("2020-01-01", periods=5, freq="D")}))
         assert "date_month" not in result.columns and "date_quarter" in result.columns
 
+    @pytest.mark.parametrize("estimator", ["ARIMA", "TCNEstimator"])
+    @pytest.mark.parametrize("fourier_time_features", [False, True])
+    def test_model_saved_before_input_columns_rebuilds_its_generated_features(self, estimator, fourier_time_features):
+        # an earlier TCN enriched before the base fit, so its user regressors include the calendar
+        # features of that time; they are generated again for a timestamp-only frame, and only the
+        # genuine input stays reserved
+        if estimator == "TCNEstimator":
+            pytest.importorskip("torch")
+            from flaml.automl.time_series.tcn import TCNEstimator as Estimator
+        else:
+            from flaml.automl.time_series.ts_model import ARIMA as Estimator
+
+        params = {} if estimator == "TCNEstimator" else {"p": 1, "d": 0, "q": 0}
+        est = Estimator(
+            task="ts_forecast", fourier_time_features=fourier_time_features, monthly_fourier_degree=1, **params
+        )
+        generated = ["date_month_sin", "date_month_cos", "date_dayofweek_sin", "date_cos1", "date_sin1"]
+        est.time_col, est.user_regressors = "date", [*generated, "date_month"]
+        est.feature_cols = generated
+        result = est.enrich(pd.DataFrame({"date": pd.date_range("2020-01-01", periods=5, freq="D")}))
+        assert set(generated) <= set(result.columns)
+        # date_month was never a generated name before, so it was an input
+        assert "date_month" not in result.columns
+
     def test_enrich_remove_constants(self):
         from flaml.automl.time_series.ts_data import enrich_dataframe
 
@@ -977,8 +1001,12 @@ class TestProphet:
         not _can_import("prophet"),
         reason="prophet not installed",
     )
-    @pytest.mark.parametrize("fourier_time_features", [False, True])
-    @pytest.mark.parametrize("saved_before_input_columns", [False, True])
+    # a model saved before the input columns were recorded also had no raw calendar features, so the
+    # non-Fourier encoding of this version is only tested with them (see
+    # test_model_saved_before_input_columns_keeps_a_genuine_regressor for an earlier non-Fourier model)
+    @pytest.mark.parametrize(
+        "fourier_time_features, saved_before_input_columns", [(False, False), (True, False), (True, True)]
+    )
     def test_predict_on_timestamps_after_fit(self, fourier_time_features, saved_before_input_columns):
         # the calendar regressors Prophet was fitted with are generated again for a timestamp-only frame
         from flaml.automl.time_series.ts_data import TimeSeriesDataset
@@ -994,6 +1022,25 @@ class TestProphet:
             del est._input_columns
         future = pd.DataFrame({"date": pd.date_range(dates[-1] + pd.Timedelta(days=1), periods=5)})
         assert len(est.predict(future)) == 5
+
+    @pytest.mark.skipif(
+        not _can_import("prophet"),
+        reason="prophet not installed",
+    )
+    def test_model_saved_before_input_columns_keeps_a_genuine_regressor(self):
+        # a Prophet saved before the input columns were recorded: its regressors mix the calendar
+        # features of that time, which are generated again, with a genuine input named date_month,
+        # which must not be replaced by the calendar month
+        from types import SimpleNamespace
+
+        from flaml.automl.time_series.ts_model import Prophet as ProphetEst
+
+        est = ProphetEst(task="ts_forecast", fourier_time_features=False, monthly_fourier_degree=0)
+        est.time_col, est.user_regressors = "date", ["date_month", "date_month_sin", "date_month_cos"]
+        est._model = SimpleNamespace(extra_regressors={name: {} for name in est.user_regressors})
+        result = est.enrich(pd.DataFrame({"date": pd.date_range("2020-01-01", periods=5, freq="D")}))
+        assert {"date_month_sin", "date_month_cos"} <= set(result.columns)
+        assert "date_month" not in result.columns
 
     @pytest.mark.skipif(
         not _can_import("prophet"),
