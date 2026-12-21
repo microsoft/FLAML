@@ -124,6 +124,34 @@ def verify_cluster(spark, master, worker_count):
     return {"spark": results, "joblib": joblib_results}
 
 
+class RequiredSparkTests:
+    """Require every selected compatibility test, including each parameter case, to pass."""
+
+    def __init__(self, paths):
+        self.paths = paths
+        self.pending = set()
+        self.passed = set()
+
+    def pytest_collection_finish(self, session):
+        self.pending.update(item.nodeid for item in session.items)
+
+    def pytest_runtest_logreport(self, report):
+        if report.when == "call" and report.passed:
+            self.passed.add(report.nodeid)
+
+    def pytest_sessionfinish(self, session, exitstatus):
+        if exitstatus != 0:
+            return
+        covered = {node.split("[", 1)[0] for node in self.passed}
+        covered.update(node.split("::", 1)[0] for node in self.passed)
+        missing = (set(self.paths) - covered) | (self.pending - self.passed)
+        if missing:
+            session.config.pluginmanager.get_plugin("terminalreporter").write_line(
+                "Required Spark tests did not pass: " + ", ".join(sorted(missing))
+            )
+            session.exitstatus = pytest.ExitCode.TESTS_FAILED
+
+
 class ClusterTests:
     def __init__(self, master, worker_count):
         self.master = master
@@ -163,19 +191,18 @@ def main():
     if not master.startswith("spark://") or worker_count < 2:
         raise RuntimeError("Container tests require FLAML_TEST_SPARK_MASTER and at least two FLAML_TEST_SPARK_WORKERS")
     guard = ClusterTests(master, worker_count)
+    plugins = [guard]
     paths = ["test/"]
-    if sys.version_info[:2] == (3, 15):
-        # Fail instead of skipping the cancellation tests if pandas-on-Spark cannot load.
-        import pyspark.pandas
-
+    if not sys.argv[1:] and sys.version_info[:2] == (3, 15):
         paths = [
-            "test/spark/test_tune.py",
+            "test/spark/test_tune.py::test_tune_spark",
             "test/spark/test_utils.py::test_overtime_monitor_requires_a_real_spark_cancellation",
             "test/spark/test_utils.py::test_requested_cancellation_does_not_hide_a_real_spark_worker_failure",
             "test/spark/test_utils.py::test_automl_spark_data_entry_preserves_ansi_options",
             "test/spark/test_utils.py::test_concat_scopes_ansi_compatibility",
             "test/spark/test_dtype_contracts.py",
         ]
+        plugins.append(RequiredSparkTests(paths))
     try:
         return pytest.main(
             sys.argv[1:]
@@ -192,7 +219,7 @@ def main():
                 "-m",
                 "spark",
             ],
-            plugins=[guard],
+            plugins=plugins,
         )
     finally:
         if guard.spark is not None:

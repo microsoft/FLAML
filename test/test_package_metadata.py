@@ -172,19 +172,26 @@ def test_modern_python_uses_the_compatible_spark_backend(extra, python_version):
     if extra != "test":
         spark = dependencies["pyspark"].specifier
         assert "4.0.1" not in spark
+        assert ("4.1.0" in spark) is (python_version == "3.14")
         assert "4.3.0" in spark
         assert ("4.2.1" in spark) is (python_version == "3.14")
         pandas = dependencies["pandas"].specifier
         assert ("2.3.3" in pandas) is (python_version == "3.14")
+        assert "3.0.5" not in pandas
         assert ("3.0.6" in pandas) is (python_version == "3.15")
         assert "3.1.0" not in pandas
 
 
 @pytest.mark.parametrize("extra", ["test", "synapse", "fabric_python"])
-def test_python_315_excludes_optional_packages_without_wheels(extra):
+@pytest.mark.parametrize("platform,machine", [("linux", "x86_64"), ("win32", "AMD64"), ("win32", "ARM64")])
+def test_python_315_excludes_optional_packages_without_wheels(extra, platform, machine):
     unavailable = {"catboost", "torchvision"} if extra == "test" else {"catboost"}
-    assert unavailable <= requirements_for(extra, "3.14").keys()
-    assert not unavailable & requirements_for(extra, "3.15").keys()
+    previous = requirements_for(extra, "3.14", machine, platform)
+    if extra == "test" and machine == "ARM64":
+        assert not unavailable & previous.keys()
+    else:
+        assert unavailable <= previous.keys()
+    assert not unavailable & requirements_for(extra, "3.15", machine, platform).keys()
 
 
 def test_arm64_dependencies_keep_plotting_and_async_support():

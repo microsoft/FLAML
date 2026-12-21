@@ -357,6 +357,22 @@ def test_ensemble_still_skips_missing_prerequisites(monkeypatch, spark_dependenc
     spark_dependencies.automl.assert_not_called()
 
 
+@pytest.mark.parametrize("outcome", ["passed", "skipped", "missing"])
+def test_required_spark_tests_reject_incomplete_selection(outcome):
+    module = _load_spark_test(Path("containers") / "run_tests")
+    guard = module.RequiredSparkTests(["test_dtype.py", "test_utils.py::test_cancel"])
+    session = Mock(exitstatus=0)
+    session.items = [SimpleNamespace(nodeid="test_dtype.py::test_cast")]
+    if outcome != "missing":
+        session.items.extend(SimpleNamespace(nodeid=f"test_utils.py::test_cancel[{i}]") for i in range(2))
+    guard.pytest_collection_finish(session)
+    for item in session.items:
+        passed = outcome != "skipped" or not item.nodeid.endswith("[1]")
+        guard.pytest_runtest_logreport(SimpleNamespace(nodeid=item.nodeid, when="call", passed=passed))
+    guard.pytest_sessionfinish(session, 0)
+    assert session.exitstatus == (0 if outcome == "passed" else pytest.ExitCode.TESTS_FAILED)
+
+
 @pytest.mark.parametrize("outcome", ["passed", "failed", "rerun"])
 def test_container_logs_failures_before_session_finish(outcome):
     module = _load_spark_test(Path("containers") / "run_tests")

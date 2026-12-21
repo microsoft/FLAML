@@ -1,7 +1,6 @@
-import platform
-import sys
 from contextlib import contextmanager
 from datetime import datetime
+from test.conftest import CatBoostClassifier
 
 import numpy as np
 import pytest
@@ -117,9 +116,6 @@ def test_lrl2_resource_failure_uses_fitted_fallback(monkeypatch, error_type):
     np.testing.assert_array_equal(lr.predict(X), np.zeros(len(y)))
 
 
-@pytest.mark.skipif(
-    sys.platform == "win32" and platform.machine() == "ARM64", reason="catboost is not available on win-arm64 machine"
-)
 def test_prep():
     X = np.array(
         list(
@@ -170,10 +166,11 @@ def test_prep():
     lgbm.fit(X, y)
     print(lgbm.feature_names_in_)
     print(lgbm.feature_importances_)
-    cat = CatBoostEstimator(n_estimators=4)
-    cat.fit(X, y)
-    print(cat.feature_names_in_)
-    print(cat.feature_importances_)
+    if CatBoostClassifier is not None:
+        cat = CatBoostEstimator(n_estimators=4)
+        cat.fit(X, y)
+        print(cat.feature_names_in_)
+        print(cat.feature_importances_)
     knn = KNeighborsEstimator(task="regression")
     knn.fit(X, y)
     print(knn.feature_names_in_)

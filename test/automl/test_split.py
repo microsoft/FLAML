@@ -1,6 +1,5 @@
-import platform
-import sys
 from test._artifact_paths import artifact_path
+from test.conftest import available_estimators
 from urllib.error import URLError
 
 import numpy as np
@@ -185,9 +184,6 @@ def test_group_split_with_sample_weight_series_alignment():
     assert automl._state.weight_val is not None
 
 
-@pytest.mark.skipif(
-    sys.platform == "win32" and platform.machine() == "ARM64", reason="catboost is not available on win-arm64 machine"
-)
 def test_groups_for_classification_task():
     from sklearn.externals._arff import ArffException
 
@@ -206,7 +202,7 @@ def test_groups_for_classification_task():
         "model_history": True,
         "eval_method": "cv",
         "groups": np.random.randint(low=0, high=10, size=len(y)),
-        "estimator_list": ["catboost", "lgbm", "rf", "xgboost", "kneighbor"],
+        "estimator_list": available_estimators("catboost", "lgbm", "rf", "xgboost", "kneighbor"),
         "learner_selector": "roundrobin",
     }
     automl.fit(X, y, **automl_settings)

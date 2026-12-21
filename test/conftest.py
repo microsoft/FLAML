@@ -14,6 +14,11 @@ except ImportError:  # pragma: no cover
     Pool = None
 
 
+def available_estimators(*names):
+    """Keep mixed estimator tests runnable when CatBoost has no compatible wheel."""
+    return [name for name in names if name != "catboost" or CatBoostClassifier is not None]
+
+
 @pytest.fixture
 def fabric_runtime(monkeypatch):
     """Enable Fabric defaults only for tests that explicitly exercise them."""

@@ -40,8 +40,10 @@ before upgrading an existing `joblibspark` installation.
 ### Optional Dependencies
 
 CatBoost and torchvision do not yet provide Python 3.15 wheels. If you need
-either package, use Python 3.14. On Python 3.15, the `test`, `synapse`, and
-`fabric_python` extras omit CatBoost, and `test` also omits torchvision.
+either package, use Python 3.14 on a platform with compatible wheels. The
+`test` extra also omits both packages on native Windows ARM64. On Python
+3.15, the `test`, `synapse`, and `fabric_python` extras omit CatBoost,
+and `test` also omits torchvision.
 
 #### [Task-oriented AutoML](Use-Cases/Task-Oriented-AutoML)
 
@@ -160,7 +162,9 @@ extra you need.
 
 For cloud platforms such as [Azure Synapse](https://azure.microsoft.com/en-us/products/synapse-analytics/), Spark clusters are provided.
 But you may also need to install `Spark` manually when setting up your own environment.
-For latest Ubuntu system, you can install Spark 3.3.0 standalone version with below script.
+The following legacy Ubuntu example installs Spark 3.3.0 for Python 3.10.
+Do not use it with Python 3.15. Use the PySpark 4.3 installation above and
+ensure `SPARK_HOME` and `PYTHONPATH` do not point to an older Spark installation.
 For more details of installing Spark, please refer to [Spark Doc](https://spark.apache.org/docs/latest/api/python/getting_started/install.html).
 
 ```bash

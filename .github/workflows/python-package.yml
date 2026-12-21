@@ -78,6 +78,14 @@ jobs:
                   check=True, cwd=environment,
               )
 
+      - name: Resolve Python 3.15 optional dependency profiles
+        if: matrix.python-version == '3.15' && matrix.os == 'ubuntu-latest'
+        shell: bash
+        run: |
+          for extra in test synapse fabric_python; do
+            python -m pip install --dry-run --ignore-installed ".[$extra]"
+          done
+
   build:
 
     runs-on: ${{ matrix.os }}
@@ -150,6 +158,11 @@ jobs:
       - name: Install Python 3.15 test dependencies
         if: matrix.python-version == '3.15'
         run: python -m pip install -e ".[autozero]" pytest pyyaml coverage "joblib>=1.6.0"
+      - name: Exercise mixed estimators without CatBoost
+        if: matrix.python-version == '3.15' && matrix.os == 'ubuntu-latest'
+        run: |
+          python -m pip install -e ".[automl]"
+          python -m pytest -v test/automl/test_model.py::test_prep
       # When pytest-xdist spawns worker subprocesses, they don't inherit
       # `coverage run`'s instrumentation. The canonical fix is a .pth file
       # in site-packages that calls coverage.process_startup() on every
@@ -219,6 +232,7 @@ jobs:
           fi
           if [ "${{ matrix.python-version }}" = "3.15" ]; then
             "${runner[@]}" -m pytest -v test/test_package_metadata.py \
+              test/test_spark_setup.py::test_required_spark_tests_reject_incomplete_selection \
               test/tune/test_sample.py test/tune/test_singleton_integer.py \
               test/tune/test_unit_quantization.py test/tune/test_zero_metric.py
             exit 0
