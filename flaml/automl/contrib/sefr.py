@@ -31,6 +31,7 @@ import inspect
 import numbers
 import time
 import warnings
+from contextlib import nullcontext
 
 import numpy as np
 
@@ -72,8 +73,30 @@ _CALIBRATION_MAX_ENTRIES = 10_000_000
 # Strength of the pull of the Platt slope (relative to the closed form) towards the
 # closed form, against the weighted mean log loss; keeps separable data finite.
 _CALIBRATION_PENALTY = 1e-3
-# rows x heads per chunk when scoring the training data
+# rows x heads per chunk when scoring the training data, and rows x features per
+# chunk when gathering a calibration subsample
 _CHUNK_ENTRIES = 1_000_000
+# created on first use: building a controller inspects the loaded libraries, while
+# applying a limit through it is cheap, and SEFR-boost applies one per round
+_BLAS_CONTROLLER = []
+
+
+def _limit_blas(n_jobs):
+    """A context that limits BLAS to ``n_jobs`` threads (joblib's convention).
+
+    None and -1 leave BLAS at its default. A no-op without threadpoolctl >= 3 or joblib,
+    which scikit-learn installs.
+    """
+    if n_jobs is None or n_jobs == -1:
+        return nullcontext()
+    try:
+        from joblib import effective_n_jobs
+        from threadpoolctl import ThreadpoolController
+    except ImportError:
+        return nullcontext()
+    if not _BLAS_CONTROLLER:
+        _BLAS_CONTROLLER.append(ThreadpoolController())
+    return _BLAS_CONTROLLER[0].limit(limits=effective_n_jobs(n_jobs), user_api="blas")
 
 
 def _class_sums(X, y_index, sample_weight, n_classes):
@@ -214,6 +237,10 @@ class SEFRClassifier(ClassifierMixin, SKLearnBaseEstimator):
         better log_loss.
     eps : float, default=1e-7
         Stabilizer for the denominator of Eq. 5.
+    n_jobs : int, default=None
+        Number of BLAS threads for the matrix products of `fit` and
+        `decision_function`, with joblib's convention (-1 is every core).
+        None leaves the BLAS default. SEFR runs no other parallel work.
     """
 
     def __init__(
@@ -224,6 +251,7 @@ class SEFRClassifier(ClassifierMixin, SKLearnBaseEstimator):
         threshold_shift=0.0,
         calibration="sigmoid",
         eps=_EPS,
+        n_jobs=None,
     ):
         self.scaling = scaling
         self.class_weight = class_weight
@@ -231,6 +259,7 @@ class SEFRClassifier(ClassifierMixin, SKLearnBaseEstimator):
         self.threshold_shift = threshold_shift
         self.calibration = calibration
         self.eps = eps
+        self.n_jobs = n_jobs
 
     def _more_tags(self):  # scikit-learn < 1.6
         return {"requires_positive_X": self.scaling == "none", "X_types": ["2darray", "sparse"]}
@@ -257,6 +286,10 @@ class SEFRClassifier(ClassifierMixin, SKLearnBaseEstimator):
                 raise ValueError(f"{name} must be a finite number, got {value!r}")
             if positive and value <= 0:
                 raise ValueError(f"{name} must be positive, got {value!r}")
+        if self.n_jobs is not None and (
+            isinstance(self.n_jobs, bool) or not isinstance(self.n_jobs, numbers.Integral) or self.n_jobs == 0
+        ):
+            raise ValueError(f"n_jobs must be None or a nonzero integer, got {self.n_jobs!r}")
 
     @staticmethod
     def _check_sample_weight(sample_weight, n_samples):
@@ -423,6 +456,9 @@ class SEFRClassifier(ClassifierMixin, SKLearnBaseEstimator):
         spread = np.sqrt(np.mean(score_std**2 + (margin_mean - margin_mean.mean()) ** 2))
         scale = 1.0 / (spread or 1.0)
         weights = sample_weight * costs[y_index]
+        # the calibration only depends on the weights' ratios; large costs could
+        # otherwise overflow their sums
+        weights /= weights.max()
         if self.classes_.size == 2:
             bias = np.log(costs[[1]] / costs[[0]])
         else:
@@ -438,15 +474,26 @@ class SEFRClassifier(ClassifierMixin, SKLearnBaseEstimator):
                 UserWarning,
             )
             return scale, bias
-        # index X only for a strict subsample: indexing with every row would copy it whole
-        X_rows = X if rows.size == X.shape[0] else X[rows]
-        margins = np.asarray(X_rows @ self.coef_.T) - self.intercept_
+        if rows.size == X.shape[0]:
+            # every row: score X in place, since indexing it would copy it whole
+            margins = np.asarray(X @ self.coef_.T)
+        else:
+            # gather the subsample in row chunks, so the copied features stay bounded
+            margins = np.empty((rows.size, self.coef_.shape[0]))
+            chunk = max(1, _CHUNK_ENTRIES // max(1, X.shape[1]))
+            for start in range(0, rows.size, chunk):
+                margins[start : start + chunk] = np.asarray(X[rows[start : start + chunk]] @ self.coef_.T)
+        margins -= self.intercept_
         if self.classes_.size == 2:
             return _fit_binary(margins[:, 0], y_index[rows] == 1, row_weights, scale, bias[0])
         return _fit_multinomial(margins, y_index[rows], row_weights, scale, bias)
 
     def fit(self, X, y, sample_weight=None):
         self._check_params()
+        with _limit_blas(self.n_jobs):
+            return self._fit(X, y, sample_weight)
+
+    def _fit(self, X, y, sample_weight):
         X, y = _validate_data(self, X=X, y=y, accept_sparse="csr", dtype=np.float64)
         check_classification_targets(y)
         self.classes_, y_index = np.unique(y, return_inverse=True)
@@ -457,6 +504,11 @@ class SEFRClassifier(ClassifierMixin, SKLearnBaseEstimator):
             )
 
         sample_weight = self._check_sample_weight(sample_weight, X.shape[0])
+        # the fit only depends on the weights' ratios; rescaling them to a maximum of 1
+        # keeps their sums from overflowing and the score variance from underflowing
+        largest = sample_weight.max(initial=0.0)
+        if largest > 0:
+            sample_weight = sample_weight / largest
         class_totals = self._class_totals(y_index, sample_weight)
         costs = self._class_costs(class_totals)
         self._class_totals(y_index, sample_weight * costs[y_index])
@@ -480,7 +532,8 @@ class SEFRClassifier(ClassifierMixin, SKLearnBaseEstimator):
     def decision_function(self, X):
         check_is_fitted(self)
         X = _validate_data(self, X=X, accept_sparse="csr", dtype=np.float64, reset=False)
-        scores = np.asarray(self._scale(X) @ self.coef_.T) - self.intercept_
+        with _limit_blas(self.n_jobs):
+            scores = np.asarray(self._scale(X) @ self.coef_.T) - self.intercept_
         scores = scores * self.calibration_scale_ + self.calibration_bias_
         return scores.ravel() if self.coef_.shape[0] == 1 else scores
 
@@ -493,8 +546,10 @@ class SEFRClassifier(ClassifierMixin, SKLearnBaseEstimator):
     def predict_proba(self, X):
         scores = self.decision_function(X)
         if self.coef_.shape[0] == 1:
-            proba = 1.0 / (1.0 + np.exp(-np.clip(scores, -30, 30)))
-            return np.column_stack([1.0 - proba, proba])
+            from scipy.special import expit
+
+            # each column from its own logit, so neither loses precision near 0
+            return np.column_stack([expit(-scores), expit(scores)])
         proba = np.exp(scores - scores.max(axis=1, keepdims=True))
         return proba / proba.sum(axis=1, keepdims=True)
 
@@ -503,6 +558,28 @@ def _adaboost_estimator_param():
     """AdaBoostClassifier's ``base_estimator`` was renamed ``estimator`` in scikit-learn 1.2."""
     params = inspect.signature(AdaBoostClassifier.__init__).parameters
     return "estimator" if "estimator" in params else "base_estimator"
+
+
+class _BudgetedAdaBoostClassifier(AdaBoostClassifier):
+    """AdaBoostClassifier that stops adding rounds when the next one would pass a deadline.
+
+    ``SEFRBoostEstimator`` sets ``_deadline`` (a ``time.time()`` value) for the length of
+    one fit. It is not a constructor parameter, so ``get_params`` and ``clone`` are
+    AdaBoostClassifier's. Stopping goes through AdaBoost's own early termination, which
+    keeps the rounds already fitted. The first round always runs.
+    """
+
+    _deadline = None
+
+    def _boost(self, iboost, X, y, sample_weight, random_state):
+        if iboost == 0:
+            self._boost_start = time.time()
+        elif self._deadline is not None:
+            now = time.time()
+            # assume the next round takes as long as the average one so far
+            if now + (now - self._boost_start) / iboost > self._deadline:
+                return None, None, None
+        return super()._boost(iboost, X, y, sample_weight, random_state)
 
 
 class SEFREstimator(SKLearnEstimator):
@@ -535,7 +612,6 @@ class SEFREstimator(SKLearnEstimator):
 
     def config2params(self, config: dict) -> dict:
         params = super().config2params(config)
-        params.pop("n_jobs", None)
         params.pop("random_state", None)
         return params
 
@@ -586,8 +662,9 @@ class SEFRBoostEstimator(SKLearnEstimator):
 
     def config2params(self, config: dict) -> dict:
         params = super().config2params(config)
-        params.pop("n_jobs", None)
-        base_params = {key: params.pop(key) for key in ("scaling", "class_weight", "calibration") if key in params}
+        # AdaBoost runs no parallel work; the SEFR base learners use n_jobs for BLAS
+        base_keys = ("scaling", "class_weight", "calibration", "n_jobs")
+        base_params = {key: params.pop(key) for key in base_keys if key in params}
         params.setdefault(_adaboost_estimator_param(), SEFRClassifier(**base_params))
         if "random_state" not in params:
             params["random_state"] = 24092023
@@ -596,19 +673,33 @@ class SEFRBoostEstimator(SKLearnEstimator):
     def __init__(self, task: Task = "binary", **config):
         super().__init__(task, **config)
         assert self._task.is_classification(), "SEFR is for classification tasks only"
-        self.estimator_class = AdaBoostClassifier
+        self.estimator_class = _BudgetedAdaBoostClassifier
+
+    def fit(self, X_train, y_train, budget=None, free_mem_ratio=0, **kwargs):
+        # stop adding rounds once the next one would overrun the budget, keeping the
+        # rounds fitted so far, as FLAML does for LightGBM and XGBoost
+        self._deadline = time.time() + budget if budget else None
+        try:
+            return super().fit(X_train, y_train, budget, free_mem_ratio, **kwargs)
+        finally:
+            self._deadline = None
 
     def _fit(self, X_train, y_train, **kwargs):
         start = time.time()
+        # like the parent, keep group metadata away from the classifier's fit
+        kwargs.pop("groups", None)
+        X_train = self._preprocess(X_train)
+        model = self.estimator_class(**self.params)
+        model._deadline = getattr(self, "_deadline", None)
         try:
-            return super()._fit(X_train, y_train, **kwargs)
+            model.fit(X_train, y_train, **kwargs)
         except ValueError as e:
             # SAMME (the only algorithm from scikit-learn 1.6) refuses a first base learner
             # that is no better than chance; there is nothing to boost, so fit that learner
             if "worse than random" not in str(e):
                 raise
-        base = clone(self.params[_adaboost_estimator_param()])
-        # like the parent, keep group metadata away from the classifier's fit
-        kwargs.pop("groups", None)
-        self._model = base.fit(self._preprocess(X_train), y_train, **kwargs)
+            model = clone(self.params[_adaboost_estimator_param()]).fit(X_train, y_train, **kwargs)
+        else:
+            del model._deadline  # back to the class default: the fitted model has no deadline
+        self._model = model
         return time.time() - start

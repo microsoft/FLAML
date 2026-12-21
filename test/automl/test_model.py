@@ -600,6 +600,109 @@ def test_sefr_estimators():
     assert (base.calibration, base.class_weight) == ("sigmoid", "balanced")
 
 
+def test_sefr_extreme_uniform_weights():
+    # the fit only depends on the weights' ratios; huge weights used to overflow the
+    # class totals into NaN probabilities
+    X, y = np.array([[0.0], [0.25], [0.75], [1.0]]), np.array([0, 0, 1, 1])
+    for calibration in ("sigmoid", "platt"):
+        unit = SEFRClassifier(calibration=calibration).fit(X, y).predict_proba(X)
+        for weight in (1e308, 1e-310):
+            model = SEFRClassifier(calibration=calibration).fit(X, y, sample_weight=np.full(4, weight))
+            np.testing.assert_allclose(model.predict_proba(X), unit)
+
+
+def test_sefr_binary_proba_is_not_clipped():
+    from scipy.special import expit
+
+    # costs push every logit far below -30, where a clipped sigmoid gave all rows the
+    # same probability and lost the ranking
+    X, y = make_classification(200, 5, random_state=0)
+    model = SEFRClassifier(class_weight={0: 1e30, 1: 1.0}).fit(X, y)
+    scores = model.decision_function(X)
+    assert scores.max() < -30
+    proba = model.predict_proba(X)
+    np.testing.assert_allclose(proba[:, 1], expit(scores), rtol=1e-12)
+    np.testing.assert_allclose(proba.sum(axis=1), 1.0)
+    assert np.unique(proba[:, 1]).size == np.unique(scores).size
+
+
+def test_sefr_calibration_subsample_gathered_in_chunks(monkeypatch):
+    import tracemalloc
+
+    import flaml.automl.contrib.sefr as sefr
+
+    # a strict calibration subsample of half the rows: gathering it in one piece would
+    # copy half of X
+    X, y = make_classification(20000, 100, random_state=0)
+    monkeypatch.setattr(sefr, "_CALIBRATION_MAX_ENTRIES", 20000)
+    whole = SEFRClassifier(calibration="platt").fit(X, y)
+    monkeypatch.setattr(sefr, "_CHUNK_ENTRIES", 100_000)
+    fit_calibration = SEFRClassifier._fit_calibration
+    extra = []
+
+    def traced(self, *args):
+        before = tracemalloc.get_traced_memory()[0]
+        tracemalloc.reset_peak()
+        result = fit_calibration(self, *args)
+        extra.append(tracemalloc.get_traced_memory()[1] - before)
+        return result
+
+    monkeypatch.setattr(SEFRClassifier, "_fit_calibration", traced)
+    tracemalloc.start()
+    try:
+        chunked = SEFRClassifier(calibration="platt").fit(X, y)
+    finally:
+        tracemalloc.stop()
+    assert extra[0] < X.nbytes / 8
+    np.testing.assert_allclose(chunked.calibration_scale_, whole.calibration_scale_)
+    np.testing.assert_allclose(chunked.calibration_bias_, whole.calibration_bias_)
+
+
+def test_sefr_n_jobs(monkeypatch):
+    import flaml.automl.contrib.sefr as sefr
+
+    X, y = make_classification(200, 8, random_state=0)
+    limits = []
+    limit_blas = sefr._limit_blas
+    monkeypatch.setattr(sefr, "_limit_blas", lambda n_jobs: limits.append(n_jobs) or limit_blas(n_jobs))
+
+    # FLAML's n_jobs reaches the SEFR model, and bounds BLAS in fit and predict
+    sefr_estimator = SEFREstimator(task="binary", n_jobs=1)
+    sefr_estimator.fit(X, y)
+    sefr_estimator.predict_proba(X)
+    assert sefr_estimator.model.n_jobs == 1
+    assert limits and set(limits) == {1}
+
+    # SEFR-boost passes it to its base learners
+    boost = SEFRBoostEstimator(task="binary", n_estimators=4, n_jobs=2)
+    boost.fit(X, y)
+    assert {est.n_jobs for est in boost.model.estimators_} == {2}
+
+    for n_jobs in (0, 1.5, True):
+        with pytest.raises(ValueError, match="n_jobs"):
+            SEFRClassifier(n_jobs=n_jobs).fit(X, y)
+    np.testing.assert_allclose(
+        SEFRClassifier(n_jobs=-2).fit(X, y).predict_proba(X), SEFRClassifier().fit(X, y).predict_proba(X)
+    )
+
+
+def test_sefr_boost_budget():
+    # the trial's time budget stops the boosting rounds; the rounds fitted so far are kept
+    X, y = make_classification(300, 8, random_state=0)
+    unbudgeted = SEFRBoostEstimator(task="binary", n_estimators=8)
+    unbudgeted.fit(X, y)
+    assert len(unbudgeted.model.estimators_) == 8
+
+    budgeted = SEFRBoostEstimator(task="binary", n_estimators=8)
+    budgeted.fit(X, y, budget=1e-9)
+    assert len(budgeted.model.estimators_) == 1
+    assert budgeted.predict_proba(X).shape == (300, 2)
+    # the deadline belongs to one fit: neither the wrapper nor the model keeps it
+    assert budgeted._deadline is None and "_deadline" not in vars(budgeted.model)
+    # the one round kept is the unbudgeted fit's first round
+    np.testing.assert_array_equal(budgeted.predict(X), unbudgeted.model.estimators_[0].predict(X))
+
+
 def test_sefr_boost_first_round_worse_than_random():
     from sklearn.ensemble import AdaBoostClassifier
 
