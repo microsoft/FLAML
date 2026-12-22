@@ -34,11 +34,12 @@ pip install -e .[forecast]
 ### Running Tests
 
 ```bash
-# Run all tests (excluding autogen)
-pytest test/ --ignore=test/autogen --reruns 2 --reruns-delay 10
+# Run all tests
+pytest test/ --reruns 2 --reruns-delay 10
 
 # Run tests with coverage
-coverage run -a -m pytest test --ignore=test/autogen --reruns 2 --reruns-delay 10
+coverage run -m pytest test --reruns 2 --reruns-delay 10
+coverage combine
 coverage xml
 
 # Check dependencies
@@ -213,7 +214,7 @@ website/            # Documentation website
 
 - AutoGen has moved to a separate repository: https://github.com/microsoft/autogen
 - The `flaml/autogen/` directory contains legacy code
-- Tests in `test/autogen/` are ignored in the main test suite
+- `test/test_legacy_autogen.py` checks the deprecated APIs offline
 - Direct users to the new AutoGen repository for AutoGen-related issues
 
 ### Platform-Specific Considerations
