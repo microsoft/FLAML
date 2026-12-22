@@ -44,10 +44,42 @@ def _to_float(value):
     return math.copysign(sys.float_info.max, number) if math.isinf(number) and _is_finite(value) else number
 
 
+def _to_python_number(value):
+    """A NumPy number as the equal Python one, and any other value unchanged.
+
+    NumPy arithmetic can overflow, e.g. for np.int32(0) and the large denominator of 0.9, and raises for
+    some Decimal and Fraction values. np.timedelta64 is an integer subclass, but must keep its unit.
+    """
+    if isinstance(value, (np.bool_, np.integer, np.floating)) and not isinstance(value, np.timedelta64):
+        value = value.item()
+        # there is no Python type for np.longdouble
+        return float(value) if isinstance(value, np.floating) else value
+    return value
+
+
+def _compare(operation, left, right):
+    """``operation(left, right)``, such as operator.le, for two numbers of any real types.
+
+    The comparison is exact, except that NumPy 2 rounds a Python float to the type of a narrower NumPy float,
+    so np.float32(0.9) >= 0.9 holds. A NaN compares as False, also with a Decimal, which would raise
+    InvalidOperation. Values that can't be compared at all raise TypeError or ValueError.
+    """
+    # NumPy would also round 1e300 to inf, so an infinite value is compared in Python
+    if any(isinstance(number, (np.float16, np.float32)) and np.isfinite(number) for number in (left, right)):
+        try:
+            return bool(operation(left, right))
+        except (ArithmeticError, TypeError):
+            pass  # e.g. for a Fraction or an int beyond the float range, which compare with a Python float
+    try:
+        return bool(operation(_to_python_number(left), _to_python_number(right)))
+    except ArithmeticError:
+        return False
+
+
 def _minimized_objectives(result, objectives):
-    # a Decimal doesn't mix with the float tolerances
+    # a Decimal doesn't mix with the float tolerances, and negating an unsigned NumPy integer wraps around
     values = {
-        metric: float(result[metric]) if isinstance(result[metric], Decimal) else result[metric]
+        metric: float(result[metric]) if isinstance(result[metric], Decimal) else _to_python_number(result[metric])
         for metric in objectives["metrics"]
     }
     return {

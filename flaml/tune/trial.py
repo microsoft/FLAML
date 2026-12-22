@@ -16,6 +16,7 @@
 
 # Copyright (c) Microsoft Corporation.
 import math
+import operator
 import sys
 import time
 import uuid
@@ -26,7 +27,7 @@ from numbers import Number
 
 import numpy as np
 
-from ._objectives import _to_float
+from ._objectives import _compare, _to_float
 
 
 def _copy_result(value, memo=None):
@@ -136,17 +137,18 @@ class Trial:
         for metric, value in flatten_dict(result).items():
             if isinstance(value, Number):
                 if isinstance(value, Decimal) and value.is_nan():
-                    # comparing a Decimal NaN raises InvalidOperation
+                    # a signaling NaN can't be converted to a float
                     value = math.nan
                 # Accumulate in Python arithmetic so narrow NumPy scalars do not overflow before division.
                 # np.timedelta64 is an integer subclass, but its averages must retain the duration units.
                 sample = value
                 if isinstance(value, (np.integer, np.floating)) and not isinstance(value, np.timedelta64):
                     sample = value.item()
-                elif isinstance(value, Decimal) or (
-                    isinstance(value, (int, Fraction)) and abs(value) > sys.float_info.max
+                elif isinstance(value, (Decimal, Fraction)) or (
+                    isinstance(value, int) and abs(value) > sys.float_info.max / 2
                 ):
-                    # the averages are floats, which a Decimal doesn't mix with and such an int doesn't fit in
+                    # the averages are floats, which a Decimal, or a Fraction and np.longdouble, don't mix with,
+                    # and which such an int, or the sum of two of them, doesn't fit in
                     sample = _to_float(value)
                 if metric not in self.metric_analysis:
                     self.metric_analysis[metric] = {
@@ -165,8 +167,10 @@ class Trial:
                 else:
                     self.metric_n_reports[metric] += 1
                     step = self.metric_n_reports[metric]
-                    self.metric_analysis[metric]["max"] = max(value, self.metric_analysis[metric]["max"])
-                    self.metric_analysis[metric]["min"] = min(value, self.metric_analysis[metric]["min"])
+                    # like max() and min() of floats, also for a NaN after a Decimal, or for types that don't mix
+                    for scope, is_better in (("max", operator.gt), ("min", operator.lt)):
+                        if not _compare(is_better, self.metric_analysis[metric][scope], value):
+                            self.metric_analysis[metric][scope] = value
                     self.metric_analysis[metric]["avg"] = (
                         1 / step * (sample + (step - 1) * self.metric_analysis[metric]["avg"])
                     )

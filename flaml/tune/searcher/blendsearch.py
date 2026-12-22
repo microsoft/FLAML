@@ -2,6 +2,7 @@
 #  * Copyright (c) Microsoft Corporation. All rights reserved.
 #  * Licensed under the MIT License. See LICENSE file in the
 #  * project root for license information.
+import operator
 import pickle
 import sys
 import time
@@ -26,7 +27,7 @@ except (ImportError, AssertionError):
 import logging
 
 from .. import INCUMBENT_RESULT
-from .._objectives import _is_valid_score, _lexico_best_index, _to_float
+from .._objectives import _compare, _is_valid_score, _lexico_best_index, _to_float, _to_python_number
 from ..result import TIME_TOTAL_S
 from ..space import add_cost_to_space, define_by_run_func, indexof, normalize
 from ..trial import flatten_dict, unflatten_dict
@@ -515,21 +516,21 @@ class BlendSearch(Searcher):
         against 2**60 + 1 is a violation of 1, not 0. One beyond the float range, or infinite, is the
         largest float, so it stays the larger violation, and one that rounds to zero is the smallest
         positive float. A NaN has no size to compare, so it counts as a violation of ``self.penalty``,
-        and so does a value that can't be compared with the threshold, such as a Decimal NaN, or whose
-        comparison isn't a Boolean, such as pd.NA.
+        and so does a value that can't be compared with the threshold, or whose comparison isn't a
+        Boolean, such as pd.NA.
         """
         try:
-            # a scalar Boolean, so that a comparison which isn't one, such as with pd.NA, is caught here
-            holds = bool(value <= threshold if sign == "<=" else value >= threshold)
-        except (ArithmeticError, TypeError, ValueError):
+            if _compare(operator.le if sign == "<=" else operator.ge, value, threshold):
+                return None
+        except (TypeError, ValueError):
             return float(self.penalty)
-        if holds:
-            return None
+        # as Python numbers, because a Fraction of a NumPy integer computes with its type, which can overflow
+        value, threshold = _to_python_number(value), _to_python_number(threshold)
         try:
             try:
                 difference = Fraction(value) - Fraction(threshold)
             except TypeError:
-                # not a rational type, e.g. np.float32
+                # not a rational type, e.g. a tensor
                 difference = value - threshold
             violation = float(difference if sign == "<=" else -difference)
         except OverflowError:

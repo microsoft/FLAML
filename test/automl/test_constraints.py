@@ -480,14 +480,44 @@ def test_retained_model_is_checked_like_the_selection(monkeypatch):
         ({"metric_for_logging": {"a": 0, "b": Decimal("NaN")}}, False),
         # an unsigned value doesn't wrap around
         ({"a": np.uint8(0), "b": np.uint8(2)}, True),
+        # comparing these with a threshold of another type raises, although the constraints hold
+        ({"a": np.float32(0), "b": np.longdouble(2)}, True),
+        # a logged metric goes before one of the same name in the result
+        ({"a": 0, "b": 2, "metric_for_logging": {"a": 1.5}}, False),
+        ({"a": 1.5, "b": 2, "metric_for_logging": {"a": 0}}, True),
+        # a trial that is skipped for memory has no dictionary there
+        ({"a": 0, "b": 2, "metric_for_logging": np.inf}, True),
+        ({"b": 2, "metric_for_logging": np.inf}, False),
     ],
 )
-def test_satisfies_metric_constraints(result, satisfied):
+@pytest.mark.parametrize("thresholds", [(1, 2), (Fraction(1), Fraction(2)), (np.int8(1), np.uint8(2))])
+def test_satisfies_metric_constraints(result, satisfied, thresholds):
     from flaml.automl.state import satisfies_metric_constraints
 
-    assert satisfies_metric_constraints(result, [("a", "<=", 1), ("b", ">=", 2)]) == satisfied
+    constraints = [("a", "<=", thresholds[0]), ("b", ">=", thresholds[1])]
+    assert satisfies_metric_constraints(result, constraints) == satisfied
     with pytest.raises(ValueError, match="must be '<=' or '>='"):
         satisfies_metric_constraints(result, [("a", "==", 1)])
+
+
+def test_constraint_on_a_logged_validation_loss():
+    # metric_constraints are documented to refer to metrics_to_log, so a val_loss that is logged there counts,
+    # not the objective that the custom metric returns
+    def metric(X_val, y_val, estimator, *args, **kwargs):
+        n_estimators = estimator.params["n_estimators"]
+        return float(n_estimators), {"val_loss": 1 / n_estimators, "pred_time": 0.0}
+
+    automl = _fit_with_metric(metric, [("val_loss", "<=", 0.2)], max_iter=12, time_budget=-1)
+    # the objective prefers fewer trees, and 4 would be the best of them
+    assert automl.metrics_for_best_config[1]["val_loss"] == 0.2
+    assert automl.best_loss == 5
+
+
+def test_pred_time_constraint_reads_the_result():
+    from flaml.automl.state import satisfies_metric_constraints
+
+    result = {"pred_time": 2.0, "metric_for_logging": {"pred_time": 0.5}}
+    assert not satisfies_metric_constraints(result, [("pred_time", "<=", 1.0)])
 
 
 @pytest.mark.parametrize("hpo_method", ["cfo", "optuna"])
@@ -613,6 +643,50 @@ def test_violation_is_exact():
     searcher.on_trial_complete("t0", result)
     # the infeasible loss of 1 doesn't beat a feasible loss of 1.1
     assert result["loss_lagrange"] > 1.1
+
+
+@pytest.mark.parametrize(
+    "value, sign, threshold, violation",
+    [
+        # as fractions, these would multiply an int32 by the denominator of 0.9, about 4.5e15
+        (np.int32(0), ">=", 0.9, 0.9),
+        (np.int8(3), "<=", 0.9, 2.1),
+        (0.9, ">=", np.int32(3), 2.1),
+        (np.int64(2**62), "<=", 0.5, 2.0**62),
+        (np.uint8(2), "<=", 3 - 1.5, 0.5),
+        # the difference is beyond the range of float32, but not of a float
+        (np.float32(3e38), "<=", -3e38, 6e38),
+        # NumPy can't compare or subtract these
+        (np.int32(2), "<=", Decimal("1.5"), 0.5),
+        (np.longdouble(2), "<=", Fraction(3, 2), 0.5),
+        (np.float16(2), "<=", 10**400, None),
+        (np.uint64(2), ">=", Decimal("1.5"), None),
+        # rounded to float16, the threshold would be infinite too, and hold
+        (np.float16("inf"), "<=", 1e5, sys.float_info.max),
+        # a duration keeps its unit, and isn't a number, so its violation counts as the penalty
+        (np.timedelta64(2 * 10**9, "ns"), "<=", np.timedelta64(3, "s"), None),
+        (np.timedelta64(4, "s"), "<=", np.timedelta64(3, "s"), 1e10),
+    ],
+)
+def test_violation_of_numpy_numbers(value, sign, threshold, violation):
+    from flaml.tune.searcher.blendsearch import CFO
+
+    searcher = CFO(
+        metric="loss", mode="min", space={"x": tune.uniform(-5, 5)}, metric_constraints=[("m", sign, threshold)]
+    )
+    assert searcher._constraint_violation(value, sign, threshold) == (violation and pytest.approx(violation, rel=1e-6))
+
+
+def test_numpy_float_is_compared_in_its_precision():
+    # NumPy 2 rounds 0.9 to float32 here, so that a float32 metric of 0.9 reaches the threshold
+    from flaml.automl.state import satisfies_metric_constraints
+    from flaml.tune.searcher.blendsearch import CFO
+
+    value, constraint = np.float32(0.9), ("m", ">=", 0.9)
+    searcher = CFO(metric="loss", mode="min", space={"x": tune.uniform(-5, 5)}, metric_constraints=[constraint])
+    holds = bool(value >= 0.9)
+    assert (searcher._constraint_violation(value, ">=", 0.9) is None) == holds
+    assert satisfies_metric_constraints({"m": value}, [constraint]) == holds
 
 
 def _penalized_losses(values):

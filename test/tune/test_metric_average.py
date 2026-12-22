@@ -1,4 +1,5 @@
 from decimal import Decimal
+from fractions import Fraction
 
 import numpy as np
 import pytest
@@ -42,8 +43,18 @@ def test_average_avoids_numpy_scalar_overflow(value):
         ([Decimal("1.5"), 2.5], 2.0),
         ([Decimal("NaN"), 1.0], np.nan),
         ([10**400, 10**400], np.inf),
+        # each fits in a float, but their sum doesn't
+        ([10**308, 10**308], np.inf),
+        ([Fraction(1, 2), np.longdouble(1.5)], 1.0),
     ],
-    ids=["decimal", "decimal_and_float", "decimal_nan", "int_beyond_float"],
+    ids=[
+        "decimal",
+        "decimal_and_float",
+        "decimal_nan",
+        "int_beyond_float",
+        "sum_beyond_float",
+        "fraction_and_longdouble",
+    ],
 )
 def test_average_of_values_that_do_not_mix_with_floats(values, average):
     def evaluate(config):
@@ -58,6 +69,85 @@ def test_average_of_values_that_do_not_mix_with_floats(values, average):
         assert (analysis.get_best_trial(metric="latency", mode="min", scope=scope) is trial) == np.isfinite(average)
     # the reported value itself is kept
     assert trial.last_result["latency"] is values[-1]
+
+
+@pytest.mark.parametrize(
+    "values, largest, smallest",
+    [
+        # like for floats, a NaN replaces the earlier values, and is replaced by the next one
+        ([Decimal("1"), Decimal("NaN")], np.nan, np.nan),
+        ([Decimal("1"), Decimal("sNaN")], np.nan, np.nan),
+        ([Decimal("1"), float("nan")], np.nan, np.nan),
+        ([Decimal("NaN"), Decimal("1")], 1, 1),
+        ([Decimal("1"), Decimal("NaN"), Decimal("3"), Decimal("2")], 3, 2),
+        ([1.0, float("nan"), 3.0, 2.0], 3, 2),
+        # comparing these NumPy numbers raises TypeError or OverflowError
+        ([np.int32(5), Decimal("1"), np.uint8(7)], 7, 1),
+        ([np.float32(5), 10**400, np.float64(1)], 10**400, 1),
+    ],
+    ids=[
+        "decimal_nan",
+        "decimal_signaling_nan",
+        "decimal_float_nan",
+        "nan_decimal",
+        "nan_between_decimals",
+        "nan_between_floats",
+        "numpy_integer_and_decimal",
+        "numpy_float_and_int_beyond_float",
+    ],
+)
+def test_extremes_of_reported_values(values, largest, smallest):
+    def evaluate(config):
+        for value in values:
+            tune.report(loss=0.5, m=value)
+
+    analysis = tune.run(evaluate, config={}, metric="loss", mode="min", num_samples=1, use_ray=False, verbose=0)
+    trial = analysis.trials[0]
+    # every value was reported, so none of them aborted the run
+    assert trial.last_result["m"] is values[-1]
+    stats = trial.metric_analysis["m"]
+    np.testing.assert_equal(stats["max"], largest)
+    np.testing.assert_equal(stats["min"], smallest)
+    for mode, extreme in (("max", largest), ("min", smallest)):
+        assert (analysis.get_best_trial(metric="m", mode=mode, scope="all") is trial) == (extreme == extreme)
+
+
+@pytest.mark.parametrize("mode, best", [("min", 1), ("max", 3)])
+def test_best_trial_of_scores_that_do_not_mix(mode, best):
+    # comparing the Decimal with the int32 after it raises TypeError, and 10**400 with the float64 OverflowError
+    scores = [np.float64(2), Decimal("1.5"), np.int32(3), 10**400, np.float64(2.5)]
+    remaining = iter(scores)
+    analysis = tune.run(
+        lambda config: {"score": next(remaining)},
+        config={"x": tune.uniform(0, 1)},
+        metric="score",
+        mode=mode,
+        num_samples=len(scores),
+        use_ray=False,
+        verbose=0,
+    )
+    for scope in ("last", "all"):
+        assert analysis.get_best_trial(metric="score", mode=mode, scope=scope).last_result["score"] is scores[best]
+
+
+def test_lexicographic_best_of_unsigned_scores():
+    # negating np.uint8(200) to minimize it gives 56, but negating np.uint8(0) gives 0, which would win
+    analysis = tune.run(
+        lambda config: {"accuracy": np.uint8([0, 200][config["i"]]), "loss": 1.0},
+        config={"i": tune.choice([0, 1])},
+        lexico_objectives={
+            "metrics": ["accuracy", "loss"],
+            "modes": ["max", "min"],
+            "tolerances": {"accuracy": 0, "loss": 0},
+            "targets": {"accuracy": 255, "loss": 0},
+        },
+        points_to_evaluate=[{"i": 0}, {"i": 1}],
+        num_samples=2,
+        use_ray=False,
+        verbose=0,
+    )
+    assert sorted(trial.last_result["accuracy"] for trial in analysis.trials) == [0, 200]
+    assert analysis.best_result["accuracy"] == 200
 
 
 @pytest.mark.parametrize("unit", ["s", "ns"])
