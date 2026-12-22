@@ -3036,13 +3036,19 @@ class AutoML(BaseEstimator):
         else:
             from flaml.tune.searcher.suggestion import ConcurrencyLimiter
 
-        if self._hpo_method in ("cfo", "grid"):
+        space = self.search_space
+        fixed_learner = self._use_spark and space.keys() == {"learner"}
+        hpo_method = self._hpo_method
+        if fixed_learner and hpo_method in ("optuna", "random"):
+            # There is nothing to sample. Use the grid path to evaluate the sole point once.
+            hpo_method = "grid"
+        if hpo_method in ("cfo", "grid"):
             from flaml import CFO as SearchAlgo
-        elif "bs" == self._hpo_method:
+        elif "bs" == hpo_method:
             from flaml import BlendSearch as SearchAlgo
-        elif "random" == self._hpo_method:
+        elif "random" == hpo_method:
             from flaml import RandomSearch as SearchAlgo
-        elif "optuna" == self._hpo_method:
+        elif "optuna" == hpo_method:
             if self._use_ray is not False:
                 try:
                     from ray import __version__ as ray_version
@@ -3062,12 +3068,11 @@ class AutoML(BaseEstimator):
             raise NotImplementedError(
                 f"hpo_method={self._hpo_method} is not recognized. " "'auto', 'cfo' and 'bs' are supported."
             )
-        space = self.search_space
         self._state.time_from_start = time.time() - self._start_time_flag
         time_budget_s = self._state.time_budget - self._state.time_from_start if self._state.time_budget >= 0 else None
-        if self._hpo_method != "optuna":
+        if hpo_method != "optuna":
             low_cost_config = self.low_cost_partial_config
-            if self._use_spark and space.keys() == {"learner"}:
+            if fixed_learner:
                 # A bare constant bypasses BlendSearch's sampling and duplicate tracking.
                 low_cost_config = space.copy()
                 space = {"learner": tune.choice([space["learner"]])}

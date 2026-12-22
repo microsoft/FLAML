@@ -609,8 +609,11 @@ def test_spark_scheduler_stop_preserves_siblings_and_completes_searcher_trials(s
 
 
 @pytest.mark.parametrize("sample", [False, True])
-@pytest.mark.parametrize("hpo_method", ["auto", "cfo"])
-def test_spark_automl_keeps_single_learner_with_empty_search_space(spark_backend, monkeypatch, sample, hpo_method):
+@pytest.mark.parametrize("hpo_method", ["auto", "cfo", "random", "optuna"])
+@pytest.mark.parametrize("retrain_full", [False, True])
+def test_spark_automl_keeps_single_learner_with_empty_search_space(
+    spark_backend, monkeypatch, sample, hpo_method, retrain_full
+):
     from flaml.automl.model import SKLearnEstimator
 
     monkeypatch.setenv("FLAML_MAX_CONCURRENT", "2")
@@ -641,7 +644,8 @@ def test_spark_automl_keeps_single_learner_with_empty_search_space(spark_backend
         eval_method="holdout",
         sample=sample,
         min_sample_size=32,
-        retrain_full=False,
+        split_ratio=0.1,
+        retrain_full=retrain_full,
         max_iter=2,
         n_jobs=1,
         use_spark=True,
@@ -650,9 +654,10 @@ def test_spark_automl_keeps_single_learner_with_empty_search_space(spark_backend
     )
 
     assert spark_backend == [2]
-    assert len(fit_sizes) == 1
-    if sample:
-        assert fit_sizes == [32]
+    expected_sizes = [32 if sample else 180]
+    if retrain_full:
+        expected_sizes.append(len(y))
+    assert fit_sizes == expected_sizes
     assert automl.best_estimator == "fixed"
     assert isinstance(automl.model.estimator, RandomForestClassifier)
     assert automl.predict(X[:3]).shape == (3,)

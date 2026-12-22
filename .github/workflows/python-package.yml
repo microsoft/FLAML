@@ -177,7 +177,7 @@ jobs:
           done
           if [ "${{ matrix.os }}" = "ubuntu-latest" ]; then
             runner=(coverage run)
-            for case_id in auto-False auto-True cfo-False cfo-True; do
+            for case_id in {False,True}-{auto,cfo,random,optuna}-{False,True}; do
               required+=("test/tune/test_spark_backend.py::test_spark_automl_keeps_single_learner_with_empty_search_space[$case_id]")
             done
             required+=(
