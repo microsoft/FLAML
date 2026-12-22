@@ -213,7 +213,6 @@ def main():
             sys.argv[1:]
             or [
                 *paths,
-                "--ignore=test/autogen",
                 "--ignore=test/nlp",
                 "--reruns",
                 "2",

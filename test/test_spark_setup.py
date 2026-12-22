@@ -61,6 +61,7 @@ def spark_dependencies(monkeypatch):
     for name, module in modules.items():
         monkeypatch.setitem(sys.modules, name, module)
     monkeypatch.chdir(TEST_ROOT.parent)
+    monkeypatch.delenv("FLAML_TEST_MAVEN_REPOSITORIES", raising=False)
     monkeypatch.setenv("FLAML_MAX_CONCURRENT", "2")
     return SimpleNamespace(
         builder=builder, mlflow=mlflow, utils=utils, automl=automl, learner=learner, datasets=datasets
@@ -91,7 +92,10 @@ def test_spark_jars_preserve_common_coordinates(spark_dependencies, mlflow_versi
     spark_dependencies.utils.check_spark.assert_not_called()
 
 
-def test_init_spark_session_configures_jars_and_preserves_options(spark_dependencies):
+@pytest.mark.parametrize("repositories", [None, "", "https://example.invalid/maven"])
+def test_init_spark_session_configures_jars_and_preserves_options(monkeypatch, spark_dependencies, repositories):
+    if repositories is not None:
+        monkeypatch.setenv("FLAML_TEST_MAVEN_REPOSITORIES", repositories)
     module = _load_spark_test("_init_spark")
 
     spark = module.init_spark_session(app_name="jar-test", master="local[1]")
@@ -102,7 +106,7 @@ def test_init_spark_session_configures_jars_and_preserves_options(spark_dependen
     builder.master.assert_called_once_with("local[1]")
     assert builder.config.call_args_list == [
         call("spark.jars.packages", ",".join(COMMON_JARS + ["org.mlflow:mlflow-spark_2.12:2.22.1"])),
-        call("spark.jars.repositories", "https://mmlspark.azureedge.net/maven"),
+        call("spark.jars.repositories", repositories or "https://mmlspark.azureedge.net/maven"),
         call("spark.sql.debug.maxToStringFields", "100"),
         call("spark.driver.extraJavaOptions", "-Xss1m"),
         call("spark.executor.extraJavaOptions", "-Xss1m"),

@@ -152,11 +152,11 @@ installs the Python packages, not Java.
 For a new Python 3.15 environment, run:
 
 ```bash
-python -m pip install "flaml[spark]>=3.1.0" "pyspark==4.3.0" pyarrow
+python -m pip install "flaml[automl,spark]>=3.1.0" "pyspark==4.3.0"
 ```
 
-On Python 3.15, the Spark extra selects `joblibspark-fabric>=0.7.2` and
-`pandas>=3.0.6,<3.1`. PySpark 4.3 cannot import its pandas API with pandas 3.1.
+On Python 3.15, the Spark extra selects `joblibspark-fabric>=0.7.2`,
+`pyarrow>=18.0.0` and `pandas>=3.0.6,<3.1`. PySpark 4.3 cannot import its pandas API with pandas 3.1.
 PySpark does not yet fully support pandas 3. For workloads that require
 pandas 2, use Python 3.14 with the Spark extra.
 
@@ -173,8 +173,9 @@ python -m pip uninstall joblibspark joblibspark-fabric
 python -m pip install --upgrade "flaml[spark]"
 ```
 
-Use `flaml[synapse]` or `flaml[test]` in the install command if that is the
-extra you need.
+Use `flaml[synapse]` for the Synapse profile. For Spark development with the
+test dependencies, install `flaml[spark,test]` together. The `test` extra
+alone does not install PySpark or enforce the Spark-specific pandas range.
 
 For cloud platforms such as [Azure Synapse](https://azure.microsoft.com/en-us/products/synapse-analytics/), Spark clusters are provided.
 But you may also need to install `Spark` manually when setting up your own environment.

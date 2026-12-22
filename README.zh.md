@@ -22,7 +22,7 @@
 
 :fire: **FLAML 3.0** 将此前仅在 Fabric 中提供的功能引入公共库：可调优的自动特征工程（AutoFE）、可导出的 scikit-learn 流水线、更完整的 MLflow 集成和交互式可视化。公共 Python 环境与 [Microsoft Fabric Data Science](https://learn.microsoft.com/zh-cn/fabric/data-science/automated-machine-learning-fabric) 现已使用同一份实现。请参阅[新功能与入门指南（英文）](https://microsoft.github.io/FLAML/docs/Use-Cases/Fabric-Integration)。
 
-:fire: **重要提醒**：[AutoGen](https://microsoft.github.io/autogen/) 已迁移至专属的[独立 GitHub 仓库](https://github.com/microsoft/autogen)。FLAML 代码库中已不再内置 `autogen` 模块——请直接使用 AutoGen 独立包。
+:fire: **重要提醒**：[AutoGen](https://microsoft.github.io/autogen/) 已迁移至专属的[独立 GitHub 仓库](https://github.com/microsoft/autogen)。为保持兼容性，FLAML 仍包含已弃用的 `flaml.autogen` 模块。新项目请直接使用 AutoGen 独立包。
 
 ## 什么是 FLAML
 

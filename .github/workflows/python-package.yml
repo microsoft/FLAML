@@ -82,7 +82,7 @@ jobs:
         if: matrix.python-version == '3.15' && matrix.os == 'ubuntu-latest'
         shell: bash
         run: |
-          for extra in test synapse fabric_python forecast; do
+          for extra in test spark,test synapse fabric_python forecast; do
             python -m pip install --dry-run --ignore-installed ".[$extra]"
           done
 
@@ -284,7 +284,6 @@ jobs:
           "${runner[@]}" -m pytest test/ \
             -n 2 --dist=loadfile \
             -vv --durations=20 -o "faulthandler_timeout=$PYTEST_FAULTHANDLER_TIMEOUT" \
-            --ignore=test/autogen \
             --ignore=test/spark \
             --ignore=test/nlp \
             --ignore=test/automl/test_extra_models.py \

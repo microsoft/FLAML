@@ -45,6 +45,7 @@ spark = [
     "pyspark>=3.2.0; python_version<'3.14'",
     "pyspark>=4.1.0; python_version=='3.14'",
     "pyspark>=4.3.0; python_version>='3.15'",
+    "pyarrow>=18.0.0; python_version>='3.15'",
     # pandas 2 has no Python 3.15 wheels. pandas 3.1 removed DateOffset from the module PySpark 4.3 imports.
     "pandas<3; python_version<'3.15'",
     "pandas>=3.0.6,<3.1; python_version>='3.15'",
@@ -186,7 +187,8 @@ synapse = [
     "optuna>=2.8.0,<=3.6.1",
     "accelerate==0.30.1; python_version<'3.12'",
     "plotly>=5.16.1",
-    "pyarrow>=11.0.0",
+    "pyarrow>=11.0.0; python_version<'3.15'",
+    "pyarrow>=18.0.0; python_version>='3.15'",
     "statsmodels>=0.12.2",
     "seqeval; python_version<'3.12'",
     "mlflow-skinny",
