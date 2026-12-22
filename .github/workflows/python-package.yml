@@ -182,6 +182,8 @@ jobs:
             done
             required+=(
               test/tune/test_spark_backend.py::test_spark_trial_limit_stops_before_filling_unused_worker_slots
+              test/tune/test_spark_backend.py::test_fixed_spark_array_starting_points
+              test/automl/test_automl_coverage.py::TestAutoMLSizeFunction::test_size_function_with_ml_key
               "test/tune/test_spark_backend.py::test_fixed_spark_starting_points_with_validation[False]"
               "test/tune/test_spark_backend.py::test_fixed_spark_starting_points_with_validation[True]"
               test/automl/test_model.py::test_prep

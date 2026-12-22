@@ -639,6 +639,11 @@ def fixed_forest():
         def search_space(cls, **kwargs):
             return {}
 
+        @classmethod
+        def size(cls, config):
+            assert "_choice_" not in config
+            return super().size(config)
+
         def fit(self, X_train, y_train, **kwargs):
             self.fits.append((len(y_train), self.params.get("max_depth")))
             return super().fit(X_train, y_train, **kwargs)
@@ -675,6 +680,35 @@ def test_fixed_spark_starting_points_with_validation(spark_backend, fixed_forest
     assert sorted(fixed_forest.fits) == [(size, 1), (size, 3)]
     assert automl.best_config == {"max_depth": 3}
     assert automl.model.estimator.max_depth == 3
+
+
+def test_fixed_spark_array_starting_points(spark_backend, fixed_forest, monkeypatch):
+    if "monotonic_cst" not in RandomForestClassifier().get_params():
+        pytest.skip("Monotonic constraints require scikit-learn 1.4 or later")
+    monkeypatch.setenv("FLAML_MAX_CONCURRENT", "2")
+    X, y = make_classification(n_samples=100, n_features=6, random_state=41)
+    automl = AutoML(mlflow_logging=False)
+    automl.add_learner(learner_name="fixed", learner_class=fixed_forest)
+    points = [{"monotonic_cst": np.array([value, 0, 0, 0, 0, 0])} for value in (0, 1)]
+    automl.fit(
+        X,
+        y,
+        task="classification",
+        estimator_list=["fixed"],
+        starting_points={"fixed": points},
+        metric=lambda X, y, estimator, *args, **kwargs: (1 - int(estimator.estimator.monotonic_cst[0]), {}),
+        eval_method="holdout",
+        retrain_full=False,
+        max_iter=2,
+        n_jobs=1,
+        use_spark=True,
+        n_concurrent_trials=2,
+        verbose=0,
+    )
+    assert len(fixed_forest.fits) == 2
+    np.testing.assert_array_equal(automl.best_config["monotonic_cst"], points[1]["monotonic_cst"])
+    assert "_choice_" not in automl.best_config
+    assert all("_choice_" not in point and "learner" not in point for point in points)
 
 
 @pytest.mark.parametrize("sample", [False, True])

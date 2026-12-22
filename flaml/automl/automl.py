@@ -193,13 +193,22 @@ def _select_training_log_record(log_file_name, record_id, time_budget, train_bes
     return best, duration
 
 
+def _same_starting_point(left, right):
+    try:
+        return left == right
+    except (TypeError, ValueError):
+        # Array-valued parameters may not have a scalar equality result.
+        return False
+
+
 def size(learner_classes: dict, config: dict) -> float:
     """Size function.
 
     Returns:
         The mem size in bytes for a config.
     """
-    config = config.get("ml", config)
+    config = config.get("ml", config).copy()
+    config.pop("_choice_", None)
     estimator = config["learner"]
     learner_class = learner_classes.get(estimator)
     return learner_class.size(config)
@@ -1956,10 +1965,10 @@ class AutoML(BaseEstimator):
             if sample_size:
                 config["FLAML_sample_size"] = sample_size
             estimator = config["learner"]
+            config.pop("_choice_", None)
             # check memory constraints before training
             if states[estimator].learner_class.size(config) <= mem_res:
                 del config["learner"]
-                config.pop("_choice_", None)
                 result = AutoMLState._compute_with_config_base(
                     config, state=state, estimator=estimator, is_report=is_report
                 )
@@ -3088,7 +3097,7 @@ class AutoML(BaseEstimator):
                 # parameters outside its domain. Give each distinct fixed point an identity.
                 unique_points = []
                 for point in points or [space]:
-                    if point not in unique_points:
+                    if not any(_same_starting_point(point, other) for other in unique_points):
                         unique_points.append(point)
                 points = [dict(point, _choice_=i) for i, point in enumerate(unique_points)]
                 num_samples = min(num_samples, len(points)) if num_samples >= 0 else len(points)
