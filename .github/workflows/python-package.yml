@@ -182,6 +182,8 @@ jobs:
             "test/tune/test_spark_backend.py::test_fixed_spark_partial_grid_starts[True]"
             test/tune/test_spark_backend.py::test_fixed_spark_nested_grids
             test/tune/test_spark_backend.py::test_fixed_spark_nested_start_replay
+            test/tune/test_spark_backend.py::test_fixed_spark_duplicate_partial_starts
+            test/tune/test_spark_backend.py::test_fixed_spark_group_cv_replay
             test/tune/test_spark_backend.py::test_fixed_spark_array_starting_points
             test/automl/test_training_log_append.py::test_training_log_validates_before_writing_or_advancing_ids
             test/automl/test_training_log_append.py::test_training_log_preserves_array_types_without_converting_lists

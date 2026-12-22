@@ -229,6 +229,7 @@ class SearchState:
             points = [starting_point] if isinstance(starting_point, dict) else starting_point
             defaults = {name: spec["init_value"] for name, spec in search_space.items() if "init_value" in spec}
             self.fixed_spark_starts = []
+            seen_starts = set()
             starting_point = []
             for point in points or [{}]:
                 point = normalize_starting_point(point)
@@ -237,6 +238,11 @@ class SearchState:
                 candidate.pop("task", None)
                 candidate.pop("n_jobs", None)
                 explicit = _preferred_grid_point(candidate, grids, point)
+                # Shared, unresolved axes are identical for every start and may be large.
+                key = _fixed_point_key({k: v for k, v in explicit.items() if k not in domains or v is not domains[k]})
+                if key in seen_starts:
+                    continue
+                seen_starts.add(key)
                 _, _, open_grids = parse_spec_vars(explicit)
                 initial = _preferred_grid_point(explicit, open_grids, defaults)
                 starting_point.append(initial)

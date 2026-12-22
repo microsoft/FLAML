@@ -892,6 +892,8 @@ class GenericTask(Task):
         data_is_df,
         sample_weight_full,
         allow_label_overlap=True,
+        *,
+        replay_explicit_validation=False,
     ) -> int:
         X_val, y_val = state.X_val, state.y_val
         if issparse(X_val):
@@ -958,7 +960,7 @@ class GenericTask(Task):
 
         X_train, y_train = X_train_all, y_train_all
         state.groups_all = state.groups
-        if X_val is None and eval_method == "holdout":
+        if X_val is None and eval_method == "holdout" and not replay_explicit_validation:
             if split_type == "time":
                 assert not self.is_ts_forecast(), "For a TS forecast task, this code should never be called"
 

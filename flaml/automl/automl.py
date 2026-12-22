@@ -547,7 +547,7 @@ class AutoML(BaseEstimator):
         self._state = AutoMLState()
         self._state.learner_classes = {}
         self._settings = settings
-        self._split_overrides = settings.keys() & {"split_ratio", "auto_augment", "allow_label_overlap"}
+        self._split_overrides = settings.keys() & {"split_ratio", "n_splits", "auto_augment", "allow_label_overlap"}
         self._automl_user_configurations = settings.copy()
         if "fit_kwargs_by_estimator" in self._automl_user_configurations:
             self._automl_user_configurations["fit_kwargs_by_estimator"] = {
@@ -1362,7 +1362,7 @@ class AutoML(BaseEstimator):
         if eval_method == "auto":
             eval_method = recorded.get("eval_method", eval_method)
         split_ratio = split_setting("split_ratio", split_ratio)
-        n_splits = n_splits or self._settings.get("n_splits")
+        n_splits = split_setting("n_splits", n_splits)
         split_type = split_type or self._settings.get("split_type")
         if split_type == "auto":
             split_type = recorded.get("split_type", split_type)
@@ -1462,7 +1462,10 @@ class AutoML(BaseEstimator):
             if task.is_ts_forecast() and eval_method == "auto" and not explicit_validation:
                 eval_method = "holdout" if best.sample_size < len(self._y_train_all) else "cv"
             eval_method = self._decide_eval_method(eval_method, time_budget)
-            self._prepare_data(eval_method, split_ratio, n_splits)
+            if recorded.get("explicit_validation") and eval_method == "holdout":
+                self._prepare_data(eval_method, split_ratio, n_splits, replay_explicit_validation=True)
+            else:
+                self._prepare_data(eval_method, split_ratio, n_splits)
             if recorded and sample_size is not None and sample_size > self._state.data_size[0]:
                 raise ValueError(
                     f"Logged sample size {sample_size} exceeds the rebuilt training partition "
@@ -2063,7 +2066,7 @@ class AutoML(BaseEstimator):
         """
         return self._metric_constraints
 
-    def _prepare_data(self, eval_method, split_ratio, n_splits):
+    def _prepare_data(self, eval_method, split_ratio, n_splits, **kwargs):
         self._state.task.prepare_data(
             self._state,
             self._X_train_all,
@@ -2076,6 +2079,7 @@ class AutoML(BaseEstimator):
             self._df,
             self._sample_weight_full,
             self._allow_label_overlap,
+            **kwargs,
         )
         self.data_size_full = self._state.data_size_full
 
@@ -2795,6 +2799,7 @@ class AutoML(BaseEstimator):
         } or min_sample_size
         self._min_sample_size_input = min_sample_size
         self._explicit_validation = X_val is not None
+        self._n_splits = n_splits
         self._prepare_data(eval_method, split_ratio, n_splits)
 
         # infer the signature of the input/output data
@@ -3148,11 +3153,11 @@ class AutoML(BaseEstimator):
                 if key in seen:
                     yield None
                     continue
-                seen.add(key)
                 if not all(self._fixed_spark_fits_memory(dict(point, FLAML_sample_size=n)) for n in sizes):
                     logger.warning("Rejected fixed Spark configuration exceeding mem_thres=%s", self._mem_thres)
                     yield None
                     continue
+                seen.add(key)
                 yield point
 
         # Relax defaults first, but keep every explicit choice until each start has had a turn.
@@ -3421,13 +3426,13 @@ class AutoML(BaseEstimator):
                     training_info["training_end_time"] = pd.Timestamp(
                         dataset.train_data[dataset.time_col].iloc[-1]
                     ).isoformat()
-            elif (
-                self._has_fixed_spark_learner() and not self._explicit_validation and isinstance(self._split_type, str)
-            ):
+            elif self._has_fixed_spark_learner() and isinstance(self._split_type, str):
                 training_info = {
                     "eval_method": self._state.eval_method,
                     "split_type": self._split_type,
                     "split_ratio": self.split_ratio,
+                    "n_splits": self._n_splits,
+                    "explicit_validation": self._explicit_validation,
                     "auto_augment": self._auto_augment,
                     "allow_label_overlap": self._allow_label_overlap
                     and getattr(self._state.task, "_resampler", None) is None,
