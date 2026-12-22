@@ -213,7 +213,18 @@ class _FixedSparkSearch(Searcher):
         self._running.discard(trial_id)
 
 
-def size(learner_classes: dict, config: dict) -> float:
+def _learner_size(learner_class, config, resampling):
+    if resampling and "FLAML_sample_size" in config:
+        from flaml.automl.model import RandomForestEstimator
+
+        # Resampling can grow the partition beyond its pre-resampling row count.
+        if getattr(learner_class.size, "__func__", None) is RandomForestEstimator.size.__func__:
+            config = config.copy()
+            config.pop("FLAML_sample_size")
+    return learner_class.size(config)
+
+
+def size(learner_classes: dict, config: dict, *, resampling=False) -> float:
     """Size function.
 
     Returns:
@@ -223,7 +234,7 @@ def size(learner_classes: dict, config: dict) -> float:
     config.pop("_choice_", None)
     estimator = config["learner"]
     learner_class = learner_classes.get(estimator)
-    return learner_class.size(config)
+    return _learner_size(learner_class, config, resampling)
 
 
 # metrics that sklearn only computes for binary targets
@@ -536,6 +547,7 @@ class AutoML(BaseEstimator):
         self._state = AutoMLState()
         self._state.learner_classes = {}
         self._settings = settings
+        self._split_overrides = settings.keys() & {"split_ratio", "auto_augment", "allow_label_overlap"}
         self._automl_user_configurations = settings.copy()
         if "fit_kwargs_by_estimator" in self._automl_user_configurations:
             self._automl_user_configurations["fit_kwargs_by_estimator"] = {
@@ -1204,6 +1216,7 @@ class AutoML(BaseEstimator):
         fit_kwargs_by_estimator=None,
         *,
         resampler=None,
+        allow_label_overlap=None,
         **fit_kwargs,
     ):
         """Retrain from log file.
@@ -1261,8 +1274,10 @@ class AutoML(BaseEstimator):
                 be retrained. By default `record_id = -1` which means this will be
                 ignored. `record_id = 0` corresponds to the first trial, and
                 when `record_id >= 0`, `time_budget` will be ignored.
-            auto_augment: boolean, default=True | Whether to automatically
-                augment rare classes.
+            auto_augment: Whether to augment rare classes. Defaults to the logged
+                split setting when replaying a fixed Spark search.
+            allow_label_overlap: Whether to allow overlap when recovering missing
+                labels. An explicit value overrides the logged split setting.
             resampler: object, default=None | An imbalanced-learn-compatible resampler
                 to apply before retraining. It must be cloneable via `sklearn.base.clone`
                 and expose `fit_resample(X, y) -> (X, y)`.
@@ -1335,15 +1350,23 @@ class AutoML(BaseEstimator):
             task = task_factory(task)
 
         recorded = getattr(best, "training_info", {}) if not train_full and not task.is_ts_forecast() else {}
+
+        def split_setting(name, override):
+            if override is not None:
+                return override
+            if name in getattr(self, "_split_overrides", ()):
+                return self._settings[name]
+            return recorded.get(name, self._settings.get(name))
+
         eval_method = eval_method or self._settings.get("eval_method")
         if eval_method == "auto":
             eval_method = recorded.get("eval_method", eval_method)
-        split_ratio = split_ratio or recorded.get("split_ratio", self._settings.get("split_ratio"))
+        split_ratio = split_setting("split_ratio", split_ratio)
         n_splits = n_splits or self._settings.get("n_splits")
         split_type = split_type or self._settings.get("split_type")
         if split_type == "auto":
             split_type = recorded.get("split_type", split_type)
-        auto_augment = self._settings.get("auto_augment") if auto_augment is None else auto_augment
+        auto_augment = split_setting("auto_augment", auto_augment)
         resampler = self._settings.get("resampler") if resampler is None else resampler
         if resampler is not None:
             auto_augment = False
@@ -1400,7 +1423,7 @@ class AutoML(BaseEstimator):
         )
         self.modelcount = 0
         self._auto_augment = auto_augment
-        self._allow_label_overlap = self._settings.get("allow_label_overlap", True)
+        self._allow_label_overlap = split_setting("allow_label_overlap", allow_label_overlap)
         training_info = getattr(best, "training_info", None)
         explicit_validation = (
             isinstance(self._state.X_val, TimeSeriesDataset)
@@ -1988,7 +2011,8 @@ class AutoML(BaseEstimator):
             estimator = config["learner"]
             config.pop("_choice_", None)
             # check memory constraints before training
-            if states[estimator].learner_class.size(config) <= mem_res:
+            resampling = getattr(state.task, "_resampler", None) is not None
+            if _learner_size(states[estimator].learner_class, config, resampling) <= mem_res:
                 del config["learner"]
                 result = AutoMLState._compute_with_config_base(
                     config, state=state, estimator=estimator, is_report=is_report
@@ -3085,6 +3109,10 @@ class AutoML(BaseEstimator):
             and self._search_states[self.estimator_list[0]].fixed_spark
         )
 
+    def _fixed_spark_fits_memory(self, config):
+        resampling = getattr(self._state.task, "_resampler", None) is not None
+        return size(self._state.learner_classes, config, resampling=resampling) <= self._mem_thres
+
     def _fixed_spark_points(self, candidates, *, direct=False):
         from flaml.automl.model import RandomForestEstimator
 
@@ -3107,10 +3135,7 @@ class AutoML(BaseEstimator):
                     yield None
                     continue
                 seen.add(key)
-                if not all(
-                    size(self._state.learner_classes, dict(point, FLAML_sample_size=n)) <= self._mem_thres
-                    for n in sizes
-                ):
+                if not all(self._fixed_spark_fits_memory(dict(point, FLAML_sample_size=n)) for n in sizes):
                     logger.warning("Rejected fixed Spark configuration exceeding mem_thres=%s", self._mem_thres)
                     yield None
                     continue
@@ -3148,7 +3173,7 @@ class AutoML(BaseEstimator):
         if self._state.retrain_final and iteration and trained.params.get(iteration):
             refit = dict(config, FLAML_sample_size=self.data_size_full)
             refit[iteration] = trained.params[iteration]
-            if not size(self._state.learner_classes, refit) <= self._mem_thres:
+            if not self._fixed_spark_fits_memory(refit):
                 logger.warning("Rejected fixed Spark result exceeding mem_thres=%s at refit", self._mem_thres)
                 result["val_loss"] = np.inf
                 return
@@ -3232,6 +3257,9 @@ class AutoML(BaseEstimator):
                     )
             else:
                 min_resource_all_estimator = min_resource
+            estimate_size = partial(
+                size, self._state.learner_classes, resampling=getattr(self._state.task, "_resampler", None) is not None
+            )
             search_alg = SearchAlgo(
                 metric="val_loss",
                 space=space,
@@ -3241,7 +3269,7 @@ class AutoML(BaseEstimator):
                 resource_attr=self.resource_attr,
                 min_resource=min_resource_all_estimator,
                 max_resource=self.max_resource,
-                config_constraints=[(partial(size, self._state.learner_classes), "<=", self._mem_thres)],
+                config_constraints=[(estimate_size, "<=", self._mem_thres)],
                 metric_constraints=self.metric_constraints,
                 seed=self._seed,
                 time_budget_s=time_budget_s,
@@ -3388,6 +3416,9 @@ class AutoML(BaseEstimator):
                     "eval_method": self._state.eval_method,
                     "split_type": self._split_type,
                     "split_ratio": self.split_ratio,
+                    "auto_augment": self._auto_augment,
+                    "allow_label_overlap": self._allow_label_overlap
+                    and getattr(self._state.task, "_resampler", None) is None,
                 }
             self._training_log.append(
                 self._iter_per_learner[estimator],
@@ -3499,6 +3530,9 @@ class AutoML(BaseEstimator):
                     min(budget_left, self._state.train_time_limit or np.inf) if self._state.time_budget >= 0 else None
                 )
                 if self._hpo_method in ("bs", "cfo", "grid", "cfocat", "random"):
+                    estimate_size = learner_class.size
+                    if getattr(self._state.task, "_resampler", None) is not None:
+                        estimate_size = partial(_learner_size, learner_class, resampling=True)
                     algo = SearchAlgo(
                         metric="val_loss",
                         mode="min",
@@ -3509,7 +3543,7 @@ class AutoML(BaseEstimator):
                         resource_attr=resource_attr,
                         min_resource=min_resource,
                         max_resource=max_resource,
-                        config_constraints=[(learner_class.size, "<=", self._mem_thres)],
+                        config_constraints=[(estimate_size, "<=", self._mem_thres)],
                         metric_constraints=self.metric_constraints,
                         seed=self._seed,
                         allow_empty_config=True,
@@ -3709,7 +3743,7 @@ class AutoML(BaseEstimator):
         if not self._retrain_in_budget or not self._has_fixed_spark_learner():
             return False
         config = dict(self._selected.best_config, learner=self._best_estimator, FLAML_sample_size=self.data_size_full)
-        if not size(self._state.learner_classes, config) <= self._mem_thres:
+        if not self._fixed_spark_fits_memory(config):
             logger.warning("Skipping budgeted Spark refit exceeding mem_thres=%s", self._mem_thres)
             return False
         return True

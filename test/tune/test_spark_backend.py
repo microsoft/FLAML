@@ -766,6 +766,7 @@ def test_fixed_spark_starts_below_budget(spark_backend, fixed_forest, points, ex
 
 def test_fixed_spark_point_preparation_respects_deadline_and_nan():
     automl = AutoML()
+    automl._state.task = SimpleNamespace()
     automl._state.learner_classes["fixed"] = Mock(size=Mock(return_value=1))
     automl._mem_thres = 2
     automl._max_iter = 2
@@ -973,7 +974,8 @@ def test_fixed_spark_tree_memory_defaults():
     )
 
 
-def test_fixed_spark_warm_start_excludes_validation_rows(spark_backend, tmp_path):
+@pytest.mark.parametrize("split_type", ["group", "stratified"])
+def test_fixed_spark_warm_start_excludes_validation_rows(spark_backend, tmp_path, split_type):
     from flaml.automl.model import RandomForestEstimator
 
     seen = []
@@ -991,7 +993,9 @@ def test_fixed_spark_warm_start_excludes_validation_rows(spark_backend, tmp_path
     X[:, 0] = np.arange(len(X))
     automl = AutoML(mlflow_logging=False)
     automl.add_learner(learner_name="fixed", learner_class=DefaultForest)
-    groups = np.arange(len(y)) % 10
+    groups = np.arange(len(y)) % 10 if split_type == "group" else None
+    if groups is None:
+        y = (np.arange(len(y)) < 10).astype(int)
     log = str(tmp_path / "holdout.log")
     automl.fit(
         X,
@@ -1001,7 +1005,9 @@ def test_fixed_spark_warm_start_excludes_validation_rows(spark_backend, tmp_path
         eval_method="holdout",
         split_ratio=0.1,
         groups=groups,
-        split_type="group",
+        split_type=split_type,
+        auto_augment=False,
+        allow_label_overlap=False,
         log_file_name=log,
         starting_points={"fixed": {"FLAML_sample_size": np.uint8(200), "max_depth": None}},
         keep_search_state=True,
@@ -1021,6 +1027,49 @@ def test_fixed_spark_warm_start_excludes_validation_rows(spark_backend, tmp_path
     restored.add_learner(learner_name="fixed", learner_class=DefaultForest)
     restored.retrain_from_log(log, X_train=X, y_train=y, groups=groups, task="classification", n_jobs=1)
     assert len(seen) == 2 and seen[0] == seen[1]
+    assert not restored._allow_label_overlap
+    if groups is None:
+        override = AutoML(mlflow_logging=False)
+        override.add_learner(learner_name="fixed", learner_class=DefaultForest)
+        override.retrain_from_log(
+            log, X_train=X, y_train=y, task="classification", n_jobs=1, auto_augment=True, allow_label_overlap=True
+        )
+        assert override._allow_label_overlap and seen[2] != seen[0]
+
+
+@pytest.mark.parametrize("max_iter", [1, 2])
+def test_fixed_spark_oversampling_does_not_cap_forest_leaves(spark_backend, max_iter):
+    from test.automl.test_resampler import DuplicateMinorityResampler
+
+    from flaml.automl.model import RandomForestEstimator
+
+    class Forest(RandomForestEstimator):
+        @classmethod
+        def search_space(cls, **kwargs):
+            return {}
+
+    X, y = make_classification(n_samples=100, n_features=6, weights=[0.9, 0.1], random_state=41)
+    automl = AutoML(mlflow_logging=False)
+    automl.add_learner(learner_name="fixed", learner_class=Forest)
+    config = {"max_leaf_nodes": 256, "n_estimators": 4}
+    limit = Forest.size(dict(config, FLAML_sample_size=100))
+    assert limit < Forest.size(config)
+    automl.fit(
+        X,
+        y,
+        task="classification",
+        estimator_list=["fixed"],
+        eval_method="holdout",
+        starting_points={"fixed": config},
+        resampler=DuplicateMinorityResampler(),
+        mem_thres=limit,
+        max_iter=max_iter,
+        n_jobs=1,
+        use_spark=True,
+        n_concurrent_trials=2,
+        verbose=0,
+    )
+    assert automl.model is None
 
 
 def test_fixed_spark_effective_points_and_reuse(spark_backend, fixed_forest):

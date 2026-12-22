@@ -197,7 +197,10 @@ jobs:
             required+=(
               test/tune/test_spark_backend.py::test_spark_trial_limit_stops_before_filling_unused_worker_slots
               test/tune/test_spark_backend.py::test_fixed_spark_point_preparation_respects_deadline_and_nan
-              test/tune/test_spark_backend.py::test_fixed_spark_warm_start_excludes_validation_rows
+              "test/tune/test_spark_backend.py::test_fixed_spark_warm_start_excludes_validation_rows[group]"
+              "test/tune/test_spark_backend.py::test_fixed_spark_warm_start_excludes_validation_rows[stratified]"
+              "test/tune/test_spark_backend.py::test_fixed_spark_oversampling_does_not_cap_forest_leaves[1]"
+              "test/tune/test_spark_backend.py::test_fixed_spark_oversampling_does_not_cap_forest_leaves[2]"
               test/tune/test_spark_backend.py::test_fixed_spark_tree_memory_defaults
               test/tune/test_spark_backend.py::test_spark_releases_trials_when_logging_reserve_exhausts_budget
               "test/tune/test_spark_backend.py::test_fixed_spark_direct_forest[RandomForestEstimator]"
