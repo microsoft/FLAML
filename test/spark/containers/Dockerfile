@@ -32,7 +32,7 @@ COPY flaml ./flaml
 RUN python -m pip install --no-cache-dir --upgrade pip wheel "setuptools<82" \
     && case "$(python -c 'import platform; print(platform.python_version())')" in \
     3.15.*) \
-        python -m pip install --no-cache-dir -e ".[automl,spark]" "pyspark==${SPARK_VERSION}" \
+        python -m pip install --no-cache-dir -e ".[automl,blendsearch,spark]" "pyspark==${SPARK_VERSION}" \
             "mlflow-skinny==2.22.1" rgf-python pytest pytest-rerunfailures coverage psutil ;; \
     *) \
         python -m pip install --no-cache-dir torch torchvision --index-url https://download.pytorch.org/whl/cpu \

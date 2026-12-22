@@ -317,6 +317,12 @@ def test_container_registration_wait_requires_distinct_alive_workers(monkeypatch
 @pytest.mark.parametrize("python_version", [(3, 10), (3, 11), (3, 12), (3, 13), (3, 14), (3, 15)])
 @pytest.mark.parametrize("has_catboost", [False, True])
 def test_ensemble_is_not_skipped_on_supported_python(monkeypatch, spark_dependencies, python_version, has_catboost):
+    monkeypatch.setitem(sys.modules, "sklearn.ensemble", SimpleNamespace(StackingClassifier=SimpleNamespace))
+    monkeypatch.setitem(sys.modules, "rgf.sklearn", SimpleNamespace(RGFClassifier=SimpleNamespace))
+    automl = spark_dependencies.automl.return_value
+    automl.model = SimpleNamespace(final_estimator_=SimpleNamespace(estimator=SimpleNamespace()))
+    automl.predict.return_value = [0, 1, 2]
+    spark_dependencies.datasets.load_wine.return_value = ([1, 2, 3], [0, 1, 2])
     monkeypatch.setattr(conftest, "CatBoostClassifier", Mock() if has_catboost else None)
     with monkeypatch.context() as version_patch:
         version_patch.setattr(sys, "version_info", (*python_version, 0, "final", 0))
@@ -330,7 +336,6 @@ def test_ensemble_is_not_skipped_on_supported_python(monkeypatch, spark_dependen
     assert not result.failures
     assert not result.skipped
     spark_dependencies.automl.assert_called_once_with()
-    automl = spark_dependencies.automl.return_value
     automl.add_learner.assert_called_once_with(learner_name="RGF", learner_class=spark_dependencies.learner)
     automl.fit.assert_called_once()
     settings = automl.fit.call_args.kwargs
@@ -339,9 +344,12 @@ def test_ensemble_is_not_skipped_on_supported_python(monkeypatch, spark_dependen
     assert settings["use_spark"] is True
     assert settings["n_concurrent_trials"] == 2
     assert settings["estimator_list"] == (["rf", "xgboost", "catboost"] if has_catboost else ["rf", "xgboost"])
+    assert settings["max_iter"] == len(settings["estimator_list"])
+    assert set(settings["starting_points"]) == set(settings["estimator_list"])
     assert settings["ensemble"] == {
         "final_estimator": spark_dependencies.learner.return_value,
         "passthrough": False,
+        "n_jobs": 1,
     }
 
 

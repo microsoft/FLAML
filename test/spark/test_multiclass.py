@@ -48,27 +48,32 @@ class TestMultiClass(unittest.TestCase):
         "Please run pytest in the root directory of FLAML, i.e., the directory that contains the setup.py file",
     )
     def test_custom_learner(self):
-        automl = AutoML()
-        automl.add_learner(learner_name="RGF", learner_class=MyRegularizedGreedyForest)
-        X_train, y_train = load_wine(return_X_y=True)
-        settings = {
-            "time_budget": 8,  # total running time in seconds
-            "estimator_list": ["RGF", "lgbm", "rf", "xgboost"],
-            "task": "classification",  # task type
-            "sample": True,  # whether to subsample training data
-            "log_file_name": "test/wine.log",
-            "log_training_metric": True,  # whether to log training metric
-            "n_jobs": 1,
-            "n_concurrent_trials": 2,
-            "use_spark": True,
-            "verbose": 4,
-        }
-        automl.fit(X_train=X_train, y_train=y_train, **settings)
-        # print the best model found for RGF
-        print(automl.best_model_for_estimator("RGF"))
+        from unittest.mock import patch
 
-        MyRegularizedGreedyForest.search_space = lambda data_size, task: {}
-        automl.fit(X_train=X_train, y_train=y_train, **settings)
+        from rgf.sklearn import RGFClassifier
+
+        X_train, y_train = load_wine(return_X_y=True)
+
+        def fit_and_check():
+            automl = AutoML()
+            automl.add_learner(learner_name="RGF", learner_class=MyRegularizedGreedyForest)
+            automl.fit(
+                X_train=X_train,
+                y_train=y_train,
+                estimator_list=["RGF"],
+                task="classification",
+                max_iter=2,
+                n_jobs=1,
+                n_concurrent_trials=2,
+                use_spark=True,
+            )
+            self.assertEqual(automl.best_estimator, "RGF")
+            self.assertIsInstance(automl.model.estimator, RGFClassifier)
+            self.assertEqual(len(automl.predict(X_train[:3])), 3)
+
+        fit_and_check()
+        with patch.object(MyRegularizedGreedyForest, "search_space", staticmethod(lambda **kwargs: {})):
+            fit_and_check()
 
     @unittest.skipIf(
         skip_my_learner,
