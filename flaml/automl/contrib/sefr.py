@@ -225,6 +225,27 @@ def _fit_binary(margins, is_positive, sample_weight, scale, bias):
     return float(theta[0] * scale), np.array([theta[1]])
 
 
+def _summed_duplicates(X):
+    """Validated ``X`` with each stored feature in a single entry.
+
+    A CSR row may store one feature as several entries; its value is their sum, and
+    the column maxima, the clip in ``_scale`` and a dense copy all use that sum.
+    Finite entries can sum to infinity, which validation does not see and which
+    would turn the spread and the scaled values into NaN, so the sums are checked
+    here. Duplicates are summed on a private copy; canonical input is returned as is.
+    """
+    if not issparse(X) or X.has_canonical_format:
+        return X
+    X = X.copy()
+    X.sum_duplicates()
+    if not np.all(np.isfinite(X.data)):
+        raise ValueError(
+            "Input X has duplicate sparse entries whose sum overflows float64. "
+            "Rescale the affected features so that each feature's total is finite."
+        )
+    return X
+
+
 def _min_value(X):
     if issparse(X):
         return X.data.min() if X.nnz else 0.0
@@ -393,10 +414,9 @@ class SEFRClassifier(ClassifierMixin, SKLearnBaseEstimator):
         if issparse(X):
             # divide each stored entry by its column's spread: this keeps X sparse, and
             # unlike multiplying by 1 / spread it cannot overflow for a tiny spread.
-            # Duplicate entries are summed first so the clip sees the feature's value,
-            # as the column maximum in _fit_scaler and a dense row do.
+            # fit and decision_function have already summed duplicate entries
+            # (_summed_duplicates), so the clip sees each feature's value.
             X = X.tocsr(copy=True)
-            X.sum_duplicates()
             # gather the spreads a block of entries at a time, so the only temporary
             # is a block, not another array as long as X.data
             for start in range(0, X.nnz, _CHUNK_ENTRIES):
@@ -554,6 +574,7 @@ class SEFRClassifier(ClassifierMixin, SKLearnBaseEstimator):
 
     def _fit(self, X, y, sample_weight):
         X, y = _validate_data(self, X=X, y=y, accept_sparse="csr", dtype=np.float64)
+        X = _summed_duplicates(X)
         check_classification_targets(y)
         self.classes_, y_index = np.unique(y, return_inverse=True)
         if self.classes_.size < 2:
@@ -590,7 +611,7 @@ class SEFRClassifier(ClassifierMixin, SKLearnBaseEstimator):
 
     def decision_function(self, X):
         check_is_fitted(self)
-        X = _validate_data(self, X=X, accept_sparse="csr", dtype=np.float64, reset=False)
+        X = _summed_duplicates(_validate_data(self, X=X, accept_sparse="csr", dtype=np.float64, reset=False))
         with _limit_blas(self.n_jobs):
             scores = self._raw_scores(X) - self.intercept_
         scores = scores * self.calibration_scale_ + self.calibration_bias_
@@ -647,8 +668,11 @@ class _BudgetedAdaBoostClassifier(AdaBoostClassifier):
             self._boost_start = time.time()
         elif self._deadline is not None:
             now = time.time()
-            # assume the next round takes as long as the average one so far
-            if now + (now - self._boost_start) / iboost > self._deadline:
+            # assume the next round takes as long as the average one so far. A round
+            # that would end exactly at the deadline is not started either: with a
+            # budget of 0 and a clock that has not ticked since the fit began, both
+            # sides are equal, and only the first round may run.
+            if now + (now - self._boost_start) / iboost >= self._deadline:
                 return None, None, None
         return super()._boost(iboost, X, y, sample_weight, random_state)
 

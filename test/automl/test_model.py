@@ -718,6 +718,29 @@ def test_sefr_boost_budget():
     assert fallback.params["n_estimators"] == kept
 
 
+def test_sefr_boost_budget_with_frozen_clock(monkeypatch):
+    # the round limit must not depend on the host's timer resolution: with a clock that
+    # does not tick during the fit, a budget of 0 keeps one round and a positive budget
+    # is never used up
+    import types
+
+    import flaml.automl.contrib.sefr as sefr
+
+    X, y = make_classification(n_samples=300, n_features=8, random_state=42)
+    unbudgeted = SEFRBoostEstimator(task="binary", n_estimators=10)
+    unbudgeted.fit(X, y)
+    assert len(unbudgeted.model.estimators_) > 1
+
+    monkeypatch.setattr(sefr, "time", types.SimpleNamespace(time=lambda: 1000.0))
+    zero = SEFRBoostEstimator(task="binary", n_estimators=10)
+    zero.fit(X, y, budget=0)
+    assert len(zero.model.estimators_) == 1
+    assert zero.params["n_estimators"] == 1
+    ample = SEFRBoostEstimator(task="binary", n_estimators=10)
+    ample.fit(X, y, budget=60)
+    assert len(ample.model.estimators_) == len(unbudgeted.model.estimators_)
+
+
 def test_sefr_boost_cv_folds_request_the_configured_rounds():
     # CV reuses one estimator for every fold; a fold that keeps fewer rounds must not
     # shrink the rounds the next fold asks for, and the saved count is the most kept
@@ -853,6 +876,26 @@ def test_sefr_sparse_duplicate_entries():
     np.testing.assert_allclose(model.decision_function(split), model.decision_function(sparse_canonical))
     # the caller's matrix is left as it was
     assert split.nnz == 3 and split.data.tolist() == [0.75, 0.75, 0.2]
+
+    # fitting on split entries is fitting on their sums
+    halves = scipy.sparse.csr_matrix(
+        (np.repeat(X.ravel() / 2, 2), np.tile(np.repeat([0, 1], 2), 50), np.arange(0, 201, 4)), shape=X.shape
+    )
+    np.testing.assert_allclose(SEFRClassifier().fit(halves, y).coef_, model.coef_)
+    assert halves.nnz == 200
+
+
+def test_sefr_sparse_duplicates_that_overflow():
+    # finite entries pass validation, but their sum may not be finite: that is an error,
+    # not a model with NaN coefficients
+    overflow = scipy.sparse.csr_matrix(([1e308, 1e308], [0, 0], [0, 2, 2]), shape=(2, 1))
+    with pytest.raises(ValueError, match="sum overflows"):
+        SEFRClassifier().fit(overflow, np.array([0, 1]))
+    model = SEFRClassifier().fit(scipy.sparse.csr_matrix([[0.0], [1.0]]), np.array([0, 1]))
+    with pytest.raises(ValueError, match="sum overflows"):
+        model.predict_proba(overflow)
+    # the caller's matrix is left as it was
+    assert overflow.nnz == 2 and overflow.data.tolist() == [1e308, 1e308]
 
 
 def test_sefr_sparse_scaling_memory(monkeypatch):
