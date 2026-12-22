@@ -165,6 +165,7 @@ jobs:
         if: matrix.python-version == '3.15'
         shell: bash
         run: |
+          runner=(python)
           required=()
           for feature in string category datetime; do
             for estimator in RandomForestClassifier ExtraTreesClassifier; do
@@ -172,6 +173,7 @@ jobs:
             done
           done
           if [ "${{ matrix.os }}" = "ubuntu-latest" ]; then
+            runner=(coverage run)
             required+=(
               test/automl/test_model.py::test_prep
               test/automl/test_split.py::test_groups_for_classification_task
@@ -181,7 +183,7 @@ jobs:
               test/automl/test_score.py::TestScore::test_classification
             )
           fi
-          python -m pytest -v "${required[@]}" --junitxml=mixed-estimators.xml
+          "${runner[@]}" -m pytest -v "${required[@]}" --junitxml=mixed-estimators.xml
           python - "${required[@]}" <<'PY'
           import sys
           import xml.etree.ElementTree as ET
@@ -259,10 +261,22 @@ jobs:
             runner=(coverage run)
           fi
           if [ "${{ matrix.python-version }}" = "3.15" ]; then
-            "${runner[@]}" -m pytest -v test/test_package_metadata.py \
-              test/test_spark_setup.py::test_required_spark_tests_reject_incomplete_selection \
-              test/tune/test_sample.py test/tune/test_singleton_integer.py \
+            focused=(
+              test/test_package_metadata.py
+              test/test_spark_setup.py::test_required_spark_tests_reject_incomplete_selection
+              test/tune/test_sample.py test/tune/test_singleton_integer.py
               test/tune/test_unit_quantization.py test/tune/test_zero_metric.py
+            )
+            "${runner[@]}" -m pytest -v "${focused[@]}" --junitxml=focused.xml
+            python - "${focused[@]}" <<'PY'
+          import sys
+          import xml.etree.ElementTree as ET
+
+          cases = ET.parse("focused.xml").findall(".//testcase")
+          expected = {path.split("::")[0].removesuffix(".py").replace("/", ".") for path in sys.argv[1:]}
+          passed = {case.attrib["classname"] for case in cases if case.find("skipped") is None}
+          assert not expected - passed, f"Missing Python 3.15 test modules: {expected - passed}"
+          PY
             exit 0
           fi
           "${runner[@]}" -m pytest test/ \
