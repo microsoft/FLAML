@@ -452,7 +452,7 @@ def _lexico_metric_and_mode(metric, mode, searcher, lexico_objectives, attached=
 
     The metric is the given one, else the searcher's, else the first objective. A given metric must be an
     objective or the searcher's own metric. Without a given metric, the searcher's own metric is used if it
-    is an objective, or if the searcher has run trials, which reported it; otherwise the evaluation may
+    is an objective, or if the searcher has run trials (see _has_run_trials); otherwise the evaluation may
     report only the objectives, so the first objective is used. For an objective, the mode is the
     objective's mode, and a given mode or the searcher's own mode for that metric must match it. For the
     searcher's own metric that is not an objective, the mode is the given one, else the searcher's.
@@ -765,16 +765,17 @@ def run(
             lexico_objectives of one that has them. When lexico_objectives is None, those of a given CFO or CFO
             subclass are used. With a given CFO, a given `metric` must be an objective or the searcher's own
             metric, and not "training_iteration". Without a given `metric`, the metric is the searcher's own
-            metric if it is an objective, or if the searcher has already run trials, which reported it;
-            otherwise it is the first objective, so that the evaluation only needs to report the objectives.
+            metric if it is an objective, or if the searcher has already run trials; otherwise it is the
+            first objective, so that the evaluation only needs to report the objectives.
             The same rule applies on every call. When tune.run passes its lexico_objectives
             to the searcher, the metric must be an objective: a searcher's own metric that is not one is
             replaced by the first objective. The mode of an objective is the objective's
             mode, and a given `mode` or a searcher's own mode that differs from it raises ValueError. For the
             searcher's own metric that is not an objective, the mode is the given `mode`, else the searcher's
             mode. A searcher that has already run trials raises ValueError, instead of restarting its search,
-            when this metric or mode differs from its own. Configs rejected by `config_constraints` don't
-            count as trials.
+            when this metric or mode differs from its own. A searcher counts as having run trials if it has
+            a pending trial, a trial result or a reward given with `evaluated_rewards`. Configs rejected by
+            `config_constraints` don't count.
             This dictionary shall contain the following fields of key-value pairs:
             - "metrics":  a list of optimization objectives with the orders reflecting the priorities/preferences of the
             objectives.
