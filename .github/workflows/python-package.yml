@@ -158,9 +158,9 @@ jobs:
       - name: Install Python 3.15 test dependencies
         if: matrix.python-version == '3.15'
         run: python -m pip install -e ".[autozero]" pytest pyyaml coverage "joblib>=1.6.0"
-      - name: Install Python 3.15 AutoML dependencies
+      - name: Install Python 3.15 AutoML and per-series forecasting dependencies
         if: matrix.python-version == '3.15' && matrix.os == 'ubuntu-latest'
-        run: python -m pip install -e ".[automl]"
+        run: python -m pip install -e ".[automl,ts_forecast]"
       - name: Require Python 3.15 classifier and panel coverage
         if: matrix.python-version == '3.15'
         shell: bash
@@ -176,6 +176,7 @@ jobs:
               test/automl/test_model.py::test_prep
               test/automl/test_split.py::test_groups_for_classification_task
               test/automl/test_forecast_contracts.py::test_missing_panel_default_explains_supported_alternatives
+              test/automl/test_forecast_contracts.py::test_independent_forecasts_per_series
               test/automl/test_forecast_contracts.py::test_panel_numeric_group_features_work_with_a_real_tree_estimator
               test/automl/test_score.py::TestScore::test_classification
             )

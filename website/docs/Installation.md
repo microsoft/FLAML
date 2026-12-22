@@ -105,9 +105,10 @@ because its current releases require Python below 3.15. For a single panel
 model, use Python 3.14 with the Temporal Fusion Transformer (TFT), the
 default for `ts_forecast_panel`.
 
-On Python 3.15, install `flaml[automl,forecast]`, split the data by series
-and fit a separate `ts_forecast` model for each series. This keeps lagged
-targets from one series out of another. Prophet and statsmodels remain available.
+On Python 3.15, install `flaml[automl,ts_forecast]` for Prophet and
+statsmodels without PyTorch. Split the data by series and fit a separate
+`ts_forecast` model for each series, for example with `estimator_list=["holt-winters"]`.
+This keeps lagged targets from one series out of another.
 
 - huggingface transformers
 
