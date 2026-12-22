@@ -189,6 +189,7 @@ jobs:
               test/tune/test_spark_backend.py::test_fixed_spark_warm_start_excludes_validation_rows
               test/tune/test_spark_backend.py::test_fixed_spark_tree_memory_defaults
               test/tune/test_spark_backend.py::test_spark_grid_resolves_before_memory_check
+              test/tune/test_spark_backend.py::test_fixed_spark_dispatches_before_filtering_the_rest_of_a_grid
               test/tune/test_spark_backend.py::test_fixed_spark_effective_points_and_reuse
               test/tune/test_spark_backend.py::test_fixed_spark_rechecks_fitted_refit_size
               "test/tune/test_spark_backend.py::test_fixed_spark_selection_honors_reported_limit[pred_time]"

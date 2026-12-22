@@ -17,6 +17,24 @@ except ImportError:
     parse_autofe_config = None
 
 
+def _fixed_point_key(value):
+    # A learner can interpret 1 as a count and 1.0 as a fraction.
+    if isinstance(value, dict):
+        return type(value), frozenset((_fixed_point_key(k), _fixed_point_key(v)) for k, v in value.items())
+    if isinstance(value, (list, tuple)):
+        return type(value), tuple(_fixed_point_key(item) for item in value)
+    if type(value) is np.ndarray and not value.dtype.hasobject:
+        if value.dtype.kind == "f" and np.isnan(value).any():
+            value = value.copy()
+            value[np.isnan(value)] = np.nan
+        return np.ndarray, value.dtype, value.shape, value.tobytes()
+    if isinstance(value, (float, np.floating)) and np.isnan(value):
+        return (type(value),)
+    if isinstance(value, (str, bytes, int, float, np.integer, np.floating, np.bool_)) or value is None:
+        return type(value), value
+    return object()  # Do not collapse opaque or incomparable learner parameters.
+
+
 class SearchState:
     @property
     def search_space(self):
@@ -135,12 +153,27 @@ class SearchState:
             from flaml.tune.searcher.variant_generator import parse_spec_vars
 
             domains = {name: spec["domain"] for name, spec in search_space.items() if spec.get("domain") is not None}
-            _, sampled, _ = parse_spec_vars(domains)
+            _, sampled, grids = parse_spec_vars(domains)
             self.fixed_spark = not sampled
         if self.fixed_spark:
             # Preserve complete candidates and finite grids, expanded lazily before dispatch.
             points = [starting_point] if isinstance(starting_point, dict) else starting_point
-            starting_point = [{**normalize_starting_point(point), **domains} for point in points or [{}]]
+            preferred = []
+            remaining = []
+            for point in points or [{}]:
+                point = normalize_starting_point(point)
+                candidate = {**point, **domains}
+                remaining.append(candidate)
+                overrides = {}
+                for path, grid in grids:
+                    if len(path) != 1 or path[0] not in point:
+                        continue
+                    key = _fixed_point_key(point[path[0]])
+                    if any(_fixed_point_key(option) == key for option in grid.categories):
+                        overrides[path[0]] = point[path[0]]
+                if overrides:
+                    preferred.append({**candidate, **overrides})
+            starting_point = preferred + remaining
         elif isinstance(starting_point, dict):
             starting_point = normalize_starting_point(starting_point)
             if max_iter > 1 and not self.valid_starting_point(starting_point, search_space):

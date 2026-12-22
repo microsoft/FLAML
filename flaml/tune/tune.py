@@ -1201,6 +1201,11 @@ def run(
                             if trial_next:
                                 num_trials += 1
                             else:
+                                if getattr(configured_searcher, "exhausted", False) is True or (
+                                    _runner.running_trials
+                                    and getattr(configured_searcher, "allow_partial_batch", False) is True
+                                ):
+                                    break
                                 num_failures += 1  # break with upperbound_num_failures consecutive failures
                                 logger.debug(f"consecutive failures is {num_failures}")
                                 if num_failures >= upperbound_num_failures:
@@ -1210,6 +1215,8 @@ def run(
                             time_budget_s -= automl_info[0] * len(trials_to_run)
                             logger.debug(f"Remaining time budget with mlflow log latency: {time_budget_s} seconds.")
                         if not trials_to_run:
+                            if getattr(configured_searcher, "exhausted", False) is True:
+                                break
                             logger.warning(f"fail to sample a trial for {max_failure} times in a row, stopping.")
                             kusto_logger.warning(f"fail to sample a trial for {max_failure} times in a row, stopping.")
                             break

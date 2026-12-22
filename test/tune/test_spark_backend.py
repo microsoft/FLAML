@@ -758,10 +758,10 @@ def test_fixed_spark_point_preparation_respects_deadline_and_nan():
     points = [{"learner": "fixed", "missing": float("nan"), "weights": np.array([np.nan])} for _ in range(2)]
     points.append({"learner": "fixed", "missing": 0})
     with patch("flaml.automl.automl.time", time=Mock(side_effect=[1, 2, 3])):
-        selected = automl._fixed_spark_points(points)
+        selected = [point for point in automl._fixed_spark_points(points) if point is not None]
     assert len(selected) == 2 and selected[-1]["missing"] == 0
     with patch("flaml.automl.automl.time", time=Mock(side_effect=[1, 11])):
-        assert len(automl._fixed_spark_points(points)) == 1
+        assert len(list(automl._fixed_spark_points(points))) == 1
 
 
 def test_spark_grid_resolves_before_memory_check(spark_backend, fixed_forest):
@@ -774,7 +774,14 @@ def test_spark_grid_resolves_before_memory_check(spark_backend, fixed_forest):
         task="classification",
         estimator_list=["fixed"],
         eval_method="holdout",
-        custom_hp={"fixed": {"max_depth": {"domain": {"grid_search": [1, 3]}}}},
+        custom_hp={
+            "fixed": {
+                "max_depth": {"domain": {"grid_search": [1, 2, 3]}},
+                "n_estimators": {"domain": 4},
+                "max_features": {"domain": {"grid_search": [1]}},
+            }
+        },
+        starting_points={"fixed": {"max_depth": 3, "n_estimators": 7, "max_features": 1.0}},
         retrain_full=False,
         max_iter=2,
         n_jobs=1,
@@ -783,6 +790,43 @@ def test_spark_grid_resolves_before_memory_check(spark_backend, fixed_forest):
         verbose=0,
     )
     assert sorted(depth for _, depth in fixed_forest.fits) == [1, 3]
+    assert automl.model.estimator.n_estimators == 4
+    assert automl.model.estimator.estimators_[0].max_features_ == 1
+
+
+def test_fixed_spark_dispatches_before_filtering_the_rest_of_a_grid(spark_backend, fixed_forest, monkeypatch):
+    monkeypatch.setenv("FLAML_MAX_CONCURRENT", "2")
+    checked = []
+
+    def size(config):
+        depth = config["max_depth"]
+        if depth == 3:
+            assert fixed_forest.fits, "Dispatch the first eligible point before scanning the remaining grid"
+        checked.append(depth)
+        return 3 if depth == 2 else 1
+
+    monkeypatch.setattr(fixed_forest, "size", staticmethod(size))
+    X, y = make_classification(n_samples=100, n_features=6, random_state=41)
+    automl = AutoML(mlflow_logging=False)
+    automl.add_learner(learner_name="fixed", learner_class=fixed_forest)
+    automl.fit(
+        X,
+        y,
+        task="classification",
+        estimator_list=["fixed"],
+        eval_method="holdout",
+        custom_hp={"fixed": {"max_depth": {"domain": {"grid_search": [1, 2, 3, 4]}}}},
+        mem_thres=2,
+        time_budget=30,
+        retrain_full=False,
+        max_iter=2,
+        n_jobs=1,
+        use_spark=True,
+        n_concurrent_trials=2,
+        verbose=0,
+    )
+    assert [depth for _, depth in fixed_forest.fits] == [1, 3]
+    assert 2 in checked and 4 not in checked
 
 
 def test_fixed_spark_tree_memory_defaults():
