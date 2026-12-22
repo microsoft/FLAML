@@ -335,6 +335,10 @@ class TestEnrichDataframe:
         est._model = SimpleNamespace(extra_regressors={name: {} for name in regressors})
         if user_regressors_saved:
             est.user_regressors = regressors
+        else:
+            # the constructor sets it, but unpickling a saved model doesn't call the constructor
+            del est.user_regressors
+            assert not hasattr(est, "user_regressors")
         assert getattr(est, "feature_cols", None) is None
         self._assert_rebuilds_legacy_generated_features(est)
 
@@ -392,6 +396,21 @@ class TestEnrichDataset:
         assert calendar == {"date_month", "date_dayofweek", "date_dayofyear"}
         assert calendar <= set(result.time_varying_known_reals)
         assert not calendar & set(result.time_varying_known_categoricals)
+
+    @pytest.mark.parametrize("fourier_time, target", [(False, "date_month"), (True, "date_month_sin")])
+    def test_target_named_like_a_calendar_feature_is_not_generated(self, fourier_time, target):
+        # a test partition with only timestamps has no labels, so enrichment must not make them up
+        from flaml.automl.time_series.ts_data import TimeSeriesDataset, enrich_dataset
+
+        train = pd.DataFrame({"date": pd.date_range("2020-01-01", periods=31, freq="D"), target: 5.0})
+        test = pd.DataFrame({"date": pd.date_range("2020-02-01", periods=2, freq="D")})
+        ds = TimeSeriesDataset(train, time_col="date", target_names=target, test_data=test)
+        result = enrich_dataset(ds, fourier_degree=1, fourier_time=fourier_time)
+        assert (result.train_data[target] == 5.0).all()
+        assert target not in result.test_data.columns
+        # both partitions still get the other calendar features
+        assert set(result.train_data.columns) - {target} == set(result.test_data.columns)
+        assert len(result.test_data.columns) > 1
 
     def test_enrich_dataset(self):
         from flaml.automl.time_series.ts_data import enrich_dataset

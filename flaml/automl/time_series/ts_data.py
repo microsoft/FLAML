@@ -448,6 +448,9 @@ def enrich_dataset(
     reserved_columns=(),
     required_columns=(),
 ) -> TimeSeriesDataset:
+    # a target is never a calendar feature, also in a test partition that doesn't have it
+    reserved_columns = {*reserved_columns, *X.target_names}
+
     def enrich(df):
         return enrich_dataframe(df, fourier_degree, remove_constants, fourier_time, reserved_columns, required_columns)
 
