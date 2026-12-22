@@ -8,10 +8,17 @@ from sklearn.metrics import f1_score, r2_score
 
 try:
     from catboost import CatBoostClassifier, CatBoostRegressor, Pool
-except ImportError:  # pragma: no cover
+except ModuleNotFoundError as exc:  # pragma: no cover
+    if exc.name != "catboost":
+        raise
     CatBoostClassifier = None
     CatBoostRegressor = None
     Pool = None
+
+
+def available_estimators(*names):
+    """Keep mixed estimator tests runnable when CatBoost has no compatible wheel."""
+    return [name for name in names if name != "catboost" or CatBoostClassifier is not None]
 
 
 @pytest.fixture
