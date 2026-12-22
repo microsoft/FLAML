@@ -1361,6 +1361,7 @@ class AutoML(BaseEstimator):
         eval_method = eval_method or self._settings.get("eval_method")
         if eval_method == "auto":
             eval_method = recorded.get("eval_method", eval_method)
+        rebuild_holdout = split_ratio is not None or "split_ratio" in getattr(self, "_split_overrides", ())
         split_ratio = split_setting("split_ratio", split_ratio)
         n_splits = split_setting("n_splits", n_splits)
         split_type = split_type or self._settings.get("split_type")
@@ -1462,7 +1463,7 @@ class AutoML(BaseEstimator):
             if task.is_ts_forecast() and eval_method == "auto" and not explicit_validation:
                 eval_method = "holdout" if best.sample_size < len(self._y_train_all) else "cv"
             eval_method = self._decide_eval_method(eval_method, time_budget)
-            if recorded.get("explicit_validation") and eval_method == "holdout":
+            if recorded.get("explicit_validation") and eval_method == "holdout" and not rebuild_holdout:
                 self._prepare_data(eval_method, split_ratio, n_splits, replay_explicit_validation=True)
             else:
                 self._prepare_data(eval_method, split_ratio, n_splits)

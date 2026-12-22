@@ -1387,6 +1387,15 @@ def test_fixed_spark_starting_points_with_validation(spark_backend, fixed_forest
     assert len(seen) == 3
     for rows in seen:
         np.testing.assert_array_equal(rows, np.arange(size))
+    if retrain_full:
+        for constructor, override in [({}, {"split_ratio": 0.2}), ({"split_ratio": 0.2}, {})]:
+            replay = AutoML(mlflow_logging=False, **constructor)
+            replay.add_learner(learner_name="fixed", learner_class=OrderedForest)
+            with pytest.raises(ValueError, match="Logged sample size 200 exceeds.*160 rows"):
+                replay.retrain_from_log(
+                    log, X_train=X[:200], y_train=y[:200], task="classification", n_jobs=1, **override
+                )
+        assert len(seen) == 3
 
 
 def test_fixed_spark_array_starting_points(spark_backend, fixed_forest, monkeypatch, tmp_path):

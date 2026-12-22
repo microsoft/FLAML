@@ -912,7 +912,7 @@ class GenericTask(Task):
         )
         disjoint_autofe = getattr(self, "_autofe_enabled", False) and self.is_classification()
         if disjoint_autofe:
-            if X_val is None:
+            if X_val is None and not replay_explicit_validation:
                 _, counts = np.unique(y_train_all, return_counts=True)
                 if np.any(counts < 2):
                     raise ValueError(

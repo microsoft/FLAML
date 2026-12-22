@@ -228,6 +228,7 @@ jobs:
               "test/tune/test_spark_backend.py::test_fixed_spark_starting_points_with_validation[True]"
               test/automl/test_model.py::test_prep
               test/automl/test_split.py::test_groups_for_classification_task
+              test/fabric/test_autofe_isolation.py::test_autofe_replays_singleton_with_external_validation
               test/automl/test_forecast_contracts.py::test_missing_panel_default_explains_supported_alternatives
               test/automl/test_forecast_contracts.py::test_independent_forecasts_per_series
               test/automl/test_forecast_contracts.py::test_panel_numeric_group_features_work_with_a_real_tree_estimator
