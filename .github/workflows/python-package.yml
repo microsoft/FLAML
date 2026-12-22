@@ -178,7 +178,8 @@ jobs:
           required+=(
             test/tune/test_spark_backend.py::test_spark_grid_resolves_before_memory_check
             test/tune/test_spark_backend.py::test_fixed_spark_dispatches_before_filtering_the_rest_of_a_grid
-            test/tune/test_spark_backend.py::test_fixed_spark_partial_grid_starts
+            "test/tune/test_spark_backend.py::test_fixed_spark_partial_grid_starts[False]"
+            "test/tune/test_spark_backend.py::test_fixed_spark_partial_grid_starts[True]"
             test/tune/test_spark_backend.py::test_fixed_spark_nested_grids
             test/tune/test_spark_backend.py::test_fixed_spark_nested_start_replay
             test/tune/test_spark_backend.py::test_fixed_spark_array_starting_points

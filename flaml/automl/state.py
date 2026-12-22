@@ -82,24 +82,20 @@ def _matches_grid_option(option, value):
     return _fixed_point_key(option) == _fixed_point_key(value)
 
 
-def _preferred_grid_point(candidate, grids, point, search_space):
+def _preferred_grid_point(candidate, grids, point):
     preferred = candidate
     for path, grid in grids:
         name = path[0]
-        if name not in candidate:
+        if name not in candidate or name not in point:
             continue
-        values = [point[name]] if name in point else []
-        if "init_value" in search_space[name]:
-            values.append(search_space[name]["init_value"])
-        for value in values:
-            try:
-                for part in path[1:]:
-                    value = value[part]
-            except (KeyError, IndexError, TypeError):
-                continue
-            if any(_matches_grid_option(option, value) for option in grid.categories):
-                preferred = _replace_grid_value(preferred, path, value)
-                break
+        value = point[name]
+        try:
+            for part in path[1:]:
+                value = value[part]
+        except (KeyError, IndexError, TypeError):
+            continue
+        if any(_matches_grid_option(option, value) for option in grid.categories):
+            preferred = _replace_grid_value(preferred, path, value)
     return preferred
 
 
@@ -231,19 +227,20 @@ class SearchState:
         if self.fixed_spark:
             # Preserve complete candidates and finite grids, expanded lazily before dispatch.
             points = [starting_point] if isinstance(starting_point, dict) else starting_point
-            preferred = []
-            remaining = []
+            defaults = {name: spec["init_value"] for name, spec in search_space.items() if "init_value" in spec}
+            self.fixed_spark_starts = []
+            starting_point = []
             for point in points or [{}]:
                 point = normalize_starting_point(point)
                 candidate = {**point, **domains}
                 # AutoML supplies these arguments separately to every learner constructor.
                 candidate.pop("task", None)
                 candidate.pop("n_jobs", None)
-                remaining.append(candidate)
-                initial = _preferred_grid_point(candidate, grids, point, search_space)
-                if initial is not candidate:
-                    preferred.append(initial)
-            starting_point = preferred + remaining
+                explicit = _preferred_grid_point(candidate, grids, point)
+                _, _, open_grids = parse_spec_vars(explicit)
+                initial = _preferred_grid_point(explicit, open_grids, defaults)
+                starting_point.append(initial)
+                self.fixed_spark_starts.append((initial, explicit, candidate))
         elif isinstance(starting_point, dict):
             starting_point = normalize_starting_point(starting_point)
             if max_iter > 1 and not self.valid_starting_point(starting_point, search_space):

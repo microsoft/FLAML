@@ -1463,6 +1463,11 @@ class AutoML(BaseEstimator):
                 eval_method = "holdout" if best.sample_size < len(self._y_train_all) else "cv"
             eval_method = self._decide_eval_method(eval_method, time_budget)
             self._prepare_data(eval_method, split_ratio, n_splits)
+            if recorded and sample_size is not None and sample_size > self._state.data_size[0]:
+                raise ValueError(
+                    f"Logged sample size {sample_size} exceeds the rebuilt training partition "
+                    f"({self._state.data_size[0]} rows). Use the recorded split or set train_full=True."
+                )
         self._state.time_budget = -1
         self._state.free_mem_ratio = 0
         self._state.n_jobs = n_jobs
@@ -3113,9 +3118,15 @@ class AutoML(BaseEstimator):
         resampling = getattr(self._state.task, "_resampler", None) is not None
         return size(self._state.learner_classes, config, resampling=resampling) <= self._mem_thres
 
-    def _fixed_spark_points(self, candidates, *, direct=False):
-        from flaml.automl.model import RandomForestEstimator
+    def _fixed_spark_points(self, *, direct=False):
+        from itertools import chain
 
+        from flaml.automl.model import RandomForestEstimator
+        from flaml.tune.searcher.variant_generator import has_unresolved_values
+
+        name = self.estimator_list[0]
+        learner = self._state.learner_classes[name]
+        starts = self._search_states[name].fixed_spark_starts
         seen = set()
         rows = self.data_size_full if direct else self.min_resource or self._state.data_size[0]
         sizes = {rows}
@@ -3123,9 +3134,12 @@ class AutoML(BaseEstimator):
             sizes.add(self.data_size_full)
 
         def eligible(candidate):
-            learner = self._state.learner_classes[candidate["learner"]]
-            for config in _fixed_grid_variants(candidate):
-                point = dict(config, FLAML_sample_size=rows)
+            variants = _fixed_grid_variants(candidate)
+            while self._state.time_budget < 0 or time.time() - self._start_time_flag < self._state.time_budget:
+                config = next(variants, None)
+                if config is None:
+                    return
+                point = dict(config, learner=name, FLAML_sample_size=rows)
                 normalized = point
                 if isinstance(learner, type) and issubclass(learner, RandomForestEstimator) and "max_leaves" in point:
                     normalized = point.copy()
@@ -3141,23 +3155,21 @@ class AutoML(BaseEstimator):
                     continue
                 yield point
 
-        # Give each partial start one eligible completion before filling in its other combinations.
-        pending = [eligible(candidate) for candidate in candidates]
-        while pending:
-            remaining = []
-            for variants in pending:
-                while True:
-                    if self._state.time_budget >= 0 and time.time() - self._start_time_flag >= self._state.time_budget:
-                        return
-                    try:
-                        point = next(variants)
-                    except StopIteration:
-                        break
-                    yield point
-                    if point is not None:
-                        remaining.append(variants)
-                        break
-            pending = remaining
+        # Relax defaults first, but keep every explicit choice until each start has had a turn.
+        remaining = []
+        for initial, explicit, candidate in starts:
+            variants = eligible(explicit)
+            preferred = chain(eligible(initial), variants) if initial is not explicit else variants
+            for point in preferred:
+                yield point
+                if point is not None:
+                    break
+            if explicit is candidate:
+                remaining.append(variants)
+            elif has_unresolved_values(candidate):
+                remaining.append(eligible(candidate))
+        for variants in remaining:
+            yield from variants
 
     def _check_fixed_spark_result(self, result):
         config = result["config"].copy()
@@ -3216,7 +3228,7 @@ class AutoML(BaseEstimator):
         num_samples = self._max_iter
         hpo_method = self._hpo_method
         if fixed_learner and hpo_method in ("cfo", "grid", "bs", "optuna", "random"):
-            points = self._fixed_spark_points(self.points_to_evaluate or [space])
+            points = self._fixed_spark_points()
             search_alg = _FixedSparkSearch(points)
         elif hpo_method in ("cfo", "grid"):
             from flaml import CFO as SearchAlgo
@@ -3770,7 +3782,7 @@ class AutoML(BaseEstimator):
         if self._max_iter < 2 and self.estimator_list and self._state.retrain_final:
             # when max_iter is 1, no need to search
             if self._has_fixed_spark_learner():
-                points = self._fixed_spark_points(self.points_to_evaluate or [self.search_space], direct=True)
+                points = self._fixed_spark_points(direct=True)
                 point = next((point for point in points if point is not None), None)
                 if point is None:
                     return

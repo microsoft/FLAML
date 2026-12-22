@@ -765,6 +765,8 @@ def test_fixed_spark_starts_below_budget(spark_backend, fixed_forest, points, ex
 
 
 def test_fixed_spark_point_preparation_respects_deadline_and_nan():
+    from itertools import chain, repeat
+
     automl = AutoML()
     automl._state.task = SimpleNamespace()
     automl._state.learner_classes["fixed"] = Mock(size=Mock(return_value=1))
@@ -777,11 +779,13 @@ def test_fixed_spark_point_preparation_respects_deadline_and_nan():
     automl._start_time_flag = 0
     points = [{"learner": "fixed", "missing": float("nan"), "weights": np.array([np.nan])} for _ in range(2)]
     points.append({"learner": "fixed", "missing": 0})
+    automl.estimator_list = ["fixed"]
+    automl._search_states = {"fixed": SimpleNamespace(fixed_spark_starts=[(p, p, p) for p in points])}
     with patch("flaml.automl.automl.time", time=Mock(return_value=1)):
-        selected = [point for point in automl._fixed_spark_points(points) if point is not None]
+        selected = [point for point in automl._fixed_spark_points() if point is not None]
     assert len(selected) == 2 and selected[-1]["missing"] == 0
-    with patch("flaml.automl.automl.time", time=Mock(side_effect=[1, 11])):
-        assert len(list(automl._fixed_spark_points(points))) == 1
+    with patch("flaml.automl.automl.time", time=Mock(side_effect=chain([1], repeat(11)))):
+        assert len(list(automl._fixed_spark_points())) == 1
 
 
 def test_spark_grid_resolves_before_memory_check(spark_backend, fixed_forest):
@@ -849,10 +853,19 @@ def test_fixed_spark_dispatches_before_filtering_the_rest_of_a_grid(spark_backen
     assert 2 in checked and 4 not in checked
 
 
-def test_fixed_spark_partial_grid_starts(spark_backend, fixed_forest, monkeypatch):
+@pytest.mark.parametrize("use_default", [False, True])
+def test_fixed_spark_partial_grid_starts(spark_backend, fixed_forest, monkeypatch, use_default):
     X, y = make_classification(n_samples=100, n_features=6, random_state=41)
     automl = AutoML(mlflow_logging=False)
     automl.add_learner(learner_name="fixed", learner_class=fixed_forest)
+    space = {"n_estimators": {"domain": {"grid_search": [4, 8, 12]}}}
+    starts = [{"max_depth": 3, "n_jobs": 8}, {"max_depth": 1}]
+    if use_default:
+        space["max_depth"] = {"domain": {"grid_search": [1, 2, 3]}}
+        space["n_estimators"]["init_value"] = 4
+        starts[1]["n_estimators"] = 8
+    else:
+        starts[0]["n_estimators"] = 8
     monkeypatch.setattr(fixed_forest, "size", staticmethod(lambda c: 3 if c["n_estimators"] == 4 else 1))
     automl.fit(
         X,
@@ -860,13 +873,8 @@ def test_fixed_spark_partial_grid_starts(spark_backend, fixed_forest, monkeypatc
         task="classification",
         estimator_list=["fixed"],
         eval_method="holdout",
-        custom_hp={
-            "fixed": {
-                "max_depth": {"domain": {"grid_search": [1, 2, 3]}},
-                "n_estimators": {"domain": {"grid_search": [4, 8, 12]}},
-            }
-        },
-        starting_points={"fixed": [{"max_depth": 3, "n_jobs": 8}, {"max_depth": 1}]},
+        custom_hp={"fixed": space},
+        starting_points={"fixed": starts},
         mem_thres=2,
         retrain_full=False,
         max_iter=2,
@@ -937,6 +945,11 @@ def test_fixed_spark_nested_start_replay(spark_backend, fixed_forest, tmp_path):
     replay.add_learner(learner_name="fixed", learner_class=Forest)
     replay.retrain_from_log(log, X_train=X, y_train=y, groups=groups, task="classification", n_jobs=1)
     assert len(seen) == 3 and seen[-1] == winner
+    with pytest.raises(ValueError, match="Logged sample size 160 exceeds.*120 rows"):
+        replay.retrain_from_log(
+            log, X_train=X, y_train=y, groups=groups, task="classification", n_jobs=1, split_ratio=0.4
+        )
+    assert len(seen) == 3
 
 
 def test_fixed_spark_nested_grids():
