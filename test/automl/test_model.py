@@ -840,6 +840,41 @@ def test_sefr_sparse_tiny_spread():
     np.testing.assert_allclose(sparse.decision_function(scipy.sparse.csr_matrix(X)), dense.decision_function(X))
 
 
+def test_sefr_sparse_duplicate_entries():
+    # a CSR row may store one feature as several entries; the clip applies to their sum
+    rng = np.random.default_rng(0)
+    X = rng.random((50, 2))
+    y = (X[:, 0] > 0.5).astype(int)
+    model = SEFRClassifier().fit(scipy.sparse.csr_matrix(X), y)
+    split = scipy.sparse.csr_matrix((np.array([0.75, 0.75, 0.2]), np.array([0, 0, 1]), np.array([0, 3])), shape=(1, 2))
+    canonical = np.array([[1.5, 0.2]])
+    np.testing.assert_allclose(model.decision_function(split), model.decision_function(canonical))
+    sparse_canonical = scipy.sparse.csr_matrix(canonical)
+    np.testing.assert_allclose(model.decision_function(split), model.decision_function(sparse_canonical))
+    # the caller's matrix is left as it was
+    assert split.nnz == 3 and split.data.tolist() == [0.75, 0.75, 0.2]
+
+
+def test_sefr_sparse_scaling_memory(monkeypatch):
+    import tracemalloc
+
+    import flaml.automl.contrib.sefr as sefr
+
+    # scaling copies the matrix once; the per-entry spreads are gathered a block at a time
+    monkeypatch.setattr(sefr, "_CHUNK_ENTRIES", 10_000)
+    X = scipy.sparse.random(20000, 100, density=0.3, format="csr", random_state=0)
+    model = SEFRClassifier().fit(X, np.random.default_rng(0).integers(0, 2, 20000))
+    copy_bytes = X.data.nbytes + X.indices.nbytes + X.indptr.nbytes
+    tracemalloc.start()
+    try:
+        scaled = model._scale(X)
+        peak = tracemalloc.get_traced_memory()[1]
+    finally:
+        tracemalloc.stop()
+    assert scaled.nnz == X.nnz
+    assert peak < copy_bytes + X.data.nbytes / 4
+
+
 def test_sefr_extreme_class_costs():
     # balanced costs of a class with a tiny total weight, and a huge cost ratio, used to
     # overflow into NaN probabilities and infinite scores

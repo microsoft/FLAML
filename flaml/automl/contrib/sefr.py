@@ -392,9 +392,16 @@ class SEFRClassifier(ClassifierMixin, SKLearnBaseEstimator):
             X = X.toarray()
         if issparse(X):
             # divide each stored entry by its column's spread: this keeps X sparse, and
-            # unlike multiplying by 1 / spread it cannot overflow for a tiny spread
+            # unlike multiplying by 1 / spread it cannot overflow for a tiny spread.
+            # Duplicate entries are summed first so the clip sees the feature's value,
+            # as the column maximum in _fit_scaler and a dense row do.
             X = X.tocsr(copy=True)
-            X.data /= self.spread_[X.indices]
+            X.sum_duplicates()
+            # gather the spreads a block of entries at a time, so the only temporary
+            # is a block, not another array as long as X.data
+            for start in range(0, X.nnz, _CHUNK_ENTRIES):
+                block = slice(start, start + _CHUNK_ENTRIES)
+                X.data[block] /= self.spread_[X.indices[block]]
             np.clip(X.data, 0.0, 1.0, out=X.data)
             return X
         X = X - self.offset_ if self.offset_ is not None else X.copy()
