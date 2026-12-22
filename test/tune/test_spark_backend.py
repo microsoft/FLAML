@@ -608,6 +608,40 @@ def test_spark_scheduler_stop_preserves_siblings_and_completes_searcher_trials(s
     assert runners[0]._search_alg.on_trial_complete.call_count == 4
 
 
+def test_spark_automl_keeps_single_learner_with_empty_search_space(spark_backend):
+    from flaml.automl.model import SKLearnEstimator
+
+    class FixedForest(SKLearnEstimator):
+        def __init__(self, task="binary", **config):
+            super().__init__(task, **config)
+            self.estimator_class = RandomForestClassifier
+
+        @classmethod
+        def search_space(cls, **kwargs):
+            return {}
+
+    X, y = make_classification(n_samples=80, n_features=6, random_state=41)
+    automl = AutoML(mlflow_logging=False)
+    automl.add_learner(learner_name="fixed", learner_class=FixedForest)
+    automl.fit(
+        X,
+        y,
+        task="classification",
+        estimator_list=["fixed"],
+        eval_method="holdout",
+        max_iter=2,
+        n_jobs=1,
+        use_spark=True,
+        n_concurrent_trials=2,
+        verbose=0,
+    )
+
+    assert spark_backend
+    assert automl.best_estimator == "fixed"
+    assert isinstance(automl.model.estimator, RandomForestClassifier)
+    assert automl.predict(X[:3]).shape == (3,)
+
+
 @pytest.mark.parametrize("learner", ["rf", "extra_tree"])
 def test_automl_spark_single_worker(spark_backend, learner):
     X, y = make_classification(n_samples=80, n_features=6, random_state=41)

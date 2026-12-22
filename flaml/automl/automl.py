@@ -193,6 +193,15 @@ def _select_training_log_record(log_file_name, record_id, time_budget, train_bes
     return best, duration
 
 
+def _restore_fixed_learner(config, search_states):
+    # Parallel search can return {} when there are no tunable parameters.
+    if config == {} and len(search_states) == 1:
+        learner, state = next(iter(search_states.items()))
+        if not state.search_space:
+            return {"learner": learner}
+    return config
+
+
 def size(learner_classes: dict, config: dict) -> float:
     """Size function.
 
@@ -1952,7 +1961,7 @@ class AutoML(BaseEstimator):
             state = get_broadcast_data(state)
             is_report = get_broadcast_data(is_report)
             sample_size = config.get("FLAML_sample_size")
-            config = config.get("ml", config).copy()
+            config = _restore_fixed_learner(config.get("ml", config), states).copy()
             if sample_size:
                 config["FLAML_sample_size"] = sample_size
             estimator = config["learner"]
@@ -3176,7 +3185,9 @@ class AutoML(BaseEstimator):
             result = trial.last_result
             better = False
             if result:
-                config = result["config"]
+                config = _restore_fixed_learner(result["config"], self._search_states)
+                if config is not result["config"]:
+                    result = {**result, "config": config}
                 estimator = config.get("ml", config)["learner"]
                 search_state = self._search_states[estimator]
                 self._update_search_state(search_state, result, 0)
