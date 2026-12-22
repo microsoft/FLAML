@@ -56,6 +56,7 @@ services:
       <<: *environment
       FLAML_TEST_SPARK_MASTER: spark://master:7077
       FLAML_TEST_SPARK_WORKERS: "2"
+      FLAML_TEST_MAVEN_REPOSITORIES: ${FLAML_TEST_MAVEN_REPOSITORIES:-https://mmlspark.azureedge.net/maven}
       FLAML_TEST_SPARK_DIAGNOSTICS: /coverage
       COVERAGE_PROCESS_START: /workspace/.coveragerc
     depends_on:
