@@ -3072,7 +3072,7 @@ class AutoML(BaseEstimator):
         return (
             self._use_spark
             and len(self.estimator_list) == 1
-            and not self._search_states[self.estimator_list[0]].search_space
+            and self._search_states[self.estimator_list[0]].fixed_spark
         )
 
     def _fixed_spark_points(self, candidates, *, direct=False):
@@ -3085,6 +3085,7 @@ class AutoML(BaseEstimator):
                 break
             if self._state.time_budget >= 0 and time.time() - self._start_time_flag >= self._state.time_budget:
                 break
+            point = dict(point, FLAML_sample_size=rows)
             key = _fixed_point_key(point)
             if key in seen:
                 continue
@@ -3092,15 +3093,40 @@ class AutoML(BaseEstimator):
             sizes = {rows}
             if self._state.retrain_final:
                 sizes.add(self.data_size_full)
-            if any(
-                size(self._state.learner_classes, dict(point, FLAML_sample_size=n)) > self._mem_thres for n in sizes
+            if not all(
+                size(self._state.learner_classes, dict(point, FLAML_sample_size=n)) <= self._mem_thres for n in sizes
             ):
                 rejected += 1
                 continue
-            points.append(dict(point, FLAML_sample_size=rows))
+            points.append(point)
         if rejected:
             logger.warning("Rejected %d fixed Spark configurations exceeding mem_thres=%s", rejected, self._mem_thres)
         return points
+
+    def _check_fixed_spark_result(self, result):
+        config = result["config"].copy()
+        if not self._sample:
+            config.pop("FLAML_sample_size", None)
+        result["config"] = config
+        trained = result.get("trained_estimator")
+        iteration = getattr(trained, "ITER_HP", None)
+        if self._state.retrain_final and iteration and trained.params.get(iteration):
+            refit = dict(config, FLAML_sample_size=self.data_size_full)
+            refit[iteration] = trained.params[iteration]
+            if not size(self._state.learner_classes, refit) <= self._mem_thres:
+                logger.warning("Rejected fixed Spark result exceeding mem_thres=%s at refit", self._mem_thres)
+                result["val_loss"] = np.inf
+                return
+        metrics = result.get("metric_for_logging")
+        for name, sign, threshold in self.metric_constraints:
+            value = result.get(name)
+            if name != "pred_time" and isinstance(metrics, dict):
+                value = metrics.get(name, value)
+            if sign not in ("<=", ">=") or value is None:
+                raise ValueError(f"Invalid or missing metric constraint: {name} {sign} {threshold}")
+            if not (value <= threshold if sign == "<=" else value >= threshold):
+                result["val_loss"] = np.inf
+                return
 
     def _search_parallel(self):
         if self._use_ray is not False:
@@ -3268,16 +3294,7 @@ class AutoML(BaseEstimator):
             better = False
             if result:
                 if fixed_learner:
-                    metrics = result.get("metric_for_logging")
-                    for name, sign, threshold in self.metric_constraints:
-                        value = result.get(name)
-                        if value is None and isinstance(metrics, dict):
-                            value = metrics.get(name)
-                        if sign not in ("<=", ">=") or value is None:
-                            raise ValueError(f"Invalid or missing metric constraint: {name} {sign} {threshold}")
-                        if not (value <= threshold if sign == "<=" else value >= threshold):
-                            result["val_loss"] = np.inf
-                            break
+                    self._check_fixed_spark_result(result)
                 config = result["config"]
                 estimator = config.get("ml", config)["learner"]
                 search_state = self._search_states[estimator]

@@ -1563,8 +1563,9 @@ class LGBMEstimator(BaseEstimator):
 
     @classmethod
     def size(cls, config):
+        depth = config.get("max_depth")
         num_leaves = int(
-            round(config.get("num_leaves") or config.get("max_leaves") or 1 << config.get("max_depth", 16))
+            round(config.get("num_leaves") or config.get("max_leaves") or 1 << (16 if depth is None else depth))
         )
         n_estimators = int(round(config.get("n_estimators", cls.DEFAULT_ITER)))
         return (num_leaves * 3 + (num_leaves - 1) * 4 + 1.0) * n_estimators * 8

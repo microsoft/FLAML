@@ -187,9 +187,14 @@ jobs:
               test/tune/test_spark_backend.py::test_spark_trial_limit_stops_before_filling_unused_worker_slots
               test/tune/test_spark_backend.py::test_fixed_spark_point_preparation_respects_deadline_and_nan
               test/tune/test_spark_backend.py::test_fixed_spark_warm_start_excludes_validation_rows
-              test/tune/test_spark_backend.py::test_fixed_spark_selection_honors_prediction_limit
-              "test/tune/test_spark_backend.py::test_fixed_spark_memory_limit_includes_refit[1]"
-              "test/tune/test_spark_backend.py::test_fixed_spark_memory_limit_includes_refit[2]"
+              test/tune/test_spark_backend.py::test_fixed_spark_effective_points_and_reuse
+              test/tune/test_spark_backend.py::test_fixed_spark_rechecks_fitted_refit_size
+              "test/tune/test_spark_backend.py::test_fixed_spark_selection_honors_reported_limit[pred_time]"
+              "test/tune/test_spark_backend.py::test_fixed_spark_selection_honors_reported_limit[val_loss]"
+              "test/tune/test_spark_backend.py::test_fixed_spark_memory_limit_includes_refit[False-1]"
+              "test/tune/test_spark_backend.py::test_fixed_spark_memory_limit_includes_refit[False-2]"
+              "test/tune/test_spark_backend.py::test_fixed_spark_memory_limit_includes_refit[True-1]"
+              "test/tune/test_spark_backend.py::test_fixed_spark_memory_limit_includes_refit[True-2]"
               test/automl/test_training_log_append.py::test_training_log_validates_before_writing_or_advancing_ids
               test/tune/test_spark_backend.py::test_fixed_spark_array_starting_points
               test/tune/test_spark_backend.py::test_fixed_spark_distinguishes_integer_and_fraction

@@ -731,7 +731,7 @@ def test_fixed_spark_starts_below_budget(spark_backend, fixed_forest, points, ex
         task="classification",
         estimator_list=["fixed"],
         starting_points={"fixed": points},
-        custom_hp={"fixed": {"max_features": {"domain": None}}},
+        custom_hp={"fixed": {"max_features": {"domain": None}, "n_estimators": {"domain": 4}}},
         eval_method="holdout",
         retrain_full=False,
         max_iter=3,
@@ -742,6 +742,7 @@ def test_fixed_spark_starts_below_budget(spark_backend, fixed_forest, points, ex
     )
     assert sorted(depth for _, depth in fixed_forest.fits) == expected_depths
     assert automl.model.estimator.max_depth in expected_depths
+    assert automl.model.estimator.n_estimators == 4
 
 
 def test_fixed_spark_point_preparation_respects_deadline_and_nan():
@@ -788,7 +789,7 @@ def test_fixed_spark_warm_start_excludes_validation_rows(spark_backend):
         estimator_list=["fixed"],
         eval_method="holdout",
         split_ratio=0.1,
-        starting_points={"fixed": {"FLAML_sample_size": 200}},
+        starting_points={"fixed": {"FLAML_sample_size": 200, "max_depth": None}},
         keep_search_state=True,
         sample=True,
         retrain_full=False,
@@ -801,11 +802,80 @@ def test_fixed_spark_warm_start_excludes_validation_rows(spark_backend):
     assert len(seen) == 1 and len(seen[0]) == 180
     assert seen[0].isdisjoint(np.asarray(automl._state.X_val)[:, 0])
     assert isinstance(automl.model.estimator, RandomForestClassifier)
+    assert automl.model.estimator.max_depth is None
+
+
+def test_fixed_spark_effective_points_and_reuse(spark_backend, fixed_forest):
+    X, y = make_classification(n_samples=200, n_features=6, random_state=41)
+    points = [{"max_depth": depth, "FLAML_sample_size": rows} for depth, rows in [(1, 32), (1, 48), (3, 32)]]
+    settings = dict(
+        task="classification",
+        estimator_list=["fixed"],
+        eval_method="holdout",
+        retrain_full=False,
+        max_iter=2,
+        n_jobs=1,
+        use_spark=True,
+        n_concurrent_trials=2,
+        verbose=0,
+        custom_hp={"fixed": {"n_estimators": {"domain": 4}}},
+        hpo_method="optuna",
+    )
+    automl = AutoML(mlflow_logging=False)
+    automl.add_learner(learner_name="fixed", learner_class=fixed_forest)
+    automl.fit(X, y, starting_points={"fixed": points}, sample=True, **settings)
+    assert sorted(fixed_forest.fits) == [(32, 1), (32, 3)]
+    automl.fit(X, y, starting_points={"fixed": {"max_depth": 3}}, sample=False, **settings)
+    starts = automl.best_config_per_estimator
+    assert starts["fixed"] == {"max_depth": 3, "n_estimators": 4}
+    automl.fit(X, y, starting_points=starts, sample=False, **settings)
+    assert automl.model.estimator.max_depth == 3
+
+
+def test_fixed_spark_rechecks_fitted_refit_size(spark_backend, fixed_forest):
+    class GrowingForest(fixed_forest):
+        ITER_HP = "n_estimators"
+
+        @classmethod
+        def size(cls, config):
+            return config["n_estimators"] * config["FLAML_sample_size"]
+
+        def fit(self, X_train, y_train, **kwargs):
+            if self.params["max_depth"] == 1:
+                self.params["n_estimators"] = 10
+            return super().fit(X_train, y_train, **kwargs)
+
+    X, y = make_classification(n_samples=200, n_features=6, random_state=41)
+    automl = AutoML(mlflow_logging=False)
+    automl.add_learner(learner_name="fixed", learner_class=GrowingForest)
+    automl.fit(
+        X,
+        y,
+        task="classification",
+        estimator_list=["fixed"],
+        eval_method="holdout",
+        starting_points={"fixed": [{"max_depth": d, "n_estimators": 2} for d in (1, 2)]},
+        metric=lambda X, y, estimator, *args, **kwargs: (estimator.estimator.max_depth / 10, {}),
+        min_sample_size=32,
+        sample=True,
+        mem_thres=500,
+        retrain_full=True,
+        max_iter=2,
+        n_jobs=1,
+        use_spark=True,
+        n_concurrent_trials=2,
+        verbose=0,
+    )
+    assert automl.model.estimator.max_depth == 2
+    assert sorted(fixed_forest.fits) == [(32, 1), (32, 2), (200, 2)]
 
 
 @pytest.mark.parametrize("max_iter", [1, 2])
-def test_fixed_spark_memory_limit_includes_refit(spark_backend, fixed_forest, monkeypatch, max_iter):
-    monkeypatch.setattr(fixed_forest, "size", staticmethod(lambda config: config["FLAML_sample_size"]))
+@pytest.mark.parametrize("unknown", [False, True])
+def test_fixed_spark_memory_limit_includes_refit(spark_backend, fixed_forest, monkeypatch, max_iter, unknown):
+    monkeypatch.setattr(
+        fixed_forest, "size", staticmethod(lambda config: np.nan if unknown else config["FLAML_sample_size"])
+    )
     X, y = make_classification(n_samples=200, n_features=6, random_state=41)
     automl = AutoML(mlflow_logging=False)
     automl.add_learner(learner_name="fixed", learner_class=fixed_forest)
@@ -830,7 +900,8 @@ def test_fixed_spark_memory_limit_includes_refit(spark_backend, fixed_forest, mo
     assert any("mem_thres" in str(call) for call in warning.call_args_list)
 
 
-def test_fixed_spark_selection_honors_prediction_limit(spark_backend, fixed_forest, tmp_path):
+@pytest.mark.parametrize("metric_name", ["pred_time", "val_loss"])
+def test_fixed_spark_selection_honors_reported_limit(spark_backend, fixed_forest, tmp_path, metric_name):
     from flaml.automl.training_log import training_log_reader
 
     X, y = make_classification(n_samples=100, n_features=6, random_state=41)
@@ -845,9 +916,9 @@ def test_fixed_spark_selection_honors_prediction_limit(spark_backend, fixed_fore
         eval_method="holdout",
         starting_points={"fixed": [{"max_depth": 1}, {"max_depth": 2}]},
         metric=lambda X, y, estimator, *args, **kwargs: (
-            (0.1, {"pred_time": 0.2}) if estimator.estimator.max_depth == 1 else (0.2, {"pred_time": 0.01})
+            (0.1, {metric_name: 0.2}) if estimator.estimator.max_depth == 1 else (0.2, {metric_name: 0.01})
         ),
-        pred_time_limit=0.1,
+        metric_constraints=[(metric_name, "<=", 0.1)],
         log_file_name=log,
         log_type="all",
         retrain_full=False,

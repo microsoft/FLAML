@@ -130,14 +130,14 @@ class SearchState:
                     raise ValueError(f"AutoFE starting choices are incompatible with force mode: {invalid}")
             return point
 
-        if (
-            preserve_fixed_points
-            and isinstance(starting_point, (dict, list))
-            and all(spec["domain"] is None for spec in search_space.values())
-        ):
+        from flaml.tune.space import is_constant
+
+        domains = {name: spec["domain"] for name, spec in search_space.items() if spec.get("domain") is not None}
+        self.fixed_spark = preserve_fixed_points and is_constant(domains)
+        if self.fixed_spark:
             # With no tunable domains, these are complete candidate configurations.
             points = [starting_point] if isinstance(starting_point, dict) else starting_point
-            starting_point = [normalize_starting_point(point) for point in points]
+            starting_point = [{**normalize_starting_point(point), **domains} for point in points or [{}]]
         elif isinstance(starting_point, dict):
             starting_point = normalize_starting_point(starting_point)
             if max_iter > 1 and not self.valid_starting_point(starting_point, search_space):
