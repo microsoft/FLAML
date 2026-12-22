@@ -1,6 +1,8 @@
 """Shared score eligibility and lexicographic comparison rules."""
 
 import math
+import sys
+from decimal import Decimal
 from numbers import Number, Rational
 
 import numpy as np
@@ -21,22 +23,35 @@ def _is_valid_score(value, *, finite=True, float_finite=False):
     """Whether ``value`` is a number that can be a score: a finite one, or with ``finite=False`` any.
 
     Finiteness is checked exactly, so selecting the best trial also accepts a finite score beyond the
-    float range, such as an int of 10**400. The searchers compute with floats, so for them
-    ``float_finite`` also requires a finite float form, and such a score is skipped like inf.
+    float range, such as an int of 10**400. The searchers and the lexicographic bound compute with
+    floats, so for them ``float_finite`` checks the float form instead, which such a score doesn't have.
     """
     if not isinstance(value, Number):
         return False
     try:
-        if float_finite:
-            return math.isfinite(value)
-        return _is_finite(value) or not finite
+        return (math.isfinite(value) if float_finite else _is_finite(value)) or not finite
     except (TypeError, ValueError, OverflowError):
         return False
 
 
+def _to_float(value):
+    """``value`` as a float, where a finite one beyond the float range becomes the largest float of its sign."""
+    try:
+        number = float(value)
+    except OverflowError:
+        return sys.float_info.max if value > 0 else -sys.float_info.max
+    # float() rounds a large Decimal to inf instead of raising
+    return math.copysign(sys.float_info.max, number) if math.isinf(number) and _is_finite(value) else number
+
+
 def _minimized_objectives(result, objectives):
+    # a Decimal doesn't mix with the float tolerances
+    values = {
+        metric: float(result[metric]) if isinstance(result[metric], Decimal) else result[metric]
+        for metric in objectives["metrics"]
+    }
     return {
-        metric: -result[metric] if mode == "max" else result[metric]
+        metric: -values[metric] if mode == "max" else values[metric]
         for metric, mode in zip(objectives["metrics"], objectives["modes"])
     }
 

@@ -453,6 +453,61 @@ def test_lexicographic_analysis_honors_the_explicit_infinity_filter_override():
     assert result.get_best_trial(filter_nan_and_inf=False) is trials[0]
 
 
+@pytest.mark.parametrize("mode, best", [("min", 1), ("max", 3)])
+@pytest.mark.parametrize("tolerance", [0.01, "5%"])
+@pytest.mark.parametrize("huge", [10**400, -(10**400)], ids=["huge", "negative_huge"])
+def test_lexicographic_analysis_of_scores_that_do_not_mix_with_floats(mode, best, tolerance, huge):
+    # the tolerances are floats, which a Decimal doesn't mix with and an int beyond the float range overflows
+    from decimal import Decimal
+
+    from flaml.tune.trial_runner import SimpleTrial
+    from flaml.tune.tune import ExperimentAnalysis
+
+    trials = []
+    for index, score in enumerate([huge, Decimal("1.0"), Decimal("1.5"), Decimal("2.0")]):
+        trial = SimpleTrial({"x": index})
+        trial.update_last_result({"score": score, "cost": Decimal(1)})
+        trial.set_status("TERMINATED")
+        trials.append(trial)
+    objectives = {
+        "metrics": ["score", "cost"],
+        "modes": [mode, "min"],
+        "tolerances": {"score": tolerance, "cost": 0.0},
+        "targets": {"score": -float("inf") if mode == "min" else float("inf"), "cost": -float("inf")},
+    }
+    result = ExperimentAnalysis(trials, metric="score", mode=mode, lexico_objectives=objectives)
+    assert result.best_trial is trials[best]
+    assert result.best_result["score"] is trials[best].last_result["score"]
+    assert result.best_config == {"x": best}
+    assert result.get_best_trial(filter_nan_and_inf=False) is trials[best]
+
+
+def test_lexicographic_search_with_decimals_matches_floats():
+    from decimal import Decimal
+
+    from flaml import tune
+
+    def run(number):
+        result = tune.run(
+            lambda config: {"loss": number(str(abs(config["x"] - 0.3))), "gain": number(str(config["x"]))},
+            config={"x": tune.uniform(0, 1)},
+            low_cost_partial_config={"x": 0.1},
+            lexico_objectives={
+                "metrics": ["loss", "gain"],
+                "modes": ["min", "max"],
+                "tolerances": {"loss": "5%", "gain": 0.01},
+                "targets": {"loss": 0.0, "gain": 1.0},
+            },
+            num_samples=10,
+            mlflow_logging=False,
+            verbose=0,
+        )
+        assert isinstance(result.best_result["loss"], number)
+        return [trial.config for trial in result.trials], result.best_config
+
+    assert run(Decimal) == run(float)
+
+
 def test_blendsearch_rejects_an_invalid_global_candidate_after_seeding():
     from flaml import BlendSearch, tune
 

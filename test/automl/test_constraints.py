@@ -234,7 +234,11 @@ def test_non_finite_loss_is_never_the_best(caplog, monkeypatch):
 
 
 @pytest.mark.parametrize("metric_constraints", [None, [("n_trees", ">=", 1)]])
-@pytest.mark.parametrize("offset", [Fraction(1, 2), 10**20])
+@pytest.mark.parametrize(
+    "offset",
+    [Fraction(1, 2), 10**20, Decimal("0.5"), -(10**400)],
+    ids=["fraction", "1e20", "decimal", "int_beyond_float"],
+)
 def test_custom_loss_of_any_real_type(offset, metric_constraints):
     # a custom metric can return any real number, also one that np.isfinite rejects
     def metric(X_val, y_val, estimator, *args):
@@ -244,6 +248,79 @@ def test_custom_loss_of_any_real_type(offset, metric_constraints):
     # with a constraint that every trial satisfies, the loss is penalized by nothing and checked as is
     automl = _fit_with_metric(metric, metric_constraints, max_iter=3)
     assert automl.best_loss == offset + automl.model.estimator.n_estimators
+
+
+@pytest.mark.parametrize(
+    "better, worse", [(Decimal("0.1"), Decimal("0.2")), (-(10**400), 0.5)], ids=["decimal", "int_beyond_float"]
+)
+def test_loss_of_any_real_type_with_two_learners(better, worse):
+    # the time for the worse learner to catch up is estimated from the losses and the times, which are floats
+    def metric(X_val, y_val, estimator, *args):
+        return (better if type(estimator).__name__ == "LGBMEstimator" else worse), {}
+
+    automl = _fit_with_metric(metric, None, ["lgbm", "rf"], max_iter=6)
+    assert automl.best_estimator == "lgbm"
+    assert automl.best_loss_per_estimator == {"lgbm": better, "rf": worse}
+
+
+@pytest.mark.parametrize("target", [Decimal("0.05"), -(10**400)], ids=["decimal", "int_beyond_float"])
+def test_metric_target_of_any_real_type(target):
+    # AutoML sets its best loss as the target, and BlendSearch estimates from it when each thread catches up
+    from flaml.tune.searcher.blendsearch import BlendSearch
+
+    search = BlendSearch(metric="loss", mode="min", space={"x": tune.uniform(0, 1)}, low_cost_partial_config={"x": 0.2})
+    search.set_search_properties(metric_target=target)
+    completed = 0
+    for i in range(12):
+        config = search.suggest(f"t{i}")
+        if config is not None:
+            completed += 1
+            result = {"loss": 1.0 - i / 20, "time_total_s": 1.0 + i, "config": config}
+            search.on_trial_complete(f"t{i}", result)
+    assert completed >= 4
+    # none of the losses reaches the target
+    assert search._metric_target <= 0.05
+
+
+@pytest.mark.parametrize("searcher", ["CFO", "BlendSearch"])
+@pytest.mark.parametrize("mode", ["min", "max"])
+@pytest.mark.parametrize("threshold", [None, 1.0, 0.1], ids=["unconstrained", "satisfied", "violated"])
+def test_decimal_losses_search_like_floats(searcher, mode, threshold):
+    # the searchers compute with floats, which a Decimal doesn't mix with
+    from flaml.tune.searcher import blendsearch
+
+    def run(number):
+        search = getattr(blendsearch, searcher)(
+            metric="loss",
+            mode=mode,
+            space={"x": tune.uniform(0, 1)},
+            low_cost_partial_config={"x": 0.2},
+            **({} if threshold is None else {"metric_constraints": [("m", "<=", threshold)]}),
+        )
+        losses = [number(loss) for loss in ("0.5", "0.4", "0.6", "0.3", "0.7", "0.2")]
+        configs = []
+        for i in range(30):
+            trial_id = f"trial_{i}"
+            config = search.suggest(trial_id)
+            configs.append(config)
+            if config is None:
+                continue
+            loss = losses.pop(0)
+            result = {"loss": loss, "m": 0.5, "time_total_s": 1.0, "training_iteration": 1, "config": config}
+            search.on_trial_result(trial_id, dict(result))
+            result["training_iteration"] = 2
+            search.on_trial_complete(trial_id, result)
+            # the result keeps the reported loss for the analysis
+            assert result["loss"] is loss
+            if not losses:
+                break
+        assert not losses
+        local = [thread.obj_best1 for thread_id, thread in search._search_thread_pool.items() if thread_id]
+        # a feasible completion starts the local search
+        assert local or threshold == 0.1
+        return configs, search._metric_target, local
+
+    assert run(Decimal) == run(float)
 
 
 @pytest.mark.parametrize("searcher", ["CFO", "BlendSearch"])
@@ -527,19 +604,46 @@ def test_violation_is_exact():
     assert result["loss_lagrange"] > 1.1
 
 
-def test_penalty_keeps_the_order_of_large_violations():
-    # before a feasible trial the penalty coefficient is 1e10; violations of 49 and 39 billion
-    # stay apart instead of both hitting a cap
+def _penalized_losses(values):
+    # the penalized losses of trials with a loss of 1 and these values of m, under the constraint m <= 0
     from flaml.tune.searcher.blendsearch import CFO
 
     searcher = CFO(metric="loss", mode="min", space={"x": tune.uniform(-5, 5)}, metric_constraints=[("m", "<=", 0)])
     objectives = []
-    for i, m in enumerate([49e9, 39e9]):
+    for i, m in enumerate(values):
         config = searcher.suggest(f"t{i}")
         result = {"loss": 1.0, "m": m, "config": config}
         searcher.on_trial_complete(f"t{i}", result)
         objectives.append(result["loss_lagrange"])
-    assert np.isfinite(objectives).all() and objectives[0] > objectives[1]
+    assert np.isfinite(objectives).all()
+    return objectives
+
+
+@pytest.mark.parametrize(
+    "larger, smaller",
+    [
+        (49e9, 39e9),
+        (10**400, 10**100),
+        (Decimal("1e400"), 10**100),
+        (float("inf"), 1e100),
+        (np.float32("inf"), 1e30),
+    ],
+    ids=["billions", "int_beyond_float", "decimal_beyond_float", "inf", "float32_inf"],
+)
+def test_penalty_keeps_the_order_of_large_violations(larger, smaller):
+    # before a feasible trial the penalty coefficient is 1e10; violations of 49 and 39 billion
+    # stay apart instead of both hitting a cap, and one beyond the float range is larger than any other
+    objectives = _penalized_losses([larger, smaller])
+    assert objectives[0] > objectives[1]
+
+
+@pytest.mark.parametrize("huge", [10**400, float("inf"), 1e300], ids=["int_beyond_float", "inf", "1e300"])
+def test_huge_violation_does_not_tie_later_ones(huge):
+    # after the feasible first trial the coefficient grows with each violation, but not beyond its initial
+    # value, where the penalties of the later violations would overflow and tie
+    objectives = _penalized_losses([0, huge, 3e10, 2e10])
+    assert objectives[0] == 1.0
+    assert objectives[1] > objectives[2] > objectives[3] > 1.0
 
 
 def test_intermediate_results_are_penalized():

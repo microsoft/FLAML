@@ -50,7 +50,7 @@ from flaml.default import suggest_learner
 from flaml.fabric import is_fabric_runtime
 from flaml.fabric.logger import init_kusto_logger
 from flaml.fabric.telemetry import log_telemetry
-from flaml.tune._objectives import _is_valid_score
+from flaml.tune._objectives import _is_valid_score, _to_float
 from flaml.tune.spark.utils import check_spark, get_broadcast_data
 from flaml.version import __version__ as flaml_version
 
@@ -3891,9 +3891,11 @@ class AutoML(BaseEstimator):
                             self._state.data_size[0] / search_state.sample_size,
                         ),
                     )
-                gap = search_state.best_loss - self._state.best_loss
+                # a custom loss can be of any real type, such as Decimal, which doesn't mix with the float times
+                best_loss = _to_float(search_state.best_loss)
+                gap = best_loss - _to_float(self._state.best_loss)
                 if gap > 0 and not self._ensemble:
-                    delta_loss = (search_state.best_loss_old - search_state.best_loss) or search_state.best_loss
+                    delta_loss = (_to_float(search_state.best_loss_old) - best_loss) or best_loss
                     delta_time = (search_state.total_time_used - search_state.time_best_found_old) or 1e-10
                     speed = delta_loss / delta_time
                     if speed:

@@ -26,7 +26,7 @@ except (ImportError, AssertionError):
 import logging
 
 from .. import INCUMBENT_RESULT
-from .._objectives import _is_valid_score, _lexico_best_index
+from .._objectives import _is_valid_score, _lexico_best_index, _to_float
 from ..result import TIME_TOTAL_S
 from ..space import add_cost_to_space, define_by_run_func, indexof, normalize
 from ..trial import flatten_dict, unflatten_dict
@@ -359,7 +359,9 @@ class BlendSearch(Searcher):
                 if self._input_cost_attr == "auto" and self._time_budget_s:
                     self.cost_attr = self._ls.cost_attr = TIME_TOTAL_S
             if "metric_target" in spec:
-                self._metric_target = spec.get("metric_target")
+                # e.g. AutoML's best loss, which can be of any real type and size
+                target = spec["metric_target"]
+                self._metric_target = target if target is None else _to_float(target)
             num_samples = spec.get("num_samples")
             if num_samples is not None:
                 self._num_samples = (
@@ -502,7 +504,7 @@ class BlendSearch(Searcher):
         if self.lexico_objectives is not None:
             best = _lexico_best_index([result for _, result in eligible], self.lexico_objectives)
             return eligible[best][0] if best is not None else None
-        return min(eligible, key=lambda item: item[1][self._ls.metric] * self._ls.metric_op)[0]
+        return min(eligible, key=lambda item: self._ls._to_minimize(item[1][self._ls.metric]))[0]
 
     def _constraint_violation(self, value, sign, threshold):
         """Return the violation of ``value sign threshold`` as a positive float, or None if it holds.
@@ -510,11 +512,11 @@ class BlendSearch(Searcher):
         The bound is checked by comparing ``value`` with ``threshold`` directly, which is exact
         for any mix of int, float and other real numbers. The size of a violation is only used
         for the penalty. It is computed exactly where the numbers are rational, so float(2**60)
-        against 2**60 + 1 is a violation of 1, not 0; when it can't be represented as a finite float
-        (an overflow, or a NaN value) it is ``self.penalty``, and when it rounds to zero it is the
-        smallest positive float. A value that can't be compared with the threshold, such as a Decimal NaN,
-        violates it by ``self.penalty``, like a float NaN, and so does one whose comparison isn't a
-        Boolean, such as pd.NA.
+        against 2**60 + 1 is a violation of 1, not 0. One beyond the float range, or infinite, is the
+        largest float, so it stays the larger violation, and one that rounds to zero is the smallest
+        positive float. A NaN has no size to compare, so it counts as a violation of ``self.penalty``,
+        and so does a value that can't be compared with the threshold, such as a Decimal NaN, or whose
+        comparison isn't a Boolean, such as pd.NA.
         """
         try:
             # a scalar Boolean, so that a comparison which isn't one, such as with pd.NA, is caught here
@@ -526,15 +528,19 @@ class BlendSearch(Searcher):
         try:
             try:
                 difference = Fraction(value) - Fraction(threshold)
-            except (OverflowError, TypeError, ValueError):
+            except TypeError:
+                # not a rational type, e.g. np.float32
                 difference = value - threshold
-            violation = float(difference * (1 if sign == "<=" else -1))
-        except (OverflowError, TypeError, ValueError):
+            violation = float(difference if sign == "<=" else -difference)
+        except OverflowError:
+            # an infinite value or threshold, or a finite difference beyond the float range
+            return sys.float_info.max
+        except (TypeError, ValueError):
             return float(self.penalty)
-        if not np.isfinite(violation):
+        if np.isnan(violation):
             return float(self.penalty)
         # e.g. float(2**60) against 2**60 + 1, whose difference rounds to zero
-        return max(violation, sys.float_info.min)
+        return min(max(violation, sys.float_info.min), sys.float_info.max)
 
     def _penalized_objective(self, result, update_penalty):
         """Return the objective of a result plus its constraint penalty, and whether it is feasible.
@@ -543,7 +549,8 @@ class BlendSearch(Searcher):
         reports are penalized the same way, so that a local search doesn't take an infeasible
         intermediate result as its incumbent.
         """
-        objective = result[self._metric]
+        # the penalty is a float, which e.g. a Decimal loss doesn't mix with
+        objective = float(result[self._metric])
         satisfied = True
         for i, (metric_constraint, sign, threshold) in enumerate(self._metric_constraints):
             value = result.get(metric_constraint)
@@ -555,8 +562,10 @@ class BlendSearch(Searcher):
             # the comparison failed, so the trial is infeasible whatever the size of the penalty
             satisfied = False
             objective += self._metric_constraint_penalty[i] * violation * self._ls.metric_op
-            if update_penalty and self._metric_constraint_penalty[i] < self.penalty:
-                self._metric_constraint_penalty[i] += violation
+            if update_penalty:
+                # a huge violation doesn't push the coefficient beyond its initial value, where every later
+                # violation would overflow and tie
+                self._metric_constraint_penalty[i] = min(self._metric_constraint_penalty[i] + violation, self.penalty)
         if not _is_valid_score(objective, float_finite=True):
             # the weighted penalty can overflow even for a finite violation; the largest finite
             # objective keeps the result valid, and only ties violations that big
@@ -592,8 +601,8 @@ class BlendSearch(Searcher):
                 # update target metric if improved
                 objective = result.get(self._ls.metric)
                 valid_result = self._valid_result(result)
-                # compared directly in the direction of the mode, as subtracting the float inf
-                # placeholder fails for numbers that don't mix with floats
+                if valid_result:
+                    objective = float(objective)
                 if valid_result and (
                     objective > self._metric_target if self._ls.metric_op < 0 else objective < self._metric_target
                 ):
@@ -718,7 +727,7 @@ class BlendSearch(Searcher):
         if not self._valid_result(result):
             return False
         obj_median = np.median([thread.obj_best1 for id, thread in self._search_thread_pool.items() if id])
-        return result[self._ls.metric] * self._ls.metric_op < obj_median
+        return self._ls._to_minimize(result[self._ls.metric]) < obj_median
 
     def _clean(self, thread_id: int):
         """delete thread and increase admissible region if converged,
@@ -752,7 +761,7 @@ class BlendSearch(Searcher):
                         trial_id
                         for trial_id, r in self._candidate_start_points.items()
                         if r is not None
-                        and (not self._valid_result(r) or r[self._ls.metric] * self._ls.metric_op >= obj)
+                        and (not self._valid_result(r) or self._ls._to_minimize(r[self._ls.metric]) >= obj)
                     ]
                     # logger.info(f"remove candidate start points {worse} than {obj}")
                     for trial_id in worse:
@@ -1243,14 +1252,14 @@ class CFO(BlendSearchTuner):
                 return self._best_candidate([*self._candidate_start_points.items(), (marker, result)]) is marker
             obj_best = min(
                 (
-                    self._ls.metric_op * r[self._ls.metric]
+                    self._ls._to_minimize(r[self._ls.metric])
                     for r in self._candidate_start_points.values()
                     if self._valid_result(r)
                 ),
                 default=np.inf,
             )
 
-            return result[self._ls.metric] * self._ls.metric_op <= obj_best
+            return self._ls._to_minimize(result[self._ls.metric]) <= obj_best
         else:
             return True
 

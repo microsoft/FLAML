@@ -302,14 +302,8 @@ class FLOW2(Searcher):
         )
         if not self._valid_objective(obj):
             flow2.best_obj = None
-        elif self.lexico_objectives is not None:
-            flow2.best_obj = {}
-            for k, v in obj.items():
-                flow2.best_obj[k] = (
-                    -v if self.lexico_objectives["modes"][self.lexico_objectives["metrics"].index(k)] == "max" else v
-                )
         else:
-            flow2.best_obj = obj * self.metric_op  # minimize internally
+            flow2.best_obj = self._to_minimize(obj)
         flow2.cost_incumbent = cost
         self.seed += 1
         return flow2
@@ -504,6 +498,17 @@ class FLOW2(Searcher):
         # the search computes with floats, so a score must have a finite float form
         return all(_is_valid_score(value, float_finite=True) for value in values)
 
+    def _to_minimize(self, obj):
+        """The objective, or the dict of lexicographic objectives, to minimize internally.
+
+        It is computed with floats, because a score can be of any real type, and some, such as Decimal,
+        don't mix with floats. The result itself keeps the reported score.
+        """
+        if isinstance(obj, dict):
+            modes = dict(zip(self.lexico_objectives["metrics"], self.lexico_objectives["modes"]))
+            return {k: -float(v) if modes[k] == "max" else float(v) for k, v in obj.items()}
+        return float(obj) * self.metric_op
+
     def on_trial_complete(self, trial_id: str, result: Optional[Dict] = None, error: bool = False):
         """
         Compare with incumbent.
@@ -520,17 +525,7 @@ class FLOW2(Searcher):
                 else {k: result.get(k) for k in self.lexico_objectives["metrics"]}
             )
             if self._valid_objective(obj):
-                obj = (
-                    {
-                        k: -obj[k] if m == "max" else obj[k]
-                        for k, m in zip(
-                            self.lexico_objectives["metrics"],
-                            self.lexico_objectives["modes"],
-                        )
-                    }
-                    if isinstance(obj, dict)
-                    else obj * self.metric_op
-                )
+                obj = self._to_minimize(obj)
                 self._remember_objective(trial_id, obj, result)
                 config, step = self._configs[trial_id]
                 cost = result.get(self.cost_attr, 1)
@@ -587,17 +582,7 @@ class FLOW2(Searcher):
                 else {k: result.get(k) for k in self.lexico_objectives["metrics"]}
             )
             if self._valid_objective(obj):
-                obj = (
-                    {
-                        k: -obj[k] if m == "max" else obj[k]
-                        for k, m in zip(
-                            self.lexico_objectives["metrics"],
-                            self.lexico_objectives["modes"],
-                        )
-                    }
-                    if isinstance(obj, dict)
-                    else obj * self.metric_op
-                )
+                obj = self._to_minimize(obj)
                 self._remember_objective(trial_id, obj, result)
                 config = self._configs[trial_id][0]
                 cost = result.get(self.cost_attr, 1)

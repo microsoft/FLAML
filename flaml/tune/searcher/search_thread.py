@@ -175,14 +175,12 @@ class SearchThread:
             ):
                 # TODO: Improve this behavior. When lexico_objectives is provided to CFO,
                 # related variables are not callable.
-                obj = result[self._search_alg.metric] * self._metric_op
+                # a score can be of any real type, such as Decimal, which doesn't mix with floats
+                obj = float(result[self._search_alg.metric]) * self._metric_op
                 if obj < self.obj_best1 or self.best_result is None:
                     self.cost_best2 = self.cost_best1
                     self.cost_best1 = self.cost_total
-                    # obj_best1 is the float inf placeholder until the first objective,
-                    # which can be of any real type, such as Fraction
-                    no_best = isinstance(self.obj_best1, float) and self.obj_best1 == np.inf
-                    self.obj_best2 = obj if no_best else self.obj_best1
+                    self.obj_best2 = obj if np.isinf(self.obj_best1) else self.obj_best1
                     self.obj_best1 = obj
                     self.cost_best = self.cost_last
                     self.best_result = result
