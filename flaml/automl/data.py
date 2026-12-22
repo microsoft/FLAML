@@ -370,17 +370,16 @@ def add_time_idx_col(X, freq=None):
         )
     time_idx = pd.Series(pd.NA, index=X.index, dtype="Int64")
     valid = ts.notna()
-    if len(unique_dates) < 2:
-        time_idx.iloc[np.flatnonzero(valid.to_numpy())] = 0
-        X["time_idx"] = time_idx
-        return X
 
-    dates = pd.DatetimeIndex(unique_dates.sort_values())
     if freq is not None:
         try:
             offset = pd.tseries.frequencies.to_offset(freq)
         except (TypeError, ValueError, OverflowError) as exc:
             raise ValueError(f"Invalid frequency {freq!r} for {TS_TIMESTAMP_COL!r}.") from exc
+        if not len(unique_dates):
+            X["time_idx"] = time_idx
+            return X
+        dates = pd.DatetimeIndex(unique_dates.sort_values())
         freq_label = getattr(offset, "freqstr", None) or str(offset)
         if freq_label in ("MS", "Y"):
             wall = _wall_datetime(dates)
@@ -403,13 +402,21 @@ def add_time_idx_col(X, freq=None):
                 X["time_idx"] = _nat_aware_int_series(ts.dt.year, X.index)
             return X
         if _is_fixed_duration_offset(offset):
-            steps = _fixed_duration_steps(dates, offset, freq_label)
+            steps = _fixed_duration_steps(dates, int(offset.nanos), freq_label)
         elif isinstance(offset, pd.offsets.Day):
-            steps = _calendar_day_offset_steps(dates, offset, freq_label)
+            steps = _calendar_day_offset_steps(dates, int(offset.n), freq_label)
+        elif _is_generic_date_offset(offset):
+            steps = _generic_date_offset_steps(dates, offset, freq_label)
         else:
             steps = _calendar_offset_steps(dates, offset, freq_label)
         return _assign_time_idx_steps(X, time_idx, dates, ts, valid, steps)
 
+    if len(unique_dates) < 2:
+        time_idx.iloc[np.flatnonzero(valid.to_numpy())] = 0
+        X["time_idx"] = time_idx
+        return X
+
+    dates = pd.DatetimeIndex(unique_dates.sort_values())
     try:
         freq = pd.infer_freq(dates)
     except (TypeError, ValueError, OverflowError):
@@ -484,6 +491,10 @@ def _is_fixed_duration_offset(offset) -> bool:
     return tick is not None and isinstance(offset, tick) and not isinstance(offset, pd.offsets.Day)
 
 
+def _is_generic_date_offset(offset) -> bool:
+    return type(offset) is pd.DateOffset
+
+
 def _is_intraday_calendar_offset(offset) -> bool:
     classes = tuple(
         cls
@@ -504,8 +515,7 @@ def _ns_per_datetime_unit(dates) -> int:
     return int(np.timedelta64(1, unit) // np.timedelta64(1, "ns"))
 
 
-def _fixed_duration_steps(dates, offset, freq_label):
-    step_ns = int(offset.nanos)
+def _fixed_duration_steps(dates, step_ns, freq_label):
     if step_ns <= 0:
         raise ValueError("Distinct timestamps must have a positive indexing interval.")
     factor = _ns_per_datetime_unit(dates)
@@ -520,17 +530,110 @@ def _fixed_duration_steps(dates, offset, freq_label):
     return positions
 
 
-def _calendar_day_offset_steps(dates, offset, freq_label):
-    wall = _wall_datetime(dates)
-    ticks_per_day = _ticks_per_day(wall)
-    days = wall.asi8 // ticks_per_day
-    step = int(offset.n)
+def _wall_fixed_duration_steps(dates, step_ns, freq_label):
+    return _fixed_duration_steps(_wall_datetime(dates), step_ns, freq_label)
+
+
+def _calendar_day_offset_steps(dates, step, freq_label):
     if step <= 0:
         raise ValueError("Distinct timestamps must have a positive indexing interval.")
+    wall = _wall_datetime(dates)
+    if not _same_time_of_day(wall):
+        raise _frequency_alignment_error(freq_label)
+    ticks_per_day = _ticks_per_day(wall)
+    days = wall.asi8 // ticks_per_day
     gaps = np.diff(days)
     if (gaps <= 0).any() or (gaps % step != 0).any():
         raise _frequency_alignment_error(freq_label)
     return (days - int(days[0])) // step
+
+
+def _date_offset_units(offset):
+    kwds = getattr(offset, "kwds", None) or {}
+    n = getattr(offset, "n", 1)
+    n = 1 if n is None else int(n)
+    units = (
+        "years",
+        "months",
+        "weeks",
+        "days",
+        "hours",
+        "minutes",
+        "seconds",
+        "milliseconds",
+        "microseconds",
+        "nanoseconds",
+    )
+    return {unit: n * int(kwds.get(unit, 0) or 0) for unit in units}
+
+
+def _generic_date_offset_steps(dates, offset, freq_label):
+    """Step positions for a generic ``pd.DateOffset``.
+
+    Offsets carrying months or years are applied sequentially because adding a
+    multiplied offset to the anchor is not equivalent to repeated application
+    once day-of-month clamping occurs. Fixed components stay arithmetic.
+    """
+    units = _date_offset_units(offset)
+    months = 12 * units["years"] + units["months"]
+    days = units["days"] + 7 * units["weeks"]
+    subday_ns = (
+        (units["hours"] * 3600 + units["minutes"] * 60 + units["seconds"]) * 10**9
+        + units["milliseconds"] * 10**6
+        + units["microseconds"] * 10**3
+        + units["nanoseconds"]
+    )
+    if months:
+        return _sequential_offset_steps(dates, offset, freq_label, floor=subday_ns == 0)
+    if days and not subday_ns:
+        return _calendar_day_offset_steps(dates, days, freq_label)
+    if not days and subday_ns:
+        return _fixed_duration_steps(dates, subday_ns, freq_label)
+    if days and subday_ns:
+        return _wall_fixed_duration_steps(dates, days * 86400 * 10**9 + subday_ns, freq_label)
+    raise ValueError("Distinct timestamps must have a positive indexing interval.")
+
+
+def _add_offset_once(value, offset):
+    try:
+        candidate = value + offset
+    except (OverflowError, TypeError, ValueError):
+        return None
+    return None if pd.isna(candidate) else candidate
+
+
+def _sequential_offset_steps(dates, offset, freq_label, *, floor):
+    """Monotonic single-pass stepping for offsets whose multiplication is not
+    equivalent to repeated application."""
+    wall = _wall_datetime(dates)
+    base = _floor_wall_dates(wall) if floor else wall
+    if not base.is_unique:
+        raise _frequency_alignment_error(freq_label)
+    candidate = _add_offset_once(base[0], offset)
+    if candidate is None:
+        raise _frequency_alignment_error(freq_label)
+    if candidate <= base[0]:
+        raise ValueError("Distinct timestamps must have a positive indexing interval.")
+    if floor and not _same_time_of_day(wall):
+        raise _frequency_alignment_error(freq_label)
+    positions = [0]
+    current = base[0]
+    if len(base) == 1:
+        return positions
+    position = 0
+    for target in base[1:]:
+        while current < target:
+            candidate = _add_offset_once(current, offset)
+            if candidate is None:
+                raise _frequency_alignment_error(freq_label)
+            if candidate <= current:
+                raise ValueError("Distinct timestamps must have a positive indexing interval.")
+            current = candidate
+            position += 1
+        if current != target:
+            raise _frequency_alignment_error(freq_label)
+        positions.append(position)
+    return positions
 
 
 def _floor_wall_dates(dates: "pd.DatetimeIndex") -> "pd.DatetimeIndex":
@@ -555,12 +658,12 @@ def _add_offset_steps(anchor, offset, count):
     return None if pd.isna(candidate) else candidate
 
 
-def _offset_step_position(anchor, target, offset, freq_label):
+def _offset_step_position(anchor, target, offset, freq_label, lower_bound=0):
     if target == anchor:
         return 0
     if target < anchor:
         raise _frequency_alignment_error(freq_label)
-    low, high = 0, 1
+    low, high = lower_bound, lower_bound + 1
     while True:
         candidate = _add_offset_steps(anchor, offset, high)
         if candidate is None or candidate >= target:
@@ -583,7 +686,16 @@ def _offset_step_position(anchor, target, offset, freq_label):
 
 
 def _calendar_offset_steps(dates, offset, freq_label):
-    base = dates if _is_intraday_calendar_offset(offset) else _floor_wall_dates(dates)
+    n = getattr(offset, "n", 1)
+    if n is not None and n <= 0:
+        raise ValueError("Distinct timestamps must have a positive indexing interval.")
+    if _is_intraday_calendar_offset(offset):
+        base = dates
+    else:
+        wall = _wall_datetime(dates)
+        if not _same_time_of_day(wall):
+            raise _frequency_alignment_error(freq_label)
+        base = _floor_wall_dates(wall)
     if not base.is_unique:
         raise _frequency_alignment_error(freq_label)
     try:
@@ -592,7 +704,13 @@ def _calendar_offset_steps(dates, offset, freq_label):
         raise ValueError(f"Invalid frequency {freq_label!r} for {TS_TIMESTAMP_COL!r}.") from exc
     if anchor != base[0]:
         raise _frequency_alignment_error(freq_label)
+    successor = _add_offset_once(anchor, offset)
+    if successor is None:
+        raise _frequency_alignment_error(freq_label)
+    if successor <= anchor:
+        raise ValueError("Distinct timestamps must have a positive indexing interval.")
     positions = [0]
+    previous = 0
     for target in base[1:]:
         try:
             on_offset = bool(offset.is_on_offset(target))
@@ -600,7 +718,9 @@ def _calendar_offset_steps(dates, offset, freq_label):
             on_offset = True
         if not on_offset:
             raise _frequency_alignment_error(freq_label)
-        positions.append(_offset_step_position(anchor, target, offset, freq_label))
+        position = _offset_step_position(anchor, target, offset, freq_label, previous)
+        positions.append(position)
+        previous = position
     return positions
 
 

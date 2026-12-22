@@ -1,3 +1,5 @@
+import calendar
+
 import pandas as pd
 import pytest
 
@@ -308,3 +310,286 @@ def test_fine_subsecond_grid_uses_int64_result():
     result = add_time_idx_col(pd.DataFrame({"ds": timestamps}))
     assert result["time_idx"].tolist() == [0, 1, 3600000001, 7200000001]
     assert result["time_idx"].dtype == pd.Int64Dtype()
+
+
+def test_explicit_frequency_validates_singleton():
+    singleton = pd.DataFrame({"ds": pd.to_datetime(["2024-01-01"])})
+    with pytest.raises(ValueError, match="Invalid frequency"):
+        add_time_idx_col(singleton, freq="not-a-frequency")
+    with pytest.raises(ValueError, match="Invalid frequency"):
+        add_time_idx_col(pd.DataFrame({"ds": pd.to_datetime([None, None])}), freq="not-a-frequency")
+    all_missing = add_time_idx_col(pd.DataFrame({"ds": pd.to_datetime([None, None])}), freq="D")
+    assert all_missing["time_idx"].isna().all()
+    assert all_missing["time_idx"].dtype == pd.Int64Dtype()
+
+    with pytest.raises(ValueError, match="do not align"):
+        add_time_idx_col(pd.DataFrame({"ds": pd.to_datetime(["2024-01-05"])}), freq="MS")
+    aligned = add_time_idx_col(singleton, freq="MS")
+    assert aligned["time_idx"].tolist() == [2024 * 12 + 1]
+
+    with pytest.raises(ValueError, match="do not align"):
+        add_time_idx_col(pd.DataFrame({"ds": pd.to_datetime(["2024-01-15"])}), freq=pd.offsets.MonthEnd())
+    month_end = add_time_idx_col(pd.DataFrame({"ds": pd.to_datetime(["2024-01-31"])}), freq=pd.offsets.MonthEnd())
+    assert month_end["time_idx"].tolist() == [0]
+
+    daily = add_time_idx_col(pd.DataFrame({"ds": pd.to_datetime(["2024-01-01 07:00:00"])}), freq="D")
+    assert daily["time_idx"].tolist() == [0]
+    monthly = add_time_idx_col(singleton, freq=pd.DateOffset(months=1))
+    assert monthly["time_idx"].tolist() == [0]
+
+    with pytest.raises(ValueError, match="positive indexing interval"):
+        add_time_idx_col(singleton, freq=pd.DateOffset(months=-1))
+    with pytest.raises(ValueError, match="positive indexing interval"):
+        add_time_idx_col(singleton, freq=pd.DateOffset(months=1, days=-40))
+
+    month_end_singleton = pd.DataFrame({"ds": pd.to_datetime(["2024-01-31"])})
+    for offset in (
+        pd.DateOffset(days=1) * 0,
+        pd.DateOffset(hours=1) * 0,
+        pd.offsets.MonthEnd(0),
+        pd.offsets.MonthEnd(-1),
+        pd.offsets.MonthBegin(0),
+        pd.offsets.Week(0),
+        pd.offsets.BusinessHour(0),
+    ):
+        with pytest.raises(ValueError, match="positive indexing interval"):
+            add_time_idx_col(month_end_singleton if isinstance(offset, pd.offsets.MonthEnd) else singleton, freq=offset)
+
+
+@pytest.mark.parametrize(
+    "offset",
+    [
+        pd.offsets.Hour(0),
+        pd.offsets.Hour(-2),
+        pd.offsets.Day(0),
+        pd.offsets.Day(-1),
+        pd.DateOffset(days=-1),
+        pd.DateOffset(hours=-1),
+        pd.DateOffset(months=-1),
+        pd.DateOffset(months=1, days=-40),
+        pd.offsets.MonthEnd(-1),
+        pd.offsets.MonthBegin(0),
+        pd.offsets.Week(-1),
+        pd.offsets.BusinessHour(0),
+    ],
+)
+def test_explicit_nonpositive_offsets_are_rejected(offset):
+    dates = pd.date_range("2024-01-01", periods=3, freq="D")
+    with pytest.raises(ValueError, match="positive indexing interval"):
+        add_time_idx_col(pd.DataFrame({"ds": dates}), freq=offset)
+
+
+def test_explicit_nonpositive_offsets_take_precedence_over_alignment():
+    jittered = pd.DatetimeIndex(["2024-01-01 00:00:00", "2024-01-02 12:00:00"])
+    for offset in (pd.offsets.Day(-1), pd.DateOffset(days=-1), pd.DateOffset(months=-1)):
+        with pytest.raises(ValueError, match="positive indexing interval"):
+            add_time_idx_col(pd.DataFrame({"ds": jittered}), freq=offset)
+
+    misaligned = pd.DatetimeIndex(["2024-01-15 00:30:00"])
+    for offset in (
+        pd.offsets.MonthEnd(0),
+        pd.offsets.MonthEnd(-1),
+        pd.offsets.Week(0),
+        pd.offsets.BusinessHour(0),
+    ):
+        with pytest.raises(ValueError, match="positive indexing interval"):
+            add_time_idx_col(pd.DataFrame({"ds": misaligned}), freq=offset)
+
+
+def test_explicit_generic_offset_stalling_after_positive_step_is_rejected():
+    offset = pd.DateOffset(months=1, days=-29)
+    dates = pd.DatetimeIndex(["2024-01-15", "2024-02-15"])
+    with pytest.raises(ValueError, match="positive indexing interval"):
+        add_time_idx_col(pd.DataFrame({"ds": dates}), freq=offset)
+
+
+def test_explicit_offsets_reject_off_grid_timestamps():
+    hourly = pd.DatetimeIndex(["2024-01-01 00:00:00", "2024-01-01 01:30:00"])
+    with pytest.raises(ValueError, match="do not align"):
+        add_time_idx_col(pd.DataFrame({"ds": hourly}), freq="h")
+
+    days = pd.DatetimeIndex(["2024-01-01", "2024-01-02", "2024-01-03"])
+    with pytest.raises(ValueError, match="do not align"):
+        add_time_idx_col(pd.DataFrame({"ds": days}), freq=pd.offsets.Day(2))
+
+    same_day = pd.DatetimeIndex(["2024-01-01 00:00:00", "2024-01-01 00:30:00"])
+    with pytest.raises(ValueError, match="do not align"):
+        add_time_idx_col(pd.DataFrame({"ds": same_day}), freq=pd.DateOffset(days=1))
+
+    month_ends = pd.DatetimeIndex(["2024-01-31 00:00:00", "2024-02-29 12:00:00", "2024-04-30 00:00:00"])
+    with pytest.raises(ValueError, match="do not align"):
+        add_time_idx_col(pd.DataFrame({"ds": month_ends}), freq=pd.offsets.MonthEnd())
+
+    colliding_month_end = pd.DatetimeIndex(["2024-01-31 00:00:00", "2024-01-31 00:30:00"])
+    with pytest.raises(ValueError, match="do not align"):
+        add_time_idx_col(pd.DataFrame({"ds": colliding_month_end}), freq=pd.offsets.MonthEnd())
+
+
+def test_explicit_daily_frequency_rejects_substantial_time_jitter():
+    jittered = pd.DatetimeIndex(["2024-01-01 00:00:00", "2024-01-02 12:00:00", "2024-01-04 00:00:00"])
+    for frequency in ("D", pd.offsets.Day(), pd.DateOffset(days=1)):
+        with pytest.raises(ValueError, match="do not align"):
+            add_time_idx_col(pd.DataFrame({"ds": jittered}), freq=frequency)
+
+    small_jitter = pd.DatetimeIndex(["2024-01-01 00:00:00", "2024-01-02 00:30:00", "2024-01-04 00:10:00"])
+    result = add_time_idx_col(pd.DataFrame({"ds": small_jitter}), freq=pd.DateOffset(days=1))
+    assert result["time_idx"].tolist() == [0, 1, 3]
+
+
+@pytest.mark.parametrize("offset", [pd.DateOffset(hours=1), pd.DateOffset(minutes=15)])
+def test_explicit_generic_intraday_offset_preserves_time(offset):
+    dates = pd.date_range("2024-01-01 12:34:00", periods=4, freq=offset)
+    result = add_time_idx_col(pd.DataFrame({"ds": dates}), freq=offset)
+    assert result["time_idx"].tolist() == [0, 1, 2, 3]
+    assert result["time_idx"].dtype == pd.Int64Dtype()
+
+
+def test_explicit_generic_hour_offset_preserves_dst_instants():
+    dates = pd.date_range("2021-11-07 00:00", periods=5, freq="h", tz="America/New_York")
+    result = add_time_idx_col(pd.DataFrame({"ds": dates}), freq=pd.DateOffset(hours=1))
+    assert result["time_idx"].tolist() == [0, 1, 2, 3, 4]
+
+
+def test_explicit_generic_day_and_hour_offset_preserves_time():
+    offset = pd.DateOffset(days=1, hours=2)
+    dates = pd.date_range("2024-01-01 12:34:00", periods=4, freq=offset)
+    result = add_time_idx_col(pd.DataFrame({"ds": dates}), freq=offset)
+    assert result["time_idx"].tolist() == [0, 1, 2, 3]
+
+
+@pytest.mark.parametrize("offset", [pd.DateOffset(months=1), pd.DateOffset(months=1, hours=2)])
+def test_explicit_generic_month_offset_preserves_time_of_day(offset):
+    dates = pd.date_range("2024-01-31 12:34:00", periods=5, freq=offset)
+    result = add_time_idx_col(pd.DataFrame({"ds": dates}), freq=offset)
+    assert result["time_idx"].tolist() == [0, 1, 2, 3, 4]
+
+
+def test_explicit_generic_month_offset_rejects_off_grid_and_colliding_times():
+    offset = pd.DateOffset(months=1)
+    jittered = pd.DatetimeIndex(["2024-01-31 00:00:00", "2024-02-29 12:00:00", "2024-04-29 00:00:00"])
+    with pytest.raises(ValueError, match="do not align"):
+        add_time_idx_col(pd.DataFrame({"ds": jittered}), freq=offset)
+
+    colliding = pd.DatetimeIndex(["2024-01-31 00:00:00", "2024-01-31 00:30:00"])
+    with pytest.raises(ValueError, match="do not align"):
+        add_time_idx_col(pd.DataFrame({"ds": colliding}), freq=offset)
+
+    off_grid = pd.DatetimeIndex(["2024-01-31", "2024-02-28"])
+    with pytest.raises(ValueError, match="do not align"):
+        add_time_idx_col(pd.DataFrame({"ds": off_grid}), freq=offset)
+
+
+@pytest.mark.parametrize("offset", [pd.offsets.BusinessHour(), pd.offsets.CustomBusinessHour()])
+def test_explicit_business_hour_preserves_intraday_grid(offset):
+    dates = pd.date_range("2024-01-01 09:00", periods=10, freq=offset)
+    result = add_time_idx_col(pd.DataFrame({"ds": dates}), freq=offset)
+    assert result["time_idx"].tolist() == list(range(len(dates)))
+
+
+@pytest.mark.parametrize("start", ["2024-01-31", "2024-01-30", "2023-01-31"])
+def test_explicit_generic_month_offset_uses_sequential_stepping(start):
+    offset = pd.DateOffset(months=1)
+    dates = pd.date_range(start, periods=6, freq=offset)
+    result = add_time_idx_col(pd.DataFrame({"ds": dates}), freq=offset)
+    assert result["time_idx"].tolist() == [0, 1, 2, 3, 4, 5]
+
+    frame = pd.DataFrame({"ds": list(dates) * 2, "group": ["a"] * 6 + ["b"] * 6}).sample(frac=1, random_state=0)
+    panel = add_time_idx_col(frame, freq=offset)
+    assert panel.groupby("ds")["time_idx"].nunique().eq(1).all()
+    assert panel.groupby("ds")["time_idx"].first().tolist() == [0, 1, 2, 3, 4, 5]
+
+
+@pytest.mark.parametrize("multiplier", [1, 2, 3])
+def test_explicit_generic_month_offset_respects_multiplier(multiplier):
+    offset = pd.DateOffset(months=1) * multiplier
+    dates = pd.date_range("2024-01-31", periods=6, freq=offset)
+    result = add_time_idx_col(pd.DataFrame({"ds": dates}), freq=offset)
+    assert result["time_idx"].tolist() == [0, 1, 2, 3, 4, 5]
+
+    sparse = dates[[0, 2, 5]]
+    sparse_result = add_time_idx_col(pd.DataFrame({"ds": sparse}), freq=offset)
+    assert sparse_result["time_idx"].tolist() == [0, 2, 5]
+
+
+def test_explicit_generic_month_offset_handles_sparse_gaps():
+    offset = pd.DateOffset(months=1)
+    dates = pd.date_range("2024-01-31", periods=5, freq=offset)
+    sparse = dates.delete(1)
+    result = add_time_idx_col(pd.DataFrame({"ds": sparse}), freq=offset)
+    assert result["time_idx"].tolist() == [0, 2, 3, 4]
+
+
+def test_explicit_generic_year_offset_clamps_leap_day():
+    offset = pd.DateOffset(years=1)
+    dates = pd.date_range("2024-02-29", periods=5, freq=offset)
+    result = add_time_idx_col(pd.DataFrame({"ds": dates}), freq=offset)
+    assert result["time_idx"].tolist() == [0, 1, 2, 3, 4]
+    assert dates[1] == pd.Timestamp("2025-02-28")
+    assert dates[4] == pd.Timestamp("2028-02-28")
+
+
+def test_explicit_generic_combined_month_and_day_offset_is_sequential():
+    offset = pd.DateOffset(months=1, days=1)
+    dates = pd.date_range("2024-01-30", periods=8, freq=offset)
+    result = add_time_idx_col(pd.DataFrame({"ds": dates}), freq=offset)
+    assert result["time_idx"].tolist() == list(range(len(dates)))
+
+
+@pytest.mark.parametrize("year", [2023, 2024])
+@pytest.mark.parametrize(
+    "frequency",
+    [
+        "ME",
+        pd.offsets.MonthEnd(),
+        pd.offsets.BMonthEnd(),
+        pd.offsets.QuarterEnd(),
+        pd.offsets.SemiMonthEnd(),
+        pd.DateOffset(months=1),
+    ],
+)
+def test_explicit_monthly_offsets_cover_month_length_edges(year, frequency):
+    offset = pd.tseries.frequencies.to_offset(frequency)
+    for month in range(1, 13):
+        start = pd.Timestamp(year=year, month=month, day=calendar.monthrange(year, month)[1])
+        dates = pd.date_range(start, periods=13, freq=offset)
+        result = add_time_idx_col(pd.DataFrame({"ds": dates}), freq=offset)
+        assert result["time_idx"].tolist() == list(range(len(dates)))
+
+
+@pytest.mark.parametrize("year", [2023, 2024])
+def test_inferred_month_end_time_idx_covers_month_length_edges(year):
+    dates = pd.date_range(f"{year}-01-31", periods=12, freq=pd.offsets.MonthEnd())
+    result = add_time_idx_col(pd.DataFrame({"ds": dates}))
+    assert result["time_idx"].tolist() == list(range(12))
+
+
+def test_explicit_generic_month_offset_handles_wide_span(monkeypatch):
+    offset = pd.DateOffset(months=1)
+    dates = pd.date_range("1700-01-31", periods=4801, freq=offset)
+    sparse = pd.DatetimeIndex([dates[0], dates[-1]])
+    real_date_range = pd.date_range
+
+    def recording_date_range(*args, **kwargs):
+        assert "end" not in kwargs
+        assert int(kwargs.get("periods", 0)) <= 2
+        return real_date_range(*args, **kwargs)
+
+    monkeypatch.setattr(pd, "date_range", recording_date_range)
+    result = add_time_idx_col(pd.DataFrame({"ds": sparse}), freq=offset)
+    assert result["time_idx"].tolist() == [0, 4800]
+
+
+def test_explicit_anchored_month_offset_handles_sparse_wide_span(monkeypatch):
+    offset = pd.offsets.MonthEnd()
+    dates = pd.date_range("1700-01-31", periods=4801, freq=offset)
+    sparse = pd.DatetimeIndex([dates[0], dates[-1]])
+    real_date_range = pd.date_range
+
+    def recording_date_range(*args, **kwargs):
+        assert "end" not in kwargs
+        assert int(kwargs.get("periods", 0)) <= 2
+        return real_date_range(*args, **kwargs)
+
+    monkeypatch.setattr(pd, "date_range", recording_date_range)
+    result = add_time_idx_col(pd.DataFrame({"ds": sparse}), freq=offset)
+    assert result["time_idx"].tolist() == [0, 4800]
