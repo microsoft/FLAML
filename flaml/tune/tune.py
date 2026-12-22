@@ -1193,23 +1193,35 @@ def run(
                         and (num_samples < 0 or num_trials < num_samples)
                         and num_failures < upperbound_num_failures
                     ):
-                        if automl_info and automl_info[1] == "all" and automl_info[0] > 0 and time_budget_s < np.inf:
-                            time_budget_s -= automl_info[0] * n_concurrent_trials
-                            logger.debug(f"Remaining time budget with mlflow log latency: {time_budget_s} seconds.")
-                        while len(_runner.running_trials) < n_concurrent_trials:
+                        while len(_runner.running_trials) < n_concurrent_trials and (
+                            num_samples < 0 or num_trials < num_samples
+                        ):
                             # suggest trials for spark
                             trial_next = _runner.step()
                             if trial_next:
                                 num_trials += 1
                             else:
+                                if getattr(configured_searcher, "exhausted", False) is True or (
+                                    _runner.running_trials
+                                    and getattr(configured_searcher, "allow_partial_batch", False) is True
+                                ):
+                                    break
                                 num_failures += 1  # break with upperbound_num_failures consecutive failures
                                 logger.debug(f"consecutive failures is {num_failures}")
                                 if num_failures >= upperbound_num_failures:
                                     break
                         trials_to_run = _runner.running_trials
+                        if automl_info and automl_info[1] == "all" and automl_info[0] > 0 and time_budget_s < np.inf:
+                            time_budget_s -= automl_info[0] * len(trials_to_run)
+                            logger.debug(f"Remaining time budget with mlflow log latency: {time_budget_s} seconds.")
                         if not trials_to_run:
+                            if getattr(configured_searcher, "exhausted", False) is True:
+                                break
                             logger.warning(f"fail to sample a trial for {max_failure} times in a row, stopping.")
                             kusto_logger.warning(f"fail to sample a trial for {max_failure} times in a row, stopping.")
+                            break
+                        if time.time() - time_start >= time_budget_s:
+                            _fail_running_trials(None, runner=_runner, release_model_payload=bool(automl_info))
                             break
                         logger.info(
                             f"Number of trials: {num_trials}/{num_samples}, {len(_runner.running_trials)} RUNNING,"
