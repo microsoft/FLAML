@@ -144,6 +144,59 @@ class TestSearchSpaceConversion(unittest.TestCase):
         for name in ("nested", "grid", "nested_grid"):
             self.assertNotIn("init_value", converted[name])
 
+    def test_list_initialization_requires_resolved_values(self):
+        from flaml.tune.space import tune_to_automl_search_space
+
+        sizes = [8, 16]
+        converted = tune_to_automl_search_space(
+            {"fixed": sizes, "choice": [tune.choice(sizes)], "grid": [{"grid_search": sizes}]}
+        )
+        self.assertNotIn("init_value", converted["choice"])
+        self.assertNotIn("init_value", converted["grid"])
+        converted["fixed"]["init_value"].append(32)
+        self.assertEqual(converted["fixed"]["domain"], [8, 16])
+        self.assertEqual(sizes, [8, 16])
+
+    def test_fixed_array_starting_point_must_match_shape_and_values(self):
+        import numpy as np
+
+        from flaml.automl.state import SearchState
+
+        state = SearchState.__new__(SearchState)
+        space = {"weights": {"domain": [np.array([1, 2])]}}
+        self.assertTrue(state.valid_starting_point({"weights": [np.array([1, 2])]}, space))
+        self.assertFalse(state.valid_starting_point({"weights": [np.array([1, 3])]}, space))
+        self.assertFalse(state.valid_starting_point({"weights": [np.array([[1, 2]])]}, space))
+
+    def test_single_iteration_preserves_array_metric_weights(self):
+        import numpy as np
+        from sklearn.datasets import load_iris
+
+        from flaml import AutoML
+        from flaml.tune.space import tune_to_automl_search_space
+
+        X, y = load_iris(return_X_y=True)
+        weights = np.array([1.0, 2.0])
+        space = tune_to_automl_search_space({"metric_params": {"w": weights}})
+        weights[0] = 3.0
+        automl = AutoML()
+        automl.fit(
+            X_train=X[:100, :2],
+            y_train=y[:100],
+            task="classification",
+            estimator_list=["kneighbor"],
+            custom_hp={"kneighbor": space},
+            max_iter=1,
+            eval_method="holdout",
+            retrain_full=True,
+            verbose=0,
+        )
+        model = automl.model
+        assert model is not None
+        np.testing.assert_array_equal(model.estimator.metric_params["w"], [1.0, 2.0])
+        space["metric_params"]["init_value"]["w"][0] = 4.0
+        np.testing.assert_array_equal(space["metric_params"]["domain"]["w"], [1.0, 2.0])
+
     def test_single_iteration_preserves_class_weights(self):
         from sklearn.datasets import load_breast_cancer
 

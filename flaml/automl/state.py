@@ -17,6 +17,17 @@ except ImportError:
     parse_autofe_config = None
 
 
+def _fixed_value_equal(value, domain):
+    """Compare fixed hyperparameters without coercing an array to a boolean."""
+    if isinstance(value, np.ndarray) or isinstance(domain, np.ndarray):
+        return np.array_equal(value, domain)
+    if isinstance(value, dict) and isinstance(domain, dict):
+        return value.keys() == domain.keys() and all(_fixed_value_equal(value[k], domain[k]) for k in domain)
+    if isinstance(value, (list, tuple)) and isinstance(domain, type(value)):
+        return len(value) == len(domain) and all(_fixed_value_equal(v, d) for v, d in zip(value, domain))
+    return value == domain
+
+
 class SearchState:
     @property
     def search_space(self):
@@ -48,7 +59,7 @@ class SearchState:
             )
             if not (type_match and domain_one_dim.is_valid(value_one_dim)):
                 return False
-        elif value_one_dim != domain_one_dim:
+        elif not _fixed_value_equal(value_one_dim, domain_one_dim):
             return False
         return True
 

@@ -37,7 +37,7 @@ def automl_to_tune_search_space(search_space: Dict[str, Dict[str, Any]]) -> Dict
             raise ValueError(f"AutoML search space entry {name!r} must specify a domain")
         if spec["domain"] is not None:
             domain = spec["domain"]
-            config[name] = deepcopy(domain) if isinstance(domain, (sample.Domain, dict)) else domain
+            config[name] = deepcopy(domain) if isinstance(domain, (sample.Domain, dict, list, np.ndarray)) else domain
     return config
 
 
@@ -59,9 +59,9 @@ def tune_to_automl_search_space(config: Dict[str, Any]) -> Dict[str, Dict[str, A
             raise ValueError(
                 f"Tune config entry {name!r} has a None value, which disables the hyperparameter in AutoML"
             )
-        if isinstance(domain, (sample.Domain, dict)):
+        if isinstance(domain, (sample.Domain, dict, list, np.ndarray)):
             search_space[name] = {"domain": deepcopy(domain)}
-            if isinstance(domain, dict) and not has_unresolved_values({name: domain}):
+            if not has_unresolved_values({name: domain}):
                 search_space[name]["init_value"] = deepcopy(domain)
         else:
             search_space[name] = {"domain": domain, "init_value": domain}
