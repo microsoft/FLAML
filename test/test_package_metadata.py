@@ -337,8 +337,8 @@ def test_nlp_execution_is_not_excluded_from_coverage():
     assert not any(fnmatch.fnmatch(source, pattern.strip()) for pattern in config["run"]["omit"].splitlines())
 
 
-@pytest.mark.parametrize("entrypoint", ["contributor", "Coverage", "Coverage and check notebook outputs"])
-def test_parallel_coverage_entrypoints_can_report_fresh_data(tmp_path, entrypoint):
+@pytest.mark.parametrize("document_path", ["website/docs/Contribute.md", ".github/copilot-instructions.md"])
+def test_contributor_coverage_commands_can_report_fresh_data(tmp_path, document_path):
     import os
     import shlex
     import subprocess
@@ -346,16 +346,14 @@ def test_parallel_coverage_entrypoints_can_report_fresh_data(tmp_path, entrypoin
 
     pytest.importorskip("coverage")
     root = Path(__file__).resolve().parents[1]
-    if entrypoint == "contributor":
-        document = (root / "website" / "docs" / "Contribute.md").read_text(encoding="utf-8")
-        section = document.split("### Coverage\n", 1)[1].split("### Documentation\n", 1)[0]
-        commands = re.findall(r"(?m)^coverage .+$", section)
-        commands.append(re.search(r"`(coverage report -m)`", section)[1])
+    document = (root / document_path).read_text(encoding="utf-8")
+    if document_path.startswith("website/"):
+        document = document.split("### Coverage\n", 1)[1].split("### Documentation\n", 1)[0]
+        document += "\n" + re.search(r"`(coverage report -m)`", document)[1]
     else:
-        yaml = pytest.importorskip("yaml")
-        workflow = yaml.safe_load((root / ".github" / "workflows" / "openai.yml").read_text(encoding="utf-8"))
-        step = next(step for step in workflow["jobs"]["test"]["steps"] if step.get("name") == entrypoint)
-        commands = [line for line in step["run"].splitlines() if line.startswith("coverage ")]
+        document = document.split("### Running Tests\n", 1)[1].split("```bash\n", 1)[1].split("```", 1)[0]
+    commands = re.findall(r"(?m)^coverage .+$", document)
+    assert any(command.startswith(("coverage xml", "coverage report")) for command in commands)
     package = tmp_path / "flaml"
     package.mkdir()
     (package / "__init__.py").write_text("COVERAGE_PROBE = 1\n", encoding="utf-8")
