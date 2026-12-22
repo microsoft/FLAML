@@ -189,9 +189,9 @@ def test_groups_for_classification_task():
 
     X, y = make_classification(n_samples=1000, n_features=20, n_informative=10, random_state=42)
 
-    automl = AutoML()
     automl_settings = {
-        "time_budget": 2,
+        "max_iter": 5,
+        "n_jobs": 1,
         "task": "classification",
         "log_file_name": artifact_path(__file__, "test/groups.log"),
         "model_history": True,
@@ -200,21 +200,25 @@ def test_groups_for_classification_task():
         "estimator_list": available_estimators("catboost", "lgbm", "rf", "xgboost", "kneighbor"),
         "learner_selector": "roundrobin",
     }
-    automl.fit(X, y, **automl_settings)
+
+    def check_fit():
+        automl = AutoML()
+        automl.fit(X, y, **automl_settings)
+        assert automl.best_estimator in automl_settings["estimator_list"]
+        assert isinstance(automl.model.estimator, automl.model.estimator_class)
+        assert len(automl.predict(X[:5])) == 5
+
+    check_fit()
 
     automl_settings["eval_method"] = "holdout"
-    automl.fit(X, y, **automl_settings)
+    check_fit()
 
     automl_settings["split_type"] = GroupKFold(n_splits=3)
-    try:
-        automl.fit(X, y, **automl_settings)
-        raise RuntimeError("GroupKFold object as split_type should fail when eval_method is holdout")
-    except AssertionError:
-        # eval_method must be 'auto' or 'cv' for custom data splitter.
-        pass
+    with pytest.raises(AssertionError):
+        AutoML().fit(X, y, **automl_settings)
 
     automl_settings["eval_method"] = "cv"
-    automl.fit(X, y, **automl_settings)
+    check_fit()
 
 
 def test_groups_for_regression_task():

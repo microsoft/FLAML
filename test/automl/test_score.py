@@ -138,6 +138,7 @@ class TestScore:
             automl = AutoML()
             automl.fit(X, y, **automl_settings)
             assert automl.model is not None and automl.best_estimator == each_estimator
+            assert isinstance(automl.model.estimator, automl.model.estimator_class)
             assert 0 <= automl.score(X, y) <= 1
             assert 0 <= automl.score(X, y, metric="accuracy") <= 1
 
