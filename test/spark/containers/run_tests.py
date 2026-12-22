@@ -147,7 +147,7 @@ class RequiredSparkTests:
     def pytest_sessionfinish(self, session, exitstatus):
         if exitstatus != 0:
             return
-        covered = {node.split("[", 1)[0] for node in self.passed}
+        covered = set(self.passed)
         covered.update(node.split("::", 1)[0] for node in self.passed)
         missing = (set(self.paths) - covered) | (self.pending - self.passed)
         if missing:
@@ -203,10 +203,14 @@ def main():
             "test/spark/test_ensemble.py::TestEnsemble::test_ensemble",
             "test/spark/test_multiclass.py::TestMultiClass::test_custom_learner",
             "test/spark/test_tune.py::test_tune_spark",
-            "test/spark/test_utils.py::test_overtime_monitor_requires_a_real_spark_cancellation",
-            "test/spark/test_utils.py::test_requested_cancellation_does_not_hide_a_real_spark_worker_failure",
+            "test/spark/test_utils.py::test_overtime_monitor_requires_a_real_spark_cancellation[False]",
+            "test/spark/test_utils.py::test_overtime_monitor_requires_a_real_spark_cancellation[True]",
+            "test/spark/test_utils.py::test_requested_cancellation_does_not_hide_a_real_spark_worker_failure[False]",
+            "test/spark/test_utils.py::test_requested_cancellation_does_not_hide_a_real_spark_worker_failure[True]",
             "test/spark/test_utils.py::test_automl_spark_data_entry_preserves_ansi_options",
-            "test/spark/test_utils.py::test_concat_scopes_ansi_compatibility",
+            "test/spark/test_utils.py::test_concat_scopes_ansi_compatibility[left]",
+            "test/spark/test_utils.py::test_concat_scopes_ansi_compatibility[right]",
+            "test/spark/test_utils.py::test_concat_scopes_ansi_compatibility[both]",
             "test/spark/test_dtype_contracts.py",
         ]
         plugins.append(RequiredSparkTests(paths))

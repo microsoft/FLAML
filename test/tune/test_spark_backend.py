@@ -636,6 +636,25 @@ def test_spark_trial_limit_stops_before_filling_unused_worker_slots(spark_backen
     assert budgets == [58, 57]
 
 
+def test_spark_releases_trials_when_logging_reserve_exhausts_budget(spark_backend):
+    objective = Mock(return_value={"loss": 0})
+    analysis = tune.run(
+        objective,
+        config={"x": tune.uniform(0, 1)},
+        metric="loss",
+        mode="min",
+        search_alg="RandomSearch",
+        num_samples=1,
+        time_budget_s=60,
+        automl_info=(60, "all"),
+        use_spark=True,
+        n_concurrent_trials=2,
+        verbose=0,
+    )
+    objective.assert_not_called()
+    assert len(analysis.trials) == 1 and analysis.trials[0].status == "ERROR"
+
+
 @pytest.fixture
 def fixed_forest():
     from flaml.automl.model import SKLearnEstimator
@@ -757,7 +776,7 @@ def test_fixed_spark_point_preparation_respects_deadline_and_nan():
     automl._start_time_flag = 0
     points = [{"learner": "fixed", "missing": float("nan"), "weights": np.array([np.nan])} for _ in range(2)]
     points.append({"learner": "fixed", "missing": 0})
-    with patch("flaml.automl.automl.time", time=Mock(side_effect=[1, 2, 3])):
+    with patch("flaml.automl.automl.time", time=Mock(return_value=1)):
         selected = [point for point in automl._fixed_spark_points(points) if point is not None]
     assert len(selected) == 2 and selected[-1]["missing"] == 0
     with patch("flaml.automl.automl.time", time=Mock(side_effect=[1, 11])):
@@ -829,6 +848,113 @@ def test_fixed_spark_dispatches_before_filtering_the_rest_of_a_grid(spark_backen
     assert 2 in checked and 4 not in checked
 
 
+def test_fixed_spark_partial_grid_starts(spark_backend, fixed_forest, monkeypatch):
+    X, y = make_classification(n_samples=100, n_features=6, random_state=41)
+    automl = AutoML(mlflow_logging=False)
+    automl.add_learner(learner_name="fixed", learner_class=fixed_forest)
+    monkeypatch.setattr(fixed_forest, "size", staticmethod(lambda c: 3 if c["n_estimators"] == 4 else 1))
+    automl.fit(
+        X,
+        y,
+        task="classification",
+        estimator_list=["fixed"],
+        eval_method="holdout",
+        custom_hp={
+            "fixed": {
+                "max_depth": {"domain": {"grid_search": [1, 2, 3]}},
+                "n_estimators": {"domain": {"grid_search": [4, 8, 12]}},
+            }
+        },
+        starting_points={"fixed": [{"max_depth": 3, "n_jobs": 8}, {"max_depth": 1}]},
+        mem_thres=2,
+        retrain_full=False,
+        max_iter=2,
+        n_jobs=1,
+        use_spark=True,
+        n_concurrent_trials=2,
+        verbose=0,
+    )
+    assert sorted(depth for _, depth in fixed_forest.fits) == [1, 3]
+    assert automl.model.estimator.n_estimators == 8
+    assert automl.model.estimator.n_jobs == 1
+
+
+def test_fixed_spark_nested_grids():
+    from flaml.automl.state import _fixed_grid_variants
+
+    choices = {"grid_search": [{0: 1, 1: {"grid_search": [2, 3]}}]}
+    assert [p["weights"][1] for p in _fixed_grid_variants({"weights": choices})] == [2, 3]
+    for empty, other in (("a", "b"), ("b", "a")):
+        with pytest.raises(ValueError, match="at least one"):
+            list(_fixed_grid_variants({empty: {"grid_search": []}, other: {"grid_search": [1]}}))
+    with pytest.raises(ValueError, match="sampled domains"):
+        list(_fixed_grid_variants({"weights": {"grid_search": [{0: tune.uniform(0, 1)}]}}))
+
+
+@pytest.mark.parametrize("kind", ["RandomForestEstimator", "ExtraTreesEstimator"])
+def test_fixed_spark_direct_forest(spark_backend, kind):
+    from flaml.automl import model
+
+    class Forest(getattr(model, kind)):
+        @classmethod
+        def search_space(cls, **kwargs):
+            return {}
+
+    X, y = make_classification(n_samples=100, n_features=6, random_state=41)
+    automl = AutoML(mlflow_logging=False)
+    automl.add_learner(learner_name="fixed", learner_class=Forest)
+    automl.fit(
+        X,
+        y,
+        task="classification",
+        estimator_list=["fixed"],
+        eval_method="holdout",
+        custom_hp={
+            "fixed": {
+                "max_depth": {"domain": {"grid_search": [1, 20]}, "init_value": 20},
+                "class_weight": {"domain": {0: 1, 1: {"grid_search": [2, 3]}}},
+            }
+        },
+        starting_points={"fixed": {"n_jobs": 2, "n_estimators": 4, "class_weight": {0: 3, 1: 3}}},
+        time_budget=60,
+        max_iter=1,
+        n_jobs=1,
+        use_spark=True,
+        n_concurrent_trials=2,
+        verbose=0,
+    )
+    forest = automl.model.estimator
+    assert len(forest.estimators_) == 4 and forest.max_depth == 20 and forest.n_jobs == 1
+    assert forest.class_weight == {0: 1, 1: 3}
+
+
+@pytest.mark.parametrize("estimate,expected", [(1, [32, 200]), (100, [32])])
+def test_fixed_spark_budgeted_refit(spark_backend, fixed_forest, monkeypatch, estimate, expected):
+    from flaml.automl.state import SearchState
+
+    monkeypatch.setattr(SearchState, "est_retrain_time", lambda self, rows: estimate)
+    X, y = make_classification(n_samples=200, n_features=6, random_state=41)
+    automl = AutoML(mlflow_logging=False)
+    automl.add_learner(learner_name="fixed", learner_class=fixed_forest)
+    automl.fit(
+        X,
+        y,
+        task="classification",
+        estimator_list=["fixed"],
+        eval_method="holdout",
+        sample=True,
+        min_sample_size=32,
+        retrain_full="budget",
+        time_budget=60,
+        max_iter=2,
+        n_jobs=1,
+        use_spark=True,
+        n_concurrent_trials=2,
+        verbose=0,
+    )
+    assert [rows for rows, _ in fixed_forest.fits] == expected
+
+
 def test_fixed_spark_tree_memory_defaults():
     from xgboost import XGBClassifier
 
@@ -841,9 +967,13 @@ def test_fixed_spark_tree_memory_defaults():
         assert LGBMEstimator.size({"max_depth": depth}) == LGBMEstimator.size({})
     rounds = XGBClassifier().get_num_boosting_rounds()
     assert XGBoostSklearnEstimator.size({}) == XGBoostSklearnEstimator.size({"n_estimators": rounds})
+    assert XGBoostSklearnEstimator.size({"n_estimators": None}) == XGBoostSklearnEstimator.size({})
+    assert RandomForestEstimator.size({"max_depth": 20, "FLAML_sample_size": 100}) == RandomForestEstimator.size(
+        {"max_leaves": 100}
+    )
 
 
-def test_fixed_spark_warm_start_excludes_validation_rows(spark_backend):
+def test_fixed_spark_warm_start_excludes_validation_rows(spark_backend, tmp_path):
     from flaml.automl.model import RandomForestEstimator
 
     seen = []
@@ -861,6 +991,8 @@ def test_fixed_spark_warm_start_excludes_validation_rows(spark_backend):
     X[:, 0] = np.arange(len(X))
     automl = AutoML(mlflow_logging=False)
     automl.add_learner(learner_name="fixed", learner_class=DefaultForest)
+    groups = np.arange(len(y)) % 10
+    log = str(tmp_path / "holdout.log")
     automl.fit(
         X,
         y,
@@ -868,7 +1000,10 @@ def test_fixed_spark_warm_start_excludes_validation_rows(spark_backend):
         estimator_list=["fixed"],
         eval_method="holdout",
         split_ratio=0.1,
-        starting_points={"fixed": {"FLAML_sample_size": 200, "max_depth": None}},
+        groups=groups,
+        split_type="group",
+        log_file_name=log,
+        starting_points={"fixed": {"FLAML_sample_size": np.uint8(200), "max_depth": None}},
         keep_search_state=True,
         sample=True,
         retrain_full=False,
@@ -882,6 +1017,10 @@ def test_fixed_spark_warm_start_excludes_validation_rows(spark_backend):
     assert seen[0].isdisjoint(np.asarray(automl._state.X_val)[:, 0])
     assert isinstance(automl.model.estimator, RandomForestClassifier)
     assert automl.model.estimator.max_depth is None
+    restored = AutoML(mlflow_logging=False)
+    restored.add_learner(learner_name="fixed", learner_class=DefaultForest)
+    restored.retrain_from_log(log, X_train=X, y_train=y, groups=groups, task="classification", n_jobs=1)
+    assert len(seen) == 2 and seen[0] == seen[1]
 
 
 def test_fixed_spark_effective_points_and_reuse(spark_backend, fixed_forest):
@@ -988,8 +1127,8 @@ def test_fixed_spark_selection_honors_reported_limit(spark_backend, fixed_forest
         if estimator.estimator.max_depth == 1:
             if metric_name == "precision":
                 raise AutoFEIncompatibleDataError("Candidate rejected before reporting precision")
-            return 0.1, {metric_name: 0.2}
-        return 0.2, {metric_name: 0.01}
+            return 0.1, {} if metric_name == "pred_time" else {metric_name: 0.2}
+        return 0.2, {metric_name: 0.0}
 
     X, y = make_classification(n_samples=100, n_features=6, random_state=41)
     automl = AutoML(mlflow_logging=False)
@@ -1120,6 +1259,7 @@ def test_fixed_spark_array_starting_points(spark_backend, fixed_forest, monkeypa
     }
     exported = suggest_config("classification", X, y, predictor)[0]["hyperparameters"]
     np.testing.assert_array_equal(exported["monotonic_cst"], points[1]["monotonic_cst"])
+    assert isinstance(exported["max_depth"], np.int64)
     assert exported["class_weight"] == {0: 1, 1: 2}
 
 

@@ -157,6 +157,32 @@ python -m pip install "flaml[automl,blendsearch,spark]>=3.1.0" "pyspark==4.3.0"
 
 The `blendsearch` extra installs Optuna for parallel AutoML searches.
 
+With `use_spark=True` and one learner whose search space contains only
+constants or finite grids, every `hpo_method` uses the same deterministic
+order. For example, for a custom learner named `fixed` with an empty search
+space, these settings try one tree count at each starting depth:
+
+```python
+automl.fit(
+    X_train,
+    y_train,
+    estimator_list=["fixed"],
+    use_spark=True,
+    custom_hp={"fixed": {"n_estimators": {"domain": {"grid_search": [4, 8]}}}},
+    starting_points={"fixed": [{"max_depth": 3}, {"max_depth": 1}]},
+    max_iter=2,
+    n_concurrent_trials=2,
+)
+```
+
+With more trials, the search continues through the other combinations.
+Duplicates and points over `mem_thres` do not consume trials. Search stops
+when the grid is exhausted or the time or trial budget runs out. Do not put
+sampled domains inside grid options. Use `retrain_from_log` for training logs
+or `flaml.default.suggest_config` for portfolios built from `save_best_config`
+entries. Keep each complete entry, including its type metadata, to restore
+NumPy parameters and numeric dictionary keys.
+
 On Python 3.15, the Spark extra selects `joblibspark-fabric>=0.7.2`,
 `pyarrow>=18.0.0` and `pandas>=3.0.6,<3.1`. PySpark 4.3 cannot import its pandas API with pandas 3.1.
 PySpark does not yet fully support pandas 3. For workloads that require

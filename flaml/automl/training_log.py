@@ -18,8 +18,13 @@ logger = logging.getLogger("flaml.automl")
 def _encode_record(record):
     arrays = []
     keys = []
+    tuples = []
 
     def encode(value, path):
+        if isinstance(value, (np.integer, np.floating, np.bool_)) and path and path[0] in ("config", "hyperparameters"):
+            # Keep ordinary scalar values readable by existing JSON consumers.
+            raw = encode(np.asarray(value), path)
+            arrays[-1]["scalar"] = raw
         if isinstance(value, np.ndarray):
             if type(value) is not np.ndarray:
                 raise TypeError(f"Unsupported training log array subclass: {type(value).__name__}")
@@ -50,6 +55,8 @@ def _encode_record(record):
                 encoded[name] = encode(item, [*path, name])
             return encoded
         if isinstance(value, (list, tuple)):
+            if isinstance(value, tuple):
+                tuples.append(path)
             return [encode(item, [*path, i]) for i, item in enumerate(value)]
         if isinstance(value, np.bool_):
             return bool(value)
@@ -64,6 +71,8 @@ def _encode_record(record):
         data["_flaml_arrays_v1"] = arrays
     if keys:
         data["_flaml_keys_v1"] = keys
+    if tuples:
+        data["_flaml_tuples_v1"] = tuples
     return json.dumps(data)
 
 
@@ -80,16 +89,33 @@ def _restore_record_types(data):
             raise ValueError("Invalid training log array dtype")
         if not isinstance(shape, list) or any(type(dim) is not int or dim < 0 for dim in shape):
             raise ValueError("Invalid training log array shape")
-        raw = base64.b64decode(parent[path[-1]], validate=True)
-        parent[path[-1]] = np.frombuffer(raw, dtype=dtype).reshape(tuple(shape)).copy()
-    # Paths use JSON key names, so restore keys from the deepest mappings first.
-    for path, name, key in reversed(data.pop("_flaml_keys_v1", [])):
+        raw = base64.b64decode(array.get("scalar", parent[path[-1]]), validate=True)
+        value = np.frombuffer(raw, dtype=dtype).reshape(tuple(shape)).copy()
+        parent[path[-1]] = value[()] if "scalar" in array else value
+    for path in reversed(data.pop("_flaml_tuples_v1", [])):
+        parent = data
+        for part in path[:-1]:
+            parent = parent[part]
+        parent[path[-1]] = tuple(parent[path[-1]])
+    # Rebuild nested mappings before their parents, retaining the original key order.
+    mappings = {}
+    for path, name, key in data.pop("_flaml_keys_v1", []):
+        mappings.setdefault(tuple(path), {})[name] = key
+    for path in sorted(mappings, key=len, reverse=True):
         parent = data
         for part in path:
             parent = parent[part]
-        if not isinstance(parent, dict) or key in parent or name != json.dumps(key, allow_nan=False):
+        names = mappings[path]
+        if not isinstance(parent, dict) or any(
+            name not in parent or key in parent or name != json.dumps(key, allow_nan=False)
+            for name, key in names.items()
+        ):
             raise ValueError("Invalid training log key metadata")
-        parent[key] = parent.pop(name)
+        restored = {names.get(name, name): item for name, item in parent.items()}
+        if len(restored) != len(parent):
+            raise ValueError("Ambiguous training log key metadata")
+        parent.clear()
+        parent.update(restored)
     return data
 
 
@@ -121,6 +147,15 @@ class TrainingLogRecord:
 
     def dump(self, fp: IO[str]):
         fp.write(str(self))
+
+    def is_better_than(self, loss, sample_size):
+        return np.isfinite(self.validation_loss) and (
+            self.validation_loss < loss
+            or self.validation_loss == loss
+            and sample_size is not None
+            and self.sample_size is not None
+            and self.sample_size > sample_size
+        )
 
     @classmethod
     def load(cls, json_str: str):
@@ -201,13 +236,7 @@ class TrainingLogWriter:
             int(sample_size) if sample_size is not None else None,
             training_info,
         )
-        is_best = (
-            record.validation_loss < self.current_best_loss
-            or record.validation_loss == self.current_best_loss
-            and self.current_sample_size is not None
-            and record.sample_size is not None
-            and record.sample_size > self.current_sample_size
-        )
+        is_best = record.is_better_than(self.current_best_loss, self.current_sample_size)
         self.file.write(str(record) + "\n")
         self.file.flush()
         if is_best:

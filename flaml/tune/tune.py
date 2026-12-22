@@ -1220,6 +1220,9 @@ def run(
                             logger.warning(f"fail to sample a trial for {max_failure} times in a row, stopping.")
                             kusto_logger.warning(f"fail to sample a trial for {max_failure} times in a row, stopping.")
                             break
+                        if time.time() - time_start >= time_budget_s:
+                            _fail_running_trials(None, runner=_runner, release_model_payload=bool(automl_info))
+                            break
                         logger.info(
                             f"Number of trials: {num_trials}/{num_samples}, {len(_runner.running_trials)} RUNNING,"
                             f" {len(_runner._trials) - len(_runner.running_trials)} TERMINATED"

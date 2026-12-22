@@ -35,6 +35,53 @@ def _fixed_point_key(value):
     return object()  # Do not collapse opaque or incomparable learner parameters.
 
 
+def _replace_grid_value(spec, path, value):
+    # Copy only the containers on the selected path, not every unused grid option.
+    if not path:
+        return value
+    result = spec.copy()
+    result[path[0]] = _replace_grid_value(spec[path[0]], path[1:], value)
+    return result
+
+
+def _fixed_grid_variants(spec):
+    from flaml.tune.searcher.variant_generator import parse_spec_vars
+
+    _, sampled, grids = parse_spec_vars(spec)
+    if sampled:
+        raise ValueError("Fixed Spark grids cannot contain sampled domains inside grid options or starting points.")
+    if not grids:
+        yield spec
+        return
+    if any(not grid.categories for _, grid in grids):
+        raise ValueError("Spark grid dimensions must contain at least one value.")
+    path, grid = grids[-1]
+    for value in grid.categories:
+        yield from _fixed_grid_variants(_replace_grid_value(spec, path, value))
+
+
+def _preferred_grid_point(candidate, grids, point, search_space):
+    preferred = candidate
+    for path, grid in grids:
+        name = path[0]
+        if name not in candidate:
+            continue
+        values = [point[name]] if name in point else []
+        if "init_value" in search_space[name]:
+            values.append(search_space[name]["init_value"])
+        for value in values:
+            try:
+                for part in path[1:]:
+                    value = value[part]
+            except (KeyError, IndexError, TypeError):
+                continue
+            key = _fixed_point_key(value)
+            if any(_fixed_point_key(option) == key for option in grid.categories):
+                preferred = _replace_grid_value(preferred, path, value)
+                break
+    return preferred
+
+
 class SearchState:
     @property
     def search_space(self):
@@ -124,6 +171,11 @@ class SearchState:
             for name, space in (custom_hp or {}).items():
                 if name.startswith("fe."):
                     domain = space.get("domain")
+                    if isinstance(domain, dict) and set(domain) == {"grid_search"}:
+                        from flaml.tune.sample import Categorical
+
+                        domain = Categorical(domain["grid_search"]).grid()
+                        search_space[name] = dict(space, domain=domain)
                     choices = getattr(domain, "categories", [domain])
                     if any(value is None or value == "null" for value in choices):
                         raise ValueError(f"AutoFE custom choices are incompatible with force mode: {name}")
@@ -163,16 +215,13 @@ class SearchState:
             for point in points or [{}]:
                 point = normalize_starting_point(point)
                 candidate = {**point, **domains}
+                # AutoML supplies these arguments separately to every learner constructor.
+                candidate.pop("task", None)
+                candidate.pop("n_jobs", None)
                 remaining.append(candidate)
-                overrides = {}
-                for path, grid in grids:
-                    if len(path) != 1 or path[0] not in point:
-                        continue
-                    key = _fixed_point_key(point[path[0]])
-                    if any(_fixed_point_key(option) == key for option in grid.categories):
-                        overrides[path[0]] = point[path[0]]
-                if overrides:
-                    preferred.append({**candidate, **overrides})
+                initial = _preferred_grid_point(candidate, grids, point, search_space)
+                if initial is not candidate:
+                    preferred.append(initial)
             starting_point = preferred + remaining
         elif isinstance(starting_point, dict):
             starting_point = normalize_starting_point(starting_point)

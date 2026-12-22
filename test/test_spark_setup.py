@@ -374,17 +374,21 @@ def test_ensemble_still_skips_missing_prerequisites(monkeypatch, spark_dependenc
 
 
 @pytest.mark.parametrize(
-    "outcome", ["passed", "skipped", "missing", "deselected", "teardown_skip", "retry", "retry_skip"]
+    "outcome", ["passed", "skipped", "missing", "missing_case", "deselected", "teardown_skip", "retry", "retry_skip"]
 )
 def test_required_spark_tests_reject_incomplete_selection(outcome):
     module = _load_spark_test(Path("containers") / "run_tests")
-    guard = module.RequiredSparkTests(["test_dtype.py", "test_utils.py::test_cancel"])
+    guard = module.RequiredSparkTests(
+        ["test_dtype.py", "test_utils.py::test_cancel[0]", "test_utils.py::test_cancel[1]"]
+    )
     session = Mock(exitstatus=0)
     session.items = [SimpleNamespace(nodeid="test_dtype.py::test_cast")]
     if outcome != "missing":
         session.items.extend(SimpleNamespace(nodeid=f"test_utils.py::test_cancel[{i}]") for i in range(2))
     if outcome == "deselected":
         guard.pytest_deselected([session.items.pop()])
+    if outcome == "missing_case":
+        session.items.pop()
     guard.pytest_collection_finish(session)
     for item in session.items:
         case = outcome if item.nodeid.endswith("[1]") else "passed"

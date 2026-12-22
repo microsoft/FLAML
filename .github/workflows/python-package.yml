@@ -172,9 +172,20 @@ jobs:
               required+=("test/default/test_defaults.py::test_forest_classifier_predict_transforms_features_once[$feature-$estimator]")
             done
           done
-          for outcome in passed skipped missing deselected teardown_skip retry retry_skip; do
+          for outcome in passed skipped missing missing_case deselected teardown_skip retry retry_skip; do
             required+=("test/test_spark_setup.py::test_required_spark_tests_reject_incomplete_selection[$outcome]")
           done
+          required+=(
+            test/tune/test_spark_backend.py::test_spark_grid_resolves_before_memory_check
+            test/tune/test_spark_backend.py::test_fixed_spark_dispatches_before_filtering_the_rest_of_a_grid
+            test/tune/test_spark_backend.py::test_fixed_spark_partial_grid_starts
+            test/tune/test_spark_backend.py::test_fixed_spark_nested_grids
+            test/tune/test_spark_backend.py::test_fixed_spark_array_starting_points
+            test/automl/test_training_log_append.py::test_training_log_validates_before_writing_or_advancing_ids
+            test/automl/test_training_log_append.py::test_training_log_preserves_array_types_without_converting_lists
+            test/automl/test_training_log_append.py::test_training_log_rejects_masked_arrays_without_advancing_checkpoint
+            test/automl/test_training_log_append.py::test_training_log_checkpoint_matches_replay_on_ties
+          )
           if [ "${{ matrix.os }}" = "ubuntu-latest" ]; then
             runner=(coverage run)
             for case_id in {False,True}-{False,True}-{auto,cfo,random,optuna}-{False,True}; do
@@ -188,8 +199,9 @@ jobs:
               test/tune/test_spark_backend.py::test_fixed_spark_point_preparation_respects_deadline_and_nan
               test/tune/test_spark_backend.py::test_fixed_spark_warm_start_excludes_validation_rows
               test/tune/test_spark_backend.py::test_fixed_spark_tree_memory_defaults
-              test/tune/test_spark_backend.py::test_spark_grid_resolves_before_memory_check
-              test/tune/test_spark_backend.py::test_fixed_spark_dispatches_before_filtering_the_rest_of_a_grid
+              test/tune/test_spark_backend.py::test_spark_releases_trials_when_logging_reserve_exhausts_budget
+              "test/tune/test_spark_backend.py::test_fixed_spark_direct_forest[RandomForestEstimator]"
+              "test/tune/test_spark_backend.py::test_fixed_spark_direct_forest[ExtraTreesEstimator]"
               test/tune/test_spark_backend.py::test_fixed_spark_effective_points_and_reuse
               test/tune/test_spark_backend.py::test_fixed_spark_rechecks_fitted_refit_size
               "test/tune/test_spark_backend.py::test_fixed_spark_selection_honors_reported_limit[pred_time]"
@@ -201,14 +213,10 @@ jobs:
               "test/tune/test_spark_backend.py::test_fixed_spark_memory_limit_includes_refit[True-0]"
               "test/tune/test_spark_backend.py::test_fixed_spark_memory_limit_includes_refit[True-1]"
               "test/tune/test_spark_backend.py::test_fixed_spark_memory_limit_includes_refit[True-2]"
-              test/automl/test_training_log_append.py::test_training_log_validates_before_writing_or_advancing_ids
-              test/tune/test_spark_backend.py::test_fixed_spark_array_starting_points
               test/tune/test_spark_backend.py::test_fixed_spark_distinguishes_integer_and_fraction
               "test/tune/test_spark_backend.py::test_fixed_spark_memory_limit_preserves_valid_point[False]"
               "test/tune/test_spark_backend.py::test_fixed_spark_memory_limit_preserves_valid_point[True]"
               test/automl/test_automl_coverage.py::TestAutoMLSizeFunction::test_size_function_with_ml_key
-              test/automl/test_training_log_append.py::test_training_log_preserves_array_types_without_converting_lists
-              test/automl/test_training_log_append.py::test_training_log_rejects_masked_arrays_without_advancing_checkpoint
               "test/tune/test_spark_backend.py::test_fixed_spark_starting_points_with_validation[False]"
               "test/tune/test_spark_backend.py::test_fixed_spark_starting_points_with_validation[True]"
               test/automl/test_model.py::test_prep

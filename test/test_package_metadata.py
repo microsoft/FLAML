@@ -251,6 +251,12 @@ def test_ci_matrix_preserves_arm64_and_split_spark_jobs():
         ("3.15", "4.3.0"),
     }
     assert len({entry["runtime-id"] for entry in spark_entries}) == len(spark_entries)
+    gate = next(
+        step["run"] for step in jobs["build"]["steps"] if step.get("name", "").startswith("Require Python 3.15")
+    )
+    shared = gate.split('if [ "${{ matrix.os }}"', 1)[0]
+    assert "test_fixed_spark_partial_grid_starts" in shared
+    assert "test_training_log_checkpoint_matches_replay_on_ties" in shared
     assert set(jobs["coverage"]["needs"]) == {"build", "spark"}
     test_step = next(step for step in jobs["build"]["steps"] if step.get("name") == "Test with pytest (notspark)")
     assert test_step["env"]["PYTEST_FAULTHANDLER_TIMEOUT"] == (

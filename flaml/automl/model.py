@@ -1566,7 +1566,8 @@ class LGBMEstimator(BaseEstimator):
         depth = config.get("max_depth")
         depth = depth if depth is not None and depth > 0 else 16
         num_leaves = int(round(config.get("num_leaves") or config.get("max_leaves") or 1 << int(depth)))
-        n_estimators = int(round(config.get("n_estimators", cls.DEFAULT_ITER)))
+        iterations = config.get("n_estimators")
+        n_estimators = int(round(cls.DEFAULT_ITER if iterations is None else iterations))
         return (num_leaves * 3 + (num_leaves - 1) * 4 + 1.0) * n_estimators * 8
 
     def __init__(self, task="binary", **config):
@@ -1660,7 +1661,7 @@ class LGBMEstimator(BaseEstimator):
                     n_iter,
                     (
                         int((budget - time.time() + start_time - self._t1) / self._time_per_iter + 1)
-                        if budget is not None
+                        if budget is not None and self._time_per_iter
                         else n_iter
                     ),
                     (
@@ -1999,9 +2000,14 @@ class RandomForestEstimator(SKLearnEstimator, LGBMEstimator):
 
     @classmethod
     def size(cls, config):
-        if "max_leaf_nodes" in config:
-            config = dict(config, max_leaves=config["max_leaf_nodes"])
-        return super().size(config)
+        leaves = config.get("max_leaf_nodes", config.get("max_leaves"))
+        rows = config.get("FLAML_sample_size")
+        if rows:
+            leaves = min(leaves or rows, rows)
+        depth = config.get("max_depth")
+        if leaves and depth and 0 < depth < int(leaves).bit_length():
+            leaves = min(leaves, 1 << int(depth))
+        return super().size(dict(config, max_leaves=leaves))
 
     def config2params(self, config: dict) -> dict:
         params = super().config2params(config)
