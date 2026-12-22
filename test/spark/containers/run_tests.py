@@ -168,7 +168,6 @@ def main():
             sys.argv[1:]
             or [
                 "test/",
-                "--ignore=test/autogen",
                 "--ignore=test/nlp",
                 "--reruns",
                 "2",

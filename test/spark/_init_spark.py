@@ -50,7 +50,9 @@ def init_spark_session(app_name: str = "MyApp", master: str | None = None):
     Imports ``pyspark`` lazily so this module remains importable in
     environments where pyspark is not installed (collection-time safety).
     An explicit master overrides ``FLAML_TEST_SPARK_MASTER``; otherwise local
-    development continues to use ``local[2]``.
+    development continues to use ``local[2]``. ``FLAML_TEST_MAVEN_REPOSITORIES``
+    replaces the extra MMLSpark repository, not Spark's default Ivy resolvers.
+    Mirror-only builds also need a restricted ``spark.jars.ivySettings`` file.
     """
     import pyspark
 
@@ -58,7 +60,10 @@ def init_spark_session(app_name: str = "MyApp", master: str | None = None):
         pyspark.sql.SparkSession.builder.appName(app_name)
         .master(master if master is not None else os.environ.get("FLAML_TEST_SPARK_MASTER", "local[2]"))
         .config("spark.jars.packages", _spark_jars_packages())
-        .config("spark.jars.repositories", "https://mmlspark.azureedge.net/maven")
+        .config(
+            "spark.jars.repositories",
+            os.environ.get("FLAML_TEST_MAVEN_REPOSITORIES") or "https://mmlspark.azureedge.net/maven",
+        )
         .config("spark.sql.debug.maxToStringFields", "100")
         .config("spark.driver.extraJavaOptions", "-Xss1m")
         .config("spark.executor.extraJavaOptions", "-Xss1m")
