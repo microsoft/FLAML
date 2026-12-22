@@ -185,7 +185,6 @@ notebook/lightning_logs/
 lightning_logs/
 
 flaml/autogen/extensions/tmp/
-test/autogen/my_tmp/
 catboost_*
 
 # Internal configs
