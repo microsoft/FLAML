@@ -79,6 +79,8 @@ class TimeSeriesEstimator(SKLearnEstimator):
             fourier_time=self.params.get("fourier_time_features"),
             reserved_columns=self._reserved_input_columns(X),
             required_columns=self._trained_feature_columns(),
+            # None for a model saved before they were recorded
+            input_columns=getattr(self, "_input_columns", None),
         )
 
         if isinstance(X, TimeSeriesDataset):

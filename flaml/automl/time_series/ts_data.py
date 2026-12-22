@@ -399,6 +399,7 @@ def enrich_dataframe(
     fourier_time: bool = True,
     reserved_columns=(),
     required_columns=(),
+    input_columns=None,
 ) -> pd.DataFrame:
     """Add calendar features for each datetime column of df.
 
@@ -406,12 +407,15 @@ def enrich_dataframe(
     in reserved_columns (the columns a model was trained on, so that a regressor or label missing
     at prediction time isn't silently replaced by calendar values). required_columns are features a
     fitted model needs: those that only the encoding used before raw calendar values produced are
-    added back, so models saved with fourier_time=False keep predicting.
+    added back, so models saved with fourier_time=False keep predicting. input_columns are all the
+    columns a model was trained on, if known: any other column of df doesn't stand in for the calendar
+    feature of its name, but is replaced by it.
     """
     if isinstance(df, pd.Series):
         df = pd.DataFrame(df)
 
-    taken = set(df.columns) | set(reserved_columns)
+    kept = set(df.columns) if input_columns is None else set(df.columns) & set(input_columns)
+    taken = kept | set(reserved_columns)
     new_cols = []
     for col in df.columns:
         if is_datetime64_any_dtype is not None and is_datetime64_any_dtype(df[col]):
@@ -437,6 +441,8 @@ def enrich_dataframe(
             date_feat = pd.DataFrame(re_date_feat, index=df.index)
             new_cols.append(date_feat)
 
+    generated = {c for features in new_cols for c in features.columns}
+    df = df[[c for c in df.columns if c not in generated]]
     return pd.concat([df] + new_cols, axis=1, verify_integrity=True)
 
 
@@ -445,14 +451,24 @@ def enrich_dataset(
     fourier_degree: int = 0,
     remove_constants: bool = False,
     fourier_time: bool = True,
-    reserved_columns=(),
+    reserved_columns=None,
     required_columns=(),
+    input_columns=None,
 ) -> TimeSeriesDataset:
+    """Add calendar features to both partitions, see enrich_dataframe.
+
+    By default, reserved_columns are the columns of both partitions, so that a feature which only one
+    of them has isn't silently a calendar feature in the other.
+    """
+    if reserved_columns is None:
+        reserved_columns = [*X.train_data.columns, *(() if X.test_data is None else X.test_data.columns)]
     # a target is never a calendar feature, also in a test partition that doesn't have it
     reserved_columns = {*reserved_columns, *X.target_names}
 
     def enrich(df):
-        return enrich_dataframe(df, fourier_degree, remove_constants, fourier_time, reserved_columns, required_columns)
+        return enrich_dataframe(
+            df, fourier_degree, remove_constants, fourier_time, reserved_columns, required_columns, input_columns
+        )
 
     new_train = enrich(X.train_data)
     new_test = None if X.test_data is None else enrich(X.test_data)

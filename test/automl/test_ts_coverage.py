@@ -412,6 +412,22 @@ class TestEnrichDataset:
         assert set(result.train_data.columns) - {target} == set(result.test_data.columns)
         assert len(result.test_data.columns) > 1
 
+    @pytest.mark.parametrize("partition", ["train_data", "test_data"])
+    @pytest.mark.parametrize("fourier_time, feature", [(False, "date_month"), (True, "date_month_sin")])
+    def test_feature_of_one_partition_is_not_generated_in_the_other(self, fourier_time, feature, partition):
+        # otherwise the feature would have the user's values in one partition and calendar values in the other
+        from flaml.automl.time_series.ts_data import enrich_dataset
+
+        ds = _make_ts_dataset(60, test_len=10)
+        getattr(ds, partition)[feature] = 1000.0
+        result = enrich_dataset(ds, fourier_degree=1, fourier_time=fourier_time)
+        other = result.test_data if partition == "train_data" else result.train_data
+        assert (getattr(result, partition)[feature] == 1000.0).all()
+        assert feature not in other.columns
+        # both partitions still get the other calendar features
+        assert set(getattr(result, partition).columns) - {feature} == set(other.columns)
+        assert "date_dayofweek" in other.columns or "date_dayofweek_sin" in other.columns
+
     def test_enrich_dataset(self):
         from flaml.automl.time_series.ts_data import enrich_dataset
 
@@ -822,6 +838,30 @@ class TestSARIMAX:
         assert len(est.predict(ds)) == 10
         # without the regressor, prediction doesn't fill it in with calendar months
         assert "date_month" not in est.enrich(df[["date"]].iloc[70:]).columns
+
+    @pytest.mark.skipif(
+        not _can_import("statsmodels"),
+        reason="statsmodels not installed",
+    )
+    @pytest.mark.parametrize("fourier_time_features, column", [(0, "date_month"), (1, "date_month_sin")])
+    def test_column_only_in_the_prediction_data_is_ignored(self, fourier_time_features, column):
+        # it doesn't stand in for the calendar feature of that name, which the model was trained on
+        from flaml.automl.time_series.ts_data import TimeSeriesDataset
+        from flaml.automl.time_series.ts_model import SARIMAX
+
+        ds = _make_ts_dataset(80, test_len=10)
+        params = dict(p=1, d=0, q=0, P=0, D=0, Q=0, s=7, monthly_fourier_degree=0)
+        est = SARIMAX(task="ts_forecast", fourier_time_features=fourier_time_features, **params)
+        est.fit(ds, budget=10)
+        assert column in est.regressors
+        expected = est.predict(ds)
+        future = ds.test_data[["date"]].assign(**{column: 1000.0, "other": 1.0})
+        assert np.allclose(est.predict(future), expected)
+        assert np.allclose(
+            est.predict(TimeSeriesDataset(ds.train_data, "date", ds.target_names, None, future)), expected
+        )
+        # a column that no calendar feature is named like stays
+        assert "other" in est.enrich(future).columns
 
     @pytest.mark.skipif(
         not _can_import("statsmodels"),
