@@ -508,6 +508,49 @@ def test_single_class_xgboost_public_probabilities_preserve_nan(learner, input_m
     np.testing.assert_array_equal(probabilities[1::2, 0], 1)
 
 
+@pytest.mark.parametrize("skip_transform", [False, True])
+def test_single_class_xgboost_labels_ignore_positive_margin(skip_transform):
+    rng = np.random.RandomState(81)
+    y = np.zeros(3000, dtype=int)
+    y[1500], y[2500] = 1, 2
+    X = rng.randn(len(y), 4)
+    X_val = rng.randn(20, 4)
+    automl = AutoML()
+    automl.fit(
+        X,
+        y,
+        X_val=X_val,
+        y_val=np.arange(len(X_val)) % 2,
+        task="classification",
+        metric="log_loss",
+        estimator_list=["xgboost"],
+        max_iter=2,
+        seed=1,
+        min_sample_size=50,
+        sample=True,
+        starting_points={},
+        auto_augment=False,
+        n_jobs=1,
+        verbose=0,
+        retrain_full=False,
+        skip_transform=skip_transform,
+    )
+    np.testing.assert_array_equal(automl.model.classes_, [0])
+    options = {"base_margin": np.full(len(X_val), 50.0)}
+    features = automl.preprocess(X_val)
+    # The backend thresholds this margin to a class it never observed.
+    np.testing.assert_array_equal(automl.model.predict(features, **options), 1)
+    for predictor in (automl, make_automl_pipeline(automl, automl.model)):
+        predictions = predictor.predict(X_val, **options)
+        np.testing.assert_array_equal(predictions, 0)
+        probabilities = predictor.predict_proba(X_val, **options)
+        np.testing.assert_array_equal(predictor.classes_[probabilities.argmax(axis=1)], predictions)
+        if skip_transform:
+            margins = predictor.predict(X_val, output_margin=True, **options)
+            np.testing.assert_array_equal(margins, automl.model.predict(features, output_margin=True, **options))
+            assert (margins > 0).all()
+
+
 @pytest.mark.parametrize("input_mode", ["skip", "sparse"])
 @pytest.mark.parametrize(
     "learner, labels, sole_class",
@@ -684,6 +727,25 @@ def test_exported_pipeline_replaces_native_classes_on_custom_learner_refit(metho
     getattr(pipeline, method)(X, np.where(y == 1, 10, 20))
     np.testing.assert_array_equal(pipeline.classes_, [10, 20])
     assert pipeline.predict_proba(X).shape == (len(y), 2)
+
+
+@pytest.mark.parametrize("encoded", [False, True])
+@pytest.mark.parametrize("present_classes", [[0, 2], [0]])
+def test_exported_pipeline_aligns_log_probabilities(encoded, present_classes):
+    from sklearn.naive_bayes import GaussianNB
+
+    X, y = _three_class_data()
+    automl = AutoML()
+    automl.fit(X, np.array(["a", "b", "c"])[y] if encoded else y, skip_transform=not encoded, **SETTINGS)
+    subset = np.isin(y, present_classes)
+    classifier = GaussianNB().fit(X[subset], y[subset])
+    exported = make_automl_pipeline(automl, classifier)
+    log_probabilities = exported.predict_log_proba(X)
+    assert log_probabilities.shape == (len(y), len(exported.classes_))
+    np.testing.assert_array_equal(log_probabilities[:, present_classes], classifier.predict_log_proba(X))
+    np.testing.assert_array_equal(np.delete(log_probabilities, present_classes, axis=1), -np.inf)
+    np.testing.assert_allclose(np.exp(log_probabilities), exported.predict_proba(X))
+    assert not hasattr(make_automl_pipeline(automl, automl.model), "predict_log_proba")
 
 
 def test_export_with_different_target_domain_uses_supplied_classes():
@@ -1045,6 +1107,15 @@ def test_unseen_validation_labels_rejected_before_log_loss(monkeypatch, sparse_i
         ml.sklearn_metric_loss_score("log_loss", np.full((3, 3), 1 / 3), np.array([3, 3, 3]), labels=[0, 1, 2])
     assert called == []
 
+    validated = []
+    validate = ml._validate_log_loss_labels
+
+    def recording(y_true, labels):
+        validated.append((np.unique(y_true).tolist(), list(labels)))
+        return validate(y_true, labels)
+
+    # Installed after the direct call, so only holdout scoring inside fit is recorded.
+    monkeypatch.setattr(ml, "_validate_log_loss_labels", recording)
     automl = AutoML()
     automl.fit(
         X_train,
@@ -1056,13 +1127,15 @@ def test_unseen_validation_labels_rejected_before_log_loss(monkeypatch, sparse_i
         metric="log_loss",
         n_jobs=1,
         verbose=0,
-        max_iter=1,
+        max_iter=2,  # A single iteration can skip holdout scoring.
         auto_augment=False,
         retrain_full=False,
         starting_points={},
         seed=1,
         skip_transform=not sparse_input,
     )
+    assert validated
+    assert all(call == ([3], [0, 1, 2]) for call in validated)
     assert called == []
     assert np.isinf(automl.best_loss)
 
@@ -1241,6 +1314,55 @@ def test_sampled_lightgbm_callable_objective(learner):
     np.testing.assert_array_equal(automl.predict_proba(rows), expected)
     exported = make_automl_pipeline(automl, automl.model)
     np.testing.assert_array_equal(exported.predict_proba(rows), expected)
+
+
+@pytest.mark.parametrize("override_predict", [False, True])
+def test_single_class_custom_probability_lgbm_preserves_raw_predict(override_predict):
+    class ProbabilityLGBM(LGBMEstimator):
+        def predict_proba(self, X, **kwargs):
+            raw = super().predict_proba(X, **kwargs)
+            p = 1.0 / (1.0 + np.exp(-raw))
+            return np.column_stack([1.0 - p, p])
+
+    class ForwardingLGBM(ProbabilityLGBM):
+        def predict(self, X, **kwargs):
+            return super().predict(X, **kwargs)
+
+    def objective(labels, scores):
+        return scores - 1.5, np.ones_like(scores)
+
+    rng = np.random.RandomState(81)
+    X = rng.randn(3000, 4)
+    y = np.full(3000, 7, dtype=int)
+    y[-1] = 9  # The retained sample sees only class 7.
+    automl = AutoML()
+    learner_cls = ForwardingLGBM if override_predict else ProbabilityLGBM
+    automl.add_learner("probability_lgbm", learner_cls)
+    automl.fit(
+        X,
+        y,
+        X_val=X[:20],
+        y_val=y[:20],
+        estimator_list=["probability_lgbm"],
+        custom_hp={"probability_lgbm": {"objective": {"domain": objective}, "min_child_samples": {"domain": 2}}},
+        metric=lambda *args: (0.0, {}),
+        max_iter=2,
+        min_sample_size=60,
+        sample=True,
+        starting_points={},
+        auto_augment=False,
+        retrain_full=False,
+        skip_transform=True,
+        task="classification",
+        n_jobs=1,
+        verbose=0,
+    )
+    rows = X[:5]
+    raw = automl.model.predict(automl.preprocess(rows))
+    np.testing.assert_array_equal(automl.model.classes_, [7])
+    assert not np.all(raw == 7)
+    np.testing.assert_array_equal(automl.predict(rows), raw)
+    np.testing.assert_array_equal(make_automl_pipeline(automl, automl.model).predict(rows), raw)
 
 
 @pytest.mark.parametrize("missing_class", [0, 1, 2])

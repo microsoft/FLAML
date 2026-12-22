@@ -216,9 +216,9 @@ class AutoMLPipeline(Pipeline):
     """A feature pipeline that preserves AutoML's original target labels.
 
     For tabular classifiers, probability columns follow classes_, with zeroes
-    for classes absent from the fitted sample. Raw scores, leaf indices and
-    feature contributions keep their estimator format. A refit learns a new
-    class axis from the supplied targets.
+    (negative infinity for log-probabilities) for classes absent from the fitted
+    sample. Raw scores, leaf indices and feature contributions keep their
+    estimator format. A refit learns a new class axis from the supplied targets.
     """
 
     def __init__(self, steps, label_transformer=None, *, resampler=None, memory=None, verbose=False):
@@ -339,7 +339,9 @@ class AutoMLPipeline(Pipeline):
         return transformed
 
     def predict(self, X, **params):
-        prediction = super().predict(X, **params)
+        from flaml.automl.ml import _restrict_to_sole_class
+
+        prediction = _restrict_to_sole_class(super().predict(X, **params), self._final_estimator, params)
         restore_index = getattr(type(self._final_estimator), "_restore_prediction_index", None)
         if callable(restore_index):
             prediction = restore_index(self._final_estimator, X, prediction)
@@ -371,9 +373,15 @@ class AutoMLPipeline(Pipeline):
 
     @available_if(lambda self: hasattr(self._final_estimator, "predict_proba"))
     def predict_proba(self, X, **params):
+        return self._align_probabilities(super().predict_proba(X, **params), params)
+
+    @available_if(lambda self: hasattr(self._final_estimator, "predict_log_proba"))
+    def predict_log_proba(self, X, **params):
+        return self._align_probabilities(super().predict_log_proba(X, **params), params, log=True)
+
+    def _align_probabilities(self, probabilities, params, *, log=False):
         from flaml.automl.ml import _align_class_probabilities, _is_probability_output
 
-        probabilities = super().predict_proba(X, **params)
         if not _is_probability_output(self._final_estimator, params):
             return probabilities
         labels = getattr(self, "_native_classes", None)
@@ -382,7 +390,7 @@ class AutoMLPipeline(Pipeline):
         task = getattr(first_step, "task_", None) if isinstance(first_step, _TaskPreprocessor) else None
         if transformer is not None and (task is None or task.name in ("classification", "binary", "multiclass")):
             labels = np.arange(len(transformer.classes_))
-        return _align_class_probabilities(probabilities, self._final_estimator, labels)
+        return _align_class_probabilities(probabilities, self._final_estimator, labels, log=log)
 
     def score(self, X, y=None, sample_weight=None, **params):
         from flaml.automl.time_series.ts_data import TimeSeriesDataset

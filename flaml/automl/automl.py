@@ -23,6 +23,7 @@ from flaml.automl.logger import logger, logger_formatter
 from flaml.automl.ml import (
     _align_class_probabilities,
     _is_probability_output,
+    _restrict_to_sole_class,
     _validate_resampler,
     huggingface_metric_to_mode,
     sklearn_metric_name_set,
@@ -1066,7 +1067,7 @@ class AutoML(BaseEstimator):
         if autofe is not None:
             time_col = getattr(estimator, "time_col", None)
             X = autofe.transform(X, time_col)
-        y_pred = estimator.predict(X, **pred_kwargs)
+        y_pred = _restrict_to_sole_class(estimator.predict(X, **pred_kwargs), estimator, pred_kwargs)
         restore_index = getattr(type(estimator), "_restore_prediction_index", None)
         if callable(restore_index):
             y_pred = restore_index(estimator, original_X, y_pred)

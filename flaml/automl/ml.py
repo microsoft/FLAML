@@ -785,35 +785,65 @@ def _is_probability_output(estimator, options):
     if any(options.get(key) for key in ("raw_score", "pred_leaf", "pred_contrib")):
         return False
     # Only unwrap FLAML's pass-through method. A custom learner can turn margins into probabilities.
-    if getattr(estimator.predict_proba, "__func__", None) is BaseEstimator.predict_proba:
+    predict_proba = getattr(estimator, "predict_proba", None)
+    if getattr(predict_proba, "__func__", None) is BaseEstimator.predict_proba:
         estimator = estimator.model
+        predict_proba = getattr(estimator, "predict_proba", None)
     return not (
         LGBMClassifier is not None
-        and getattr(estimator.predict_proba, "__func__", None) is LGBMClassifier.predict_proba
+        and getattr(predict_proba, "__func__", None) is LGBMClassifier.predict_proba
         and callable(estimator.objective_)
     )
 
 
-def _align_class_probabilities(predictions, estimator, labels):
-    """Match sampled classifiers' probability columns to the supplied label order."""
+def _is_sole_class_implicit_binary(estimator):
+    """Whether a one-class fit uses a binary API that can emit an implicit second class."""
+    if not isinstance(getattr(estimator, "model", estimator), _IMPLICIT_BINARY_CLASSIFIERS):
+        return False
+    classes = getattr(estimator, "classes_", None)
+    return classes is not None and len(classes) == 1
+
+
+def _is_label_output(estimator, options):
+    if any(options.get(key) for key in ("output_margin", "raw_score", "pred_leaf", "pred_contrib")):
+        return False
+    # LightGBM returns raw scores for callable objectives regardless of wrapper overrides.
+    underlying = getattr(estimator, "model", estimator)
+    return not (
+        LGBMClassifier is not None
+        and isinstance(underlying, LGBMClassifier)
+        and callable(getattr(underlying, "objective_", None))
+    )
+
+
+def _restrict_to_sole_class(predictions, estimator, options):
+    """Keep label predictions within the sole observed class, leaving diagnostic outputs unchanged."""
+    if (
+        isinstance(predictions, (DataFrame, Series, psDataFrame, psSeries))
+        or not _is_sole_class_implicit_binary(estimator)
+        or not _is_label_output(estimator, options)
+    ):
+        return predictions
+    values = np.asarray(predictions)
+    if values.ndim != 1:
+        return predictions
+    return np.full(values.shape, estimator.classes_[0], dtype=np.asarray(estimator.classes_).dtype)
+
+
+def _align_class_probabilities(predictions, estimator, labels, *, log=False):
+    """Match sampled classifiers' (log-)probability columns to the supplied label order."""
     if labels is None or isinstance(predictions, (psDataFrame, psSeries)):
         return predictions
     classes = getattr(estimator, "classes_", None)
     probabilities = np.asarray(predictions)
     if classes is None or probabilities.ndim != 2:
         return predictions
-    # These binary APIs can emit an implicit second class even for a one-class fit.
     # Normalize over the sole observed class before aligning binary or multiclass labels.
-    if (
-        len(classes) == 1
-        and probabilities.shape[1] == 2
-        and len(np.unique(labels)) > 1
-        and isinstance(getattr(estimator, "model", estimator), _IMPLICIT_BINARY_CLASSIFIERS)
-    ):
+    if probabilities.shape[1] == 2 and len(np.unique(labels)) > 1 and _is_sole_class_implicit_binary(estimator):
         # Invalid backend rows must not become confident finite predictions.
-        probabilities = np.where(
-            np.isfinite(probabilities).all(axis=1, keepdims=True), np.ones_like(probabilities[:, :1]), np.nan
-        )
+        # Negative infinity is a valid log-probability.
+        finite = np.isfinite(np.exp(probabilities) if log else probabilities).all(axis=1, keepdims=True)
+        probabilities = np.where(finite, np.full_like(probabilities[:, :1], 0 if log else 1), np.nan)
     if probabilities.shape[1] != len(classes):
         return predictions
     labels = np.asarray(labels)
@@ -822,7 +852,7 @@ def _align_class_probabilities(predictions, estimator, labels):
     positions = {label: index for index, label in enumerate(labels)}
     if any(label not in positions for label in classes):
         return predictions
-    aligned = np.zeros((len(probabilities), len(labels)), dtype=probabilities.dtype)
+    aligned = np.full((len(probabilities), len(labels)), -np.inf if log else 0, dtype=probabilities.dtype)
     aligned[:, [positions[label] for label in classes]] = probabilities
     return aligned
 
