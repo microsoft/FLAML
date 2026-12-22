@@ -62,10 +62,14 @@ There is currently no formal reviewer solicitation process. Current reviewers id
 
 ```bash
 git clone https://github.com/microsoft/FLAML.git
-pip install -e ".[notebook]"
+cd FLAML
+python -m pip install -e ".[automl,notebook]"
+python -m pip install pre-commit
 ```
 
-In case the `pip install` command fails, try escaping the brackets such as `pip install -e .\[notebook\]`.
+The `automl` extra installs the dependencies for developing AutoML estimators;
+`notebook` adds Jupyter for running the examples. For tuning-only development,
+you can install the base package with `python -m pip install -e .` instead.
 
 ### Docker
 
@@ -91,7 +95,7 @@ Run `pre-commit install` to install pre-commit into your git hooks. Before you c
 Any code you commit should not decrease coverage. To run all unit tests, install the [test] option under FLAML/:
 
 ```bash
-pip install -e."[test]"
+python -m pip install -e ".[test]"
 coverage run -m pytest test
 coverage combine
 ```
