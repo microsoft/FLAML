@@ -191,6 +191,7 @@ jobs:
               test/tune/test_spark_backend.py::test_fixed_spark_rechecks_fitted_refit_size
               "test/tune/test_spark_backend.py::test_fixed_spark_selection_honors_reported_limit[pred_time]"
               "test/tune/test_spark_backend.py::test_fixed_spark_selection_honors_reported_limit[val_loss]"
+              "test/tune/test_spark_backend.py::test_fixed_spark_selection_honors_reported_limit[precision]"
               "test/tune/test_spark_backend.py::test_fixed_spark_memory_limit_includes_refit[False-1]"
               "test/tune/test_spark_backend.py::test_fixed_spark_memory_limit_includes_refit[False-2]"
               "test/tune/test_spark_backend.py::test_fixed_spark_memory_limit_includes_refit[True-1]"

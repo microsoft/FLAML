@@ -3108,6 +3108,10 @@ class AutoML(BaseEstimator):
         if not self._sample:
             config.pop("FLAML_sample_size", None)
         result["config"] = config
+        # Rejected AutoFE trials have no custom metrics and cannot be selected.
+        if not np.isfinite(result["val_loss"]):
+            result["val_loss"] = np.inf
+            return
         trained = result.get("trained_estimator")
         iteration = getattr(trained, "ITER_HP", None)
         if self._state.retrain_final and iteration and trained.params.get(iteration):

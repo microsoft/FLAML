@@ -900,9 +900,17 @@ def test_fixed_spark_memory_limit_includes_refit(spark_backend, fixed_forest, mo
     assert any("mem_thres" in str(call) for call in warning.call_args_list)
 
 
-@pytest.mark.parametrize("metric_name", ["pred_time", "val_loss"])
+@pytest.mark.parametrize("metric_name", ["pred_time", "val_loss", "precision"])
 def test_fixed_spark_selection_honors_reported_limit(spark_backend, fixed_forest, tmp_path, metric_name):
     from flaml.automl.training_log import training_log_reader
+    from flaml.fabric.autofe import AutoFEIncompatibleDataError
+
+    def metric(X, y, estimator, *args, **kwargs):
+        if estimator.estimator.max_depth == 1:
+            if metric_name == "precision":
+                raise AutoFEIncompatibleDataError("Candidate rejected before reporting precision")
+            return 0.1, {metric_name: 0.2}
+        return 0.2, {metric_name: 0.01}
 
     X, y = make_classification(n_samples=100, n_features=6, random_state=41)
     automl = AutoML(mlflow_logging=False)
@@ -915,9 +923,7 @@ def test_fixed_spark_selection_honors_reported_limit(spark_backend, fixed_forest
         estimator_list=["fixed"],
         eval_method="holdout",
         starting_points={"fixed": [{"max_depth": 1}, {"max_depth": 2}]},
-        metric=lambda X, y, estimator, *args, **kwargs: (
-            (0.1, {metric_name: 0.2}) if estimator.estimator.max_depth == 1 else (0.2, {metric_name: 0.01})
-        ),
+        metric=metric,
         metric_constraints=[(metric_name, "<=", 0.1)],
         log_file_name=log,
         log_type="all",
@@ -930,8 +936,12 @@ def test_fixed_spark_selection_honors_reported_limit(spark_backend, fixed_forest
     )
     assert automl.best_config == {"max_depth": 2}
     with training_log_reader(log) as reader:
-        checkpoint = json.loads(Path(log).read_text().splitlines()[-1])
-        assert reader.get_record(checkpoint["curr_best_record_id"]).config["max_depth"] == 2
+        records = {record.record_id: record for record in reader.records()}
+    assert len(records) == 2
+    rejected = next(record for record in records.values() if record.config["max_depth"] == 1)
+    assert rejected.validation_loss == np.inf
+    checkpoint = json.loads(Path(log).read_text().splitlines()[-1])
+    assert records[checkpoint["curr_best_record_id"]].config["max_depth"] == 2
 
 
 @pytest.mark.parametrize("retrain_full", [False, True])
