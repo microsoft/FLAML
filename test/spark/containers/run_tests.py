@@ -200,6 +200,8 @@ def main():
     paths = ["test/"]
     if not sys.argv[1:] and sys.version_info[:2] == (3, 15):
         paths = [
+            "test/spark/test_ensemble.py::TestEnsemble::test_ensemble",
+            "test/spark/test_multiclass.py::TestMultiClass::test_custom_learner",
             "test/spark/test_tune.py::test_tune_spark",
             "test/spark/test_utils.py::test_overtime_monitor_requires_a_real_spark_cancellation",
             "test/spark/test_utils.py::test_requested_cancellation_does_not_hide_a_real_spark_worker_failure",
