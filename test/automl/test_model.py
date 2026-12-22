@@ -718,6 +718,47 @@ def test_sefr_boost_budget():
     assert fallback.params["n_estimators"] == kept
 
 
+def test_sefr_boost_cv_folds_request_the_configured_rounds():
+    # CV reuses one estimator for every fold; a fold that keeps fewer rounds must not
+    # shrink the rounds the next fold asks for, and the saved count is the most kept
+    X, y = make_classification(300, 8, random_state=0)
+    est = SEFRBoostEstimator(task="binary", n_estimators=6)
+    est.fit(X, y, budget=0)
+    assert est.params["n_estimators"] == 1
+    est.cleanup()
+    est.fit(X, y)
+    assert len(est.model.estimators_) == 6
+    assert est.params["n_estimators"] == 6
+    est.cleanup()
+    est.fit(X, y, budget=0)
+    assert len(est.model.estimators_) == 1
+    assert est.params["n_estimators"] == 6
+
+
+def test_sefr_row_chunks_count_each_rows_entries(monkeypatch):
+    # stored entries can pile up in a few rows; every chunk's copy must stay bounded
+    from scipy.sparse import csr_matrix, vstack
+
+    import flaml.automl.contrib.sefr as sefr
+
+    monkeypatch.setattr(sefr, "_CHUNK_ENTRIES", 2000)
+    dense_rows = csr_matrix(np.ones((40, 100)))
+    empty_rows = csr_matrix((4000, 100))
+    X = vstack([dense_rows, empty_rows]).tocsr()
+    bounds = sefr._row_chunks(X, 1)
+    assert bounds[0][0] == 0 and bounds[-1][1] == X.shape[0]
+    assert all(end > start for start, end in bounds)
+    assert all(a[1] == b[0] for a, b in zip(bounds, bounds[1:]))
+    assert max(X[start:end].nnz for start, end in bounds) <= 2000
+    # gathered rows are bounded the same way
+    rows = np.arange(X.shape[0])[::-1]
+    gathered = sefr._row_chunks(X, 1, rows)
+    assert max(X[rows[start:end]].nnz for start, end in gathered) <= 2000
+    # a row longer than the cap is a chunk of its own
+    wide = csr_matrix(np.ones((3, 5000)))
+    assert sefr._row_chunks(wide, 1) == [(0, 1), (1, 2), (2, 3)]
+
+
 def test_sefr_boost_routes_all_sefr_options():
     # every SEFRClassifier option configures the base learner, not AdaBoost
     X, y = make_classification(300, 8, random_state=0)
@@ -750,7 +791,8 @@ def test_sefr_blas_limit_fallback_and_serialized(monkeypatch):
         def __exit__(self, *exc):
             return False
 
-    monkeypatch.delattr(threadpoolctl, "ThreadpoolController")
+    # raising=False: on threadpoolctl 2.x the attribute is already absent
+    monkeypatch.delattr(threadpoolctl, "ThreadpoolController", raising=False)
     monkeypatch.setattr(threadpoolctl, "threadpool_limits", Limits)
     SEFRClassifier(n_jobs=1).fit(X, y)
     assert calls and set(calls) == {(1, "blas")}
@@ -773,6 +815,8 @@ def test_sefr_blas_limit_fallback_and_serialized(monkeypatch):
         def limit(self, limits, user_api):
             return Counted(limits, user_api)
 
+    # the controller path, also on threadpoolctl 2.x, where the class does not exist
+    monkeypatch.setattr(threadpoolctl, "ThreadpoolController", Controller, raising=False)
     monkeypatch.setattr(sefr, "_BLAS_CONTROLLER", [Controller()])
     X_big, y_big = make_classification(5000, 20, random_state=0)
     threads = [threading.Thread(target=lambda: SEFRClassifier(n_jobs=1).fit(X_big, y_big)) for _ in range(4)]

@@ -75,7 +75,7 @@ _CALIBRATION_MAX_ENTRIES = 10_000_000
 # closed form, against the weighted mean log loss; keeps separable data finite.
 _CALIBRATION_PENALTY = 1e-3
 # entries per chunk when scoring rows: the chunk's scores, and the feature values it
-# copies (see _chunk_rows)
+# copies (see _row_chunks)
 _CHUNK_ENTRIES = 1_000_000
 # created on first use: building a controller inspects the loaded libraries, while
 # applying a limit through it is cheap, and SEFR-boost applies one per round
@@ -112,19 +112,32 @@ def _limit_blas(n_jobs):
             yield
 
 
-def _chunk_rows(X, n_heads, gather=False):
-    """Rows per chunk when scoring ``X`` against ``n_heads`` heads.
+def _row_chunks(X, n_heads, rows=None):
+    """``(start, end)`` bounds of the row chunks for scoring ``X``, or ``X[rows]``, against ``n_heads`` heads.
 
-    A chunk holds about ``_CHUNK_ENTRIES`` scores, and copies about as many feature values:
-    a sparse row slice copies its stored entries, and gathering dense rows by index
-    (``gather``) copies them whole, while a dense row slice is a view.
+    A chunk holds at most about ``_CHUNK_ENTRIES`` scores, and copies at most about as many
+    feature values: a sparse row slice copies its rows' stored entries, which are counted
+    row by row because rows can differ a lot, and gathering dense rows by index (``rows``)
+    copies them whole, while a dense row slice is a view. A single sparse row with more
+    stored entries than that is a chunk of its own.
     """
-    per_row = n_heads
-    if issparse(X):
-        per_row = max(per_row, -(-X.nnz // max(1, X.shape[0])))
-    elif gather:
-        per_row = max(per_row, X.shape[1])
-    return max(1, _CHUNK_ENTRIES // max(1, per_row))
+    n = X.shape[0] if rows is None else rows.size
+    per_row = n_heads if issparse(X) or rows is None else max(n_heads, X.shape[1])
+    max_rows = max(1, _CHUNK_ENTRIES // max(1, per_row))
+    if not issparse(X):
+        return [(start, min(n, start + max_rows)) for start in range(0, n, max_rows)]
+    lengths = np.diff(X.tocsr().indptr)
+    if rows is not None:
+        lengths = lengths[rows]
+    ends = np.concatenate(([0], np.cumsum(lengths)))
+    bounds, start = [], 0
+    while start < n:
+        # the last row whose entries still fit, at least one row, at most max_rows
+        fit = int(np.searchsorted(ends, ends[start] + _CHUNK_ENTRIES, side="right")) - 1
+        end = min(n, start + max_rows, max(start + 1, fit))
+        bounds.append((start, end))
+        start = end
+    return bounds
 
 
 def _class_sums(X, y_index, sample_weight, n_classes):
@@ -435,13 +448,13 @@ class SEFRClassifier(ClassifierMixin, SKLearnBaseEstimator):
 
     def _score_std(self, X, sample_weight, score_mean):
         """Weighted standard deviation of each head's training scores, in row chunks."""
-        chunk = _chunk_rows(X, self.coef_.shape[0])
+        bounds = _row_chunks(X, self.coef_.shape[0])
         second = np.zeros(self.coef_.shape[0])
-        for start in range(0, X.shape[0], chunk):
+        for start, end in bounds:
             # a sparse row slice is a copy, so take X itself when it is a single chunk
-            rows = X if chunk >= X.shape[0] else X[start : start + chunk]
+            rows = X if len(bounds) == 1 else X[start:end]
             centered = np.asarray(rows @ self.coef_.T) - score_mean
-            second += sample_weight[start : start + chunk] @ (centered * centered)
+            second += sample_weight[start:end] @ (centered * centered)
         return np.sqrt(second / sample_weight.sum())
 
     def _calibration_sample(self, y_index, weights):
@@ -520,9 +533,8 @@ class SEFRClassifier(ClassifierMixin, SKLearnBaseEstimator):
         else:
             # gather the subsample in row chunks, so the copied features stay bounded
             margins = np.empty((rows.size, self.coef_.shape[0]))
-            chunk = _chunk_rows(X, self.coef_.shape[0], gather=True)
-            for start in range(0, rows.size, chunk):
-                margins[start : start + chunk] = np.asarray(X[rows[start : start + chunk]] @ self.coef_.T)
+            for start, end in _row_chunks(X, self.coef_.shape[0], rows):
+                margins[start:end] = np.asarray(X[rows[start:end]] @ self.coef_.T)
         margins -= self.intercept_
         if self.classes_.size == 2:
             return _fit_binary(margins[:, 0], y_index[rows] == 1, row_weights, scale, bias[0])
@@ -726,6 +738,10 @@ class SEFRBoostEstimator(SKLearnEstimator):
         super().__init__(task, **config)
         assert self._task.is_classification(), "SEFR is for classification tasks only"
         self.estimator_class = _BudgetedAdaBoostClassifier
+        # _fit records the rounds it kept in params[ITER_HP]; every fit (each CV fold
+        # reuses this object) still asks for the rounds the config requested
+        self._requested_rounds = self.params.get(self.ITER_HP)
+        self._kept_rounds = 0
 
     def fit(self, X_train, y_train, budget=None, free_mem_ratio=0, **kwargs):
         # stop adding rounds once the next one would overrun the budget, keeping the
@@ -742,7 +758,12 @@ class SEFRBoostEstimator(SKLearnEstimator):
         # like the parent, keep group metadata away from the classifier's fit
         kwargs.pop("groups", None)
         X_train = self._preprocess(X_train)
-        model = self.estimator_class(**self.params)
+        params = dict(self.params)
+        if self._requested_rounds is None:
+            params.pop(self.ITER_HP, None)
+        else:
+            params[self.ITER_HP] = self._requested_rounds
+        model = self.estimator_class(**params)
         model._deadline = getattr(self, "_deadline", None)
         try:
             model.fit(X_train, y_train, **kwargs)
@@ -757,7 +778,10 @@ class SEFRBoostEstimator(SKLearnEstimator):
             del model._deadline  # back to the class default: the fitted model has no deadline
             rounds = len(model.estimators_)
         # FLAML saves params[ITER_HP] as the trial's config, and the final model is retrained
-        # from it (usually without a budget), so record the rounds that were kept
-        self.params[self.ITER_HP] = rounds
+        # from it (usually without a budget), so record the rounds that were kept: across
+        # CV folds, the most any fold kept, so one fold that stops early (a deadline, or
+        # a perfect fit) does not truncate the retrained model
+        self._kept_rounds = max(self._kept_rounds, rounds)
+        self.params[self.ITER_HP] = self._kept_rounds
         self._model = model
         return time.time() - start
