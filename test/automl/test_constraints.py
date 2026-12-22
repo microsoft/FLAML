@@ -161,6 +161,32 @@ def test_metric_constraints_custom():
         print(analysis.trials[-1])
 
 
+def test_pred_time_limit_does_not_change_metric_constraints():
+    from sklearn.datasets import make_classification
+
+    X, y = make_classification(n_samples=200, n_features=5, random_state=0)
+    constraints = [("val_loss", "<=", 1.0)]
+    automl = AutoML(pred_time_limit=1e-3, eval_method="holdout", n_jobs=1)
+    for pred_time_limit in [1e-3, 1.0]:
+        automl.fit(
+            X,
+            y,
+            task="classification",
+            estimator_list=["lgbm"],
+            max_iter=2,
+            verbose=0,
+            metric_constraints=constraints,
+            pred_time_limit=pred_time_limit,
+        )
+        # only the limit of this fit applies
+        assert automl.metric_constraints == [("val_loss", "<=", 1.0), ("pred_time", "<=", pred_time_limit)]
+    assert constraints == [("val_loss", "<=", 1.0)]
+    # the same for a limit set in the constructor
+    for _ in range(2):
+        automl.fit(X, y, task="classification", estimator_list=["lgbm"], max_iter=2, verbose=0)
+        assert automl.metric_constraints == [("pred_time", "<=", 1e-3)]
+
+
 if __name__ == "__main__":
     test_metric_constraints()
     test_metric_constraints_custom()
