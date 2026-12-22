@@ -608,11 +608,28 @@ def test_spark_scheduler_stop_preserves_siblings_and_completes_searcher_trials(s
     assert runners[0]._search_alg.on_trial_complete.call_count == 4
 
 
+def test_spark_trial_limit_stops_before_filling_unused_worker_slots(spark_backend):
+    analysis = tune.run(
+        lambda config: {"loss": config["x"]},
+        config={"x": tune.uniform(0, 1)},
+        metric="loss",
+        mode="min",
+        search_alg="RandomSearch",
+        num_samples=3,
+        use_spark=True,
+        n_concurrent_trials=2,
+        verbose=0,
+    )
+    assert spark_backend == [2]
+    assert len(analysis.trials) == 3
+
+
 @pytest.mark.parametrize("sample", [False, True])
 @pytest.mark.parametrize("hpo_method", ["auto", "cfo", "random", "optuna"])
 @pytest.mark.parametrize("retrain_full", [False, True])
+@pytest.mark.parametrize("model_history", [False, True])
 def test_spark_automl_keeps_single_learner_with_empty_search_space(
-    spark_backend, monkeypatch, sample, hpo_method, retrain_full
+    spark_backend, monkeypatch, sample, hpo_method, retrain_full, model_history
 ):
     from flaml.automl.model import SKLearnEstimator
 
@@ -646,6 +663,7 @@ def test_spark_automl_keeps_single_learner_with_empty_search_space(
         min_sample_size=32,
         split_ratio=0.1,
         retrain_full=retrain_full,
+        model_history=model_history,
         max_iter=2,
         n_jobs=1,
         use_spark=True,

@@ -177,10 +177,11 @@ jobs:
           done
           if [ "${{ matrix.os }}" = "ubuntu-latest" ]; then
             runner=(coverage run)
-            for case_id in {False,True}-{auto,cfo,random,optuna}-{False,True}; do
+            for case_id in {False,True}-{False,True}-{auto,cfo,random,optuna}-{False,True}; do
               required+=("test/tune/test_spark_backend.py::test_spark_automl_keeps_single_learner_with_empty_search_space[$case_id]")
             done
             required+=(
+              test/tune/test_spark_backend.py::test_spark_trial_limit_stops_before_filling_unused_worker_slots
               test/automl/test_model.py::test_prep
               test/automl/test_split.py::test_groups_for_classification_task
               test/automl/test_forecast_contracts.py::test_missing_panel_default_explains_supported_alternatives

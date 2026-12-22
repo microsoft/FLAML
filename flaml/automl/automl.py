@@ -3038,6 +3038,7 @@ class AutoML(BaseEstimator):
 
         space = self.search_space
         fixed_learner = self._use_spark and space.keys() == {"learner"}
+        num_samples = 1 if fixed_learner and self._max_iter != 0 else self._max_iter
         hpo_method = self._hpo_method
         if fixed_learner and hpo_method in ("optuna", "random"):
             # There is nothing to sample. Use the grid path to evaluate the sole point once.
@@ -3099,7 +3100,7 @@ class AutoML(BaseEstimator):
                 metric_constraints=self.metric_constraints,
                 seed=self._seed,
                 time_budget_s=time_budget_s,
-                num_samples=self._max_iter,
+                num_samples=num_samples,
                 allow_empty_config=True,
             )
         else:
@@ -3142,7 +3143,7 @@ class AutoML(BaseEstimator):
                 metric="val_loss",
                 mode="min",
                 time_budget_s=time_budget_s,
-                num_samples=self._max_iter,
+                num_samples=num_samples,
                 verbose=max(self.verbose - 2, 0),
                 use_ray=False,
                 use_spark=True,
@@ -3736,7 +3737,10 @@ class AutoML(BaseEstimator):
                         or self._state.time_budget - self._state.time_from_start
                         > self._selected.est_retrain_time(self.data_size_full)
                     )
-                    and self._selected.best_config_sample_size == self._state.data_size[0]
+                    and (
+                        self._selected.best_config_sample_size == self._state.data_size[0]
+                        or (self._use_spark and len(self.estimator_list) == 1 and not self._selected.search_space)
+                    )
                 ):
                     state = self._search_states[self._best_estimator]
                     (
