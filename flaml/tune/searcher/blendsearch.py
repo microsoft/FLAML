@@ -191,7 +191,8 @@ class BlendSearch(Searcher):
                     self._evaluated_rewards.append(r)
             self._points_to_evaluate.extend(new_points_to_evaluate)
         else:
-            self._points_to_evaluate = points_to_evaluate or []
+            # copy so that popping evaluated points does not empty the caller's list
+            self._points_to_evaluate = list(points_to_evaluate or [])
             self._evaluated_rewards = evaluated_rewards or []
         self._config_constraints = config_constraints
         self._metric_constraints = metric_constraints
