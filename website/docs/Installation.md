@@ -143,7 +143,13 @@ pip install "flaml[spark]>=1.1.0"
 
 FLAML 3.1.0 adds Python 3.15 support. The distributed tests cover PySpark 4.3
 on Python 3.15 and PySpark 4.2 and 4.3 on Python 3.14.
-To install the tested Python 3.15 combination, run:
+
+To run Spark 4.3 locally, install Java 17 (the version used in FLAML CI)
+and set `JAVA_HOME` to the Java installation directory. Add its `bin`
+directory to `PATH` and check `java -version`. The pip command below
+installs the Python packages, not Java.
+
+For a new Python 3.15 environment, run:
 
 ```bash
 python -m pip install "flaml[spark]>=3.1.0" "pyspark==4.3.0" pyarrow
