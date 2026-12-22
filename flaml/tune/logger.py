@@ -1,5 +1,52 @@
 import logging
 import os
+from contextlib import contextmanager
+from contextvars import ContextVar
+from dataclasses import dataclass
+from threading import Lock
+
+
+@dataclass
+class _LogState:
+    handlers: list | None = None
+    level: int | None = None
+    finished: bool = False
+
+
+_log_lock = Lock()
+_log_scopes = {}
+_current_scope = ContextVar("flaml_logging_scope")
+
+
+@contextmanager
+def _configure_logging():
+    """Save and apply settings together, once the call is ready to configure its logger."""
+    target, state = _current_scope.get()
+    with _log_lock:
+        state.handlers, state.level = target.handlers, target.level
+        _log_scopes.setdefault(target, []).append(state)
+        yield
+
+
+@contextmanager
+def _logging_scope(target):
+    """Restore the last active configuration, even if overlapping calls finish out of order."""
+    state = _LogState()
+    token = _current_scope.set((target, state))
+    try:
+        yield
+    finally:
+        _current_scope.reset(token)
+        if state.handlers is not None:
+            with _log_lock:
+                states = _log_scopes[target]
+                state.finished = True
+                if states[-1] is state:
+                    previous = states.pop()
+                    while states and states[-1].finished:
+                        previous = states.pop()
+                    target.handlers = previous.handlers
+                    target.setLevel(previous.level)
 
 
 class ColoredFormatter(logging.Formatter):
@@ -26,7 +73,7 @@ class ColoredFormatter(logging.Formatter):
         return formatted
 
 
-logger = logging.getLogger(__name__)
+logger = logging.getLogger(__package__)
 use_color = True
 if os.getenv("FLAML_LOG_NO_COLOR"):
     use_color = False
@@ -34,4 +81,3 @@ if os.getenv("FLAML_LOG_NO_COLOR"):
 logger_formatter = ColoredFormatter(
     "[%(name)s: %(asctime)s] {%(lineno)d} %(levelname)s - %(message)s", "%m-%d %H:%M:%S", use_color
 )
-logger.propagate = False

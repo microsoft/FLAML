@@ -1,12 +1,12 @@
 import copy
 import inspect
+import logging
 import time
 from typing import Any, Optional
 
 import numpy as np
 
 from flaml import tune
-from flaml.automl.logger import logger
 from flaml.automl.ml import compute_estimator, train_estimator
 from flaml.automl.spark import DataFrame, Series, psDataFrame, psSeries
 from flaml.automl.time_series.ts_data import TimeSeriesDataset
@@ -15,6 +15,9 @@ try:
     from flaml.fabric.autofe import parse_autofe_config
 except ImportError:
     parse_autofe_config = None
+
+
+logger = logging.getLogger(__name__)
 
 
 class SearchState:

@@ -9,7 +9,7 @@ import os
 import sys
 import time
 from collections import defaultdict
-from contextlib import closing, contextmanager
+from contextlib import ExitStack, closing, contextmanager
 from contextvars import ContextVar
 from importlib import import_module
 from numbers import Number
@@ -36,7 +36,7 @@ from flaml.tune.spark.utils import PySparkOvertimeMonitor, check_spark
 
 from ._objectives import _is_valid_score, _lexico_best_index
 from .analysis import ExperimentAnalysis as LocalExperimentAnalysis
-from .logger import logger, logger_formatter
+from .logger import _configure_logging, _logging_scope, logger, logger_formatter
 from .result import (
     AUTO_RESULT_KEYS,
     CONFIG_PREFIX,
@@ -61,6 +61,7 @@ except ImportError:
     internal_mlflow = False
 
 is_log_telemetry_tune = True
+module_logger = logging.getLogger(__name__)
 kusto_logger = init_kusto_logger("flaml.tune")
 _use_ray = True
 _runner = None
@@ -197,7 +198,7 @@ def _fail_running_trials(primary_error, *, runner, release_model_payload=False):
         except BaseException as error:
             if first_error is None:
                 first_error = error
-            logger.exception("Failed to complete an abandoned trial.")
+            module_logger.exception("Failed to complete an abandoned trial.")
     if first_error is not None and primary_error is None:
         raise first_error
 
@@ -416,7 +417,7 @@ def report(_metric=None, **kwargs):
         result["config/" + key] = value
     _runner.process_trial_result(trial, result)
     if _verbose > 2:
-        logger.info(f"result: {result}")
+        module_logger.info(f"result: {result}")
     if trial.is_finished():
         raise StopIteration
 
@@ -465,7 +466,7 @@ def _finish_batches(runner):
             except BaseException as error:
                 if first_error is None:
                     first_error = error
-                logger.exception("Failed to flush completed trials from a closing batch.")
+                module_logger.exception("Failed to flush completed trials from a closing batch.")
     if first_error is not None:
         raise first_error
 
@@ -480,10 +481,12 @@ def _primary_objective(searcher):
 def _tuning_runtime():
     global _use_ray, _verbose, _runner, _running_trial, _training_iteration
 
-    previous = (_use_ray, _verbose, _runner, _running_trial, _training_iteration, logger.handlers, logger.level)
+    previous = (_use_ray, _verbose, _runner, _running_trial, _training_iteration)
     state = {"handlers": [], "cleanup": None, "runner": None, "release_model_payload": False}
     token = _run_context.set(state)
     primary_error = None
+    logging_stack = ExitStack()
+    logging_stack.enter_context(_logging_scope(logger))
     try:
         yield
     except BaseException as error:
@@ -498,6 +501,7 @@ def _tuning_runtime():
                 ),
                 lambda: _finish_batches(state["runner"]),
                 lambda: state["cleanup"](primary_error) if state["cleanup"] is not None else None,
+                logging_stack.close,
             )
             for cleanup in cleanups:
                 try:
@@ -505,18 +509,17 @@ def _tuning_runtime():
                 except BaseException as error:
                     errors.append(error)
                     if primary_error is not None:
-                        logger.exception("Tuning cleanup failed while handling an earlier error.")
+                        module_logger.exception("Tuning cleanup failed while handling an earlier error.")
         finally:
-            _use_ray, _verbose, _runner, _running_trial, _training_iteration = previous[:5]
-            logger.handlers = previous[-2]
-            logger.setLevel(previous[-1])
+            _use_ray, _verbose, _runner, _running_trial, _training_iteration = previous
             _run_context.reset(token)
             for handler in state["handlers"]:
                 try:
+                    logger.removeHandler(handler)
                     handler.close()
                 except BaseException as error:
                     errors.append(error)
-                    logger.exception("Failed to close an owned tuning log handler.")
+                    module_logger.exception("Failed to close an owned tuning log handler.")
         if errors and primary_error is None:
             raise errors[0]
 
@@ -809,11 +812,13 @@ def run(
     if is_log_telemetry_tune and not automl_info and is_fabric_runtime():
         log_telemetry(activity_name="flaml-tune")
         is_log_telemetry_tune = False
+    if verbose is None and not use_ray:
+        verbose = 2
     if log_file_name:
         dir_name = os.path.dirname(log_file_name)
         if dir_name:
             os.makedirs(dir_name, exist_ok=True)
-    elif local_dir and verbose > 0:
+    elif local_dir and verbose is not None and verbose > 0:
         os.makedirs(local_dir, exist_ok=True)
         log_file_name = os.path.join(local_dir, "tune_" + str(datetime.datetime.now()).replace(":", "-") + ".log")
     if use_ray and use_spark:
@@ -821,36 +826,32 @@ def run(
     if not use_ray:
         _use_ray = False
         _verbose = verbose
-        old_handlers = logger.handlers
-        old_level = logger.getEffectiveLevel()
-        logger.handlers = []
         global _runner
         old_runner = _runner
         assert not ray_args, "ray_args is only valid when use_ray=True"
-        if (
-            old_handlers
-            and isinstance(old_handlers[0], logging.StreamHandler)
-            and not isinstance(old_handlers[0], logging.FileHandler)
-        ):
-            # Add the console handler.
-            logger.addHandler(old_handlers[0])
-        if verbose > 0:
-            if log_file_name:
-                handler = logging.FileHandler(log_file_name)
-                _run_context.get()["handlers"].append(handler)
-                logger.addHandler(handler)
-            elif not logger.hasHandlers():
-                # Add the console handler.
-                _ch = logging.StreamHandler(stream=sys.stdout)
-                _ch.setFormatter(logger_formatter)
-                _run_context.get()["handlers"].append(_ch)
-                logger.addHandler(_ch)
-            if verbose <= 2:
+
+    handler = None
+    if not use_ray and verbose > 0 and log_file_name:
+        handler = logging.FileHandler(log_file_name)
+        _run_context.get()["handlers"].append(handler)
+
+    with _configure_logging():
+        # Worker threads may have no outer ContextVar, even though they share the logger.
+        logger.handlers = [handler for handler in logger.handlers if not getattr(handler, "_flaml_run_handler", False)]
+        if verbose is not None:
+            if verbose <= 0:
+                logger.setLevel(logging.CRITICAL)
+            elif verbose <= 2:
                 logger.setLevel(logging.INFO)
             else:
                 logger.setLevel(logging.DEBUG)
-        else:
-            logger.setLevel(logging.CRITICAL)
+        if not use_ray and verbose > 0 and handler is None and not logger.hasHandlers():
+            handler = logging.StreamHandler(stream=sys.stdout)
+            handler.setFormatter(logger_formatter)
+            _run_context.get()["handlers"].append(handler)
+        if handler is not None:
+            handler._flaml_run_handler = True
+            logger.addHandler(handler)
 
     _internal_mlflow = False
     if internal_mlflow and mlflow_logging and not automl_info:
@@ -874,7 +875,7 @@ def run(
         except Exception:
             if primary_error is None:
                 raise
-            logger.exception("MLflow cleanup failed while handling an objective error.")
+            module_logger.exception("MLflow cleanup failed while handling an objective error.")
 
     _run_context.get()["cleanup"] = cleanup_mlflow
 
@@ -913,7 +914,7 @@ def run(
         if lexico_objectives:
             # TODO: Modify after supporting BlendSearch in lexicographic optimization
             SearchAlgorithm = CFO
-            logger.info(
+            module_logger.info(
                 f"Using search algorithm {SearchAlgorithm.__name__} for lexicographic optimization. Note that when providing other search algorithms, we use CFO instead temporarily."
             )
             metric = lexico_objectives["metrics"][0] or DEFAULT_METRIC
@@ -923,16 +924,18 @@ def run(
                     import optuna as _
 
                     SearchAlgorithm = BlendSearch
-                    logger.info(f"Using search algorithm {SearchAlgorithm.__name__}.")
+                    module_logger.info(f"Using search algorithm {SearchAlgorithm.__name__}.")
                 except ImportError:
                     if search_alg == "BlendSearch":
                         raise ValueError("To use BlendSearch, run: pip install flaml[blendsearch]")
                     else:
                         SearchAlgorithm = CFO
-                        logger.warning("Using CFO for search. To use BlendSearch, run: pip install flaml[blendsearch]")
+                        module_logger.warning(
+                            "Using CFO for search. To use BlendSearch, run: pip install flaml[blendsearch]"
+                        )
             else:
                 SearchAlgorithm = locals()[search_alg]
-                logger.info(f"Using search algorithm {SearchAlgorithm.__name__}.")
+                module_logger.info(f"Using search algorithm {SearchAlgorithm.__name__}.")
             metric = metric or DEFAULT_METRIC
         search_alg = SearchAlgorithm(
             metric=metric,
@@ -1002,8 +1005,6 @@ def run(
                 _training_iteration = old_training_iteration
                 if not use_ray:
                     _runner = old_runner
-                    logger.handlers = old_handlers
-                    logger.setLevel(old_level)
     if scheduler in ("asha", "asynchyperband", "async_hyperband"):
         params = {}
         # scheduler resource_dimension=resource_attr
@@ -1168,7 +1169,7 @@ def run(
             f"num_executors={num_executors}. max_spark_parallelism={max_spark_parallelism}. max_concurrent={max_concurrent}."
         )
         if n_concurrent_trials < passed_in_n_concurrent_trials:
-            logger.warning(
+            module_logger.warning(
                 f"The actual concurrent trials is {n_concurrent_trials}. You can set the environment "
                 f"variable `FLAML_MAX_CONCURRENT` to '{passed_in_n_concurrent_trials}' to override the detected num of executors."
             )
@@ -1187,7 +1188,7 @@ def run(
                         time_budget_s = np.inf
                     num_failures = 0
                     upperbound_num_failures = (len(evaluated_rewards) if evaluated_rewards else 0) + max_failure
-                    logger.debug(f"automl_info: {automl_info}")
+                    module_logger.debug(f"automl_info: {automl_info}")
                     while (
                         time.time() - time_start < time_budget_s
                         and (num_samples < 0 or num_trials < num_samples)
@@ -1195,7 +1196,9 @@ def run(
                     ):
                         if automl_info and automl_info[1] == "all" and automl_info[0] > 0 and time_budget_s < np.inf:
                             time_budget_s -= automl_info[0] * n_concurrent_trials
-                            logger.debug(f"Remaining time budget with mlflow log latency: {time_budget_s} seconds.")
+                            module_logger.debug(
+                                f"Remaining time budget with mlflow log latency: {time_budget_s} seconds."
+                            )
                         while len(_runner.running_trials) < n_concurrent_trials:
                             # suggest trials for spark
                             trial_next = _runner.step()
@@ -1203,19 +1206,19 @@ def run(
                                 num_trials += 1
                             else:
                                 num_failures += 1  # break with upperbound_num_failures consecutive failures
-                                logger.debug(f"consecutive failures is {num_failures}")
+                                module_logger.debug(f"consecutive failures is {num_failures}")
                                 if num_failures >= upperbound_num_failures:
                                     break
                         trials_to_run = _runner.running_trials
                         if not trials_to_run:
-                            logger.warning(f"fail to sample a trial for {max_failure} times in a row, stopping.")
+                            module_logger.warning(f"fail to sample a trial for {max_failure} times in a row, stopping.")
                             kusto_logger.warning(f"fail to sample a trial for {max_failure} times in a row, stopping.")
                             break
-                        logger.info(
+                        module_logger.info(
                             f"Number of trials: {num_trials}/{num_samples}, {len(_runner.running_trials)} RUNNING,"
                             f" {len(_runner._trials) - len(_runner.running_trials)} TERMINATED"
                         )
-                        logger.debug(
+                        module_logger.debug(
                             f"Configs of Trials to run: {[trial_to_run.config for trial_to_run in trials_to_run]}"
                         )
                         results = None
@@ -1252,7 +1255,7 @@ def run(
                                 if isinstance(result, dict) and not result:
                                     trial_to_run.set_status(Trial.ERROR)
                                 elif result is not None and not trial_to_run.is_finished():
-                                    logger.info(f"Brief result: {result}")
+                                    module_logger.info(f"Brief result: {result}")
                                     _report_trial_result(
                                         trial_to_run, result, elapsed_time=getattr(outcome, "elapsed_time", None)
                                     )
@@ -1300,8 +1303,6 @@ def run(
                     _training_iteration = old_training_iteration
                     if not use_ray:
                         _runner = old_runner
-                        logger.handlers = old_handlers
-                        logger.setLevel(old_level)
 
     # simple sequential run without using tune.run() from ray
     time_start = time.time()
@@ -1332,7 +1333,7 @@ def run(
             if trial_to_run:
                 num_trials += 1
                 if verbose:
-                    logger.info(f"trial {num_trials} config: {trial_to_run.config}")
+                    module_logger.info(f"trial {num_trials} config: {trial_to_run.config}")
                 result = None
                 primary_error = None
                 try:
@@ -1351,7 +1352,7 @@ def run(
                             except StopIteration:
                                 if not trial_to_run.is_finished():
                                     raise
-                    logger.debug(f"result in tune: {trial_to_run}, {result}")
+                    module_logger.debug(f"result in tune: {trial_to_run}, {result}")
                     if getattr(monitor, "_cancelled_error", False) or isinstance(result, dict) and not result:
                         trial_to_run.set_status(Trial.ERROR)
                     elif result is not None and not trial_to_run.is_finished():
@@ -1372,7 +1373,7 @@ def run(
                     except BaseException:
                         if primary_error is None:
                             raise
-                        logger.exception("Failed to complete an errored trial.")
+                        module_logger.exception("Failed to complete an errored trial.")
                 num_failures = 0
                 if trial_to_run.last_result is None:
                     # application stops tuning by returning None
@@ -1382,7 +1383,7 @@ def run(
                 # break with upperbound_num_failures consecutive failures
                 num_failures += 1
         if num_failures == upperbound_num_failures:
-            logger.warning(f"fail to sample a trial for {max_failure} times in a row, stopping.")
+            module_logger.warning(f"fail to sample a trial for {max_failure} times in a row, stopping.")
             kusto_logger.warning(f"fail to sample a trial for {max_failure} times in a row, stopping.")
         analysis = ExperimentAnalysis(
             _runner.get_trials(),
@@ -1395,8 +1396,8 @@ def run(
             mlflow_integration.log_tune(analysis, metric)
             mlflow_finalized = True
             if analysis.best_run_id is not None:
-                logger.info(f"Best MLflow run name: {analysis.best_run_name}")
-                logger.info(f"Best MLflow run id: {analysis.best_run_id}")
+                module_logger.info(f"Best MLflow run name: {analysis.best_run_name}")
+                module_logger.info(f"Best MLflow run id: {analysis.best_run_id}")
             # try:
             #     _best_config = analysis.best_config
             # except Exception:
@@ -1413,8 +1414,6 @@ def run(
         _training_iteration = old_training_iteration
         if not use_ray:
             _runner = old_runner
-            logger.handlers = old_handlers
-            logger.setLevel(old_level)
 
 
 class Tuner:
