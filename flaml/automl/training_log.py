@@ -23,7 +23,13 @@ def _encode_record(record):
         if isinstance(value, np.ndarray):
             if type(value) is not np.ndarray:
                 raise TypeError(f"Unsupported training log array subclass: {type(value).__name__}")
-            if value.dtype.hasobject or value.dtype.fields is not None or value.dtype.metadata or not value.itemsize:
+            if (
+                value.dtype.hasobject
+                or value.dtype.fields is not None
+                or value.dtype.metadata is not None
+                or not value.itemsize
+                or np.dtype(value.dtype.str) != value.dtype
+            ):
                 raise TypeError(f"Unsupported training log array dtype: {value.dtype}")
             arrays.append({"path": path, "dtype": value.dtype.str, "shape": value.shape})
             return base64.b64encode(value.tobytes()).decode("ascii")

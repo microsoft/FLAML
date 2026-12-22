@@ -1564,9 +1564,8 @@ class LGBMEstimator(BaseEstimator):
     @classmethod
     def size(cls, config):
         depth = config.get("max_depth")
-        num_leaves = int(
-            round(config.get("num_leaves") or config.get("max_leaves") or 1 << (16 if depth is None else depth))
-        )
+        depth = depth if depth is not None and depth > 0 else 16
+        num_leaves = int(round(config.get("num_leaves") or config.get("max_leaves") or 1 << int(depth)))
         n_estimators = int(round(config.get("n_estimators", cls.DEFAULT_ITER)))
         return (num_leaves * 3 + (num_leaves - 1) * 4 + 1.0) * n_estimators * 8
 
@@ -1874,7 +1873,7 @@ class XGBoostEstimator(SKLearnEstimator):
 class XGBoostSklearnEstimator(SKLearnEstimator, LGBMEstimator):
     """The class for tuning XGBoost with unlimited depth, using sklearn API."""
 
-    DEFAULT_ITER = 10
+    DEFAULT_ITER = 100
 
     @classmethod
     def search_space(cls, data_size, **params):
@@ -1997,6 +1996,12 @@ class RandomForestEstimator(SKLearnEstimator, LGBMEstimator):
     @classmethod
     def cost_relative2lgbm(cls):
         return 2
+
+    @classmethod
+    def size(cls, config):
+        if "max_leaf_nodes" in config:
+            config = dict(config, max_leaves=config["max_leaf_nodes"])
+        return super().size(config)
 
     def config2params(self, config: dict) -> dict:
         params = super().config2params(config)

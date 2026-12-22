@@ -764,6 +764,41 @@ def test_fixed_spark_point_preparation_respects_deadline_and_nan():
         assert len(automl._fixed_spark_points(points)) == 1
 
 
+def test_spark_grid_resolves_before_memory_check(spark_backend, fixed_forest):
+    X, y = make_classification(n_samples=100, n_features=6, random_state=41)
+    automl = AutoML(mlflow_logging=False)
+    automl.add_learner(learner_name="fixed", learner_class=fixed_forest)
+    automl.fit(
+        X,
+        y,
+        task="classification",
+        estimator_list=["fixed"],
+        eval_method="holdout",
+        custom_hp={"fixed": {"max_depth": {"domain": {"grid_search": [1, 3]}}}},
+        retrain_full=False,
+        max_iter=2,
+        n_jobs=1,
+        use_spark=True,
+        n_concurrent_trials=2,
+        verbose=0,
+    )
+    assert sorted(depth for _, depth in fixed_forest.fits) == [1, 3]
+
+
+def test_fixed_spark_tree_memory_defaults():
+    from xgboost import XGBClassifier
+
+    from flaml.automl.model import LGBMEstimator, RandomForestEstimator, XGBoostSklearnEstimator
+
+    forest = {"max_leaf_nodes": 4, "max_leaves": 64, "n_estimators": 4}
+    assert RandomForestEstimator.size(forest) == RandomForestEstimator.size({"max_leaves": 4, "n_estimators": 4})
+    assert forest["max_leaves"] == 64
+    for depth in (None, 0, -1):
+        assert LGBMEstimator.size({"max_depth": depth}) == LGBMEstimator.size({})
+    rounds = XGBClassifier().get_num_boosting_rounds()
+    assert XGBoostSklearnEstimator.size({}) == XGBoostSklearnEstimator.size({"n_estimators": rounds})
+
+
 def test_fixed_spark_warm_start_excludes_validation_rows(spark_backend):
     from flaml.automl.model import RandomForestEstimator
 
@@ -870,7 +905,7 @@ def test_fixed_spark_rechecks_fitted_refit_size(spark_backend, fixed_forest):
     assert sorted(fixed_forest.fits) == [(32, 1), (32, 2), (200, 2)]
 
 
-@pytest.mark.parametrize("max_iter", [1, 2])
+@pytest.mark.parametrize("max_iter", [0, 1, 2])
 @pytest.mark.parametrize("unknown", [False, True])
 def test_fixed_spark_memory_limit_includes_refit(spark_backend, fixed_forest, monkeypatch, max_iter, unknown):
     monkeypatch.setattr(

@@ -3076,12 +3076,23 @@ class AutoML(BaseEstimator):
         )
 
     def _fixed_spark_points(self, candidates, *, direct=False):
+        from flaml.tune.searcher.variant_generator import generate_variants, has_unresolved_values
+
+        def resolved_points():
+            for candidate in candidates:
+                if has_unresolved_values(candidate):
+                    for _, resolved in generate_variants(candidate):
+                        yield resolved
+                else:
+                    yield candidate
+
         points = []
         seen = set()
         rejected = 0
+        limit = 1 if direct else self._max_iter
         rows = self.data_size_full if direct else self.min_resource or self._state.data_size[0]
-        for point in candidates:
-            if self._max_iter >= 0 and len(points) >= self._max_iter:
+        for point in resolved_points():
+            if limit >= 0 and len(points) >= limit:
                 break
             if self._state.time_budget >= 0 and time.time() - self._start_time_flag >= self._state.time_budget:
                 break
@@ -3683,7 +3694,7 @@ class AutoML(BaseEstimator):
         self.modelcount = 0
         if self._max_iter < 2 and self.estimator_list and self._state.retrain_final:
             # when max_iter is 1, no need to search
-            if self._max_iter == 1 and self._has_fixed_spark_learner():
+            if self._has_fixed_spark_learner():
                 points = self._fixed_spark_points(self.points_to_evaluate or [self.search_space], direct=True)
                 if not points:
                     return

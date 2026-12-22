@@ -34,6 +34,17 @@ def test_training_log_preserves_array_types_without_converting_lists(tmp_path):
                 np.testing.assert_array_equal(actual, expected)
 
 
+def test_training_log_rejects_lossy_extension_dtype(tmp_path):
+    ml_dtypes = pytest.importorskip("ml_dtypes")
+    array = np.array([1, 2], dtype=ml_dtypes.bfloat16)
+    if np.dtype(array.dtype.str) == array.dtype:
+        pytest.skip("The installed dtype has a lossless NumPy string representation")
+    filename = tmp_path / "extension.log"
+    with training_log_writer(filename) as writer, pytest.raises(TypeError, match="bfloat16"):
+        writer.append(1, None, 0.1, 0.1, 0.1, {"values": array}, "fixed", 100)
+    assert not filename.read_bytes()
+
+
 def test_training_log_rejects_masked_arrays_without_advancing_checkpoint(tmp_path):
     filename = tmp_path / "masked.log"
     with training_log_writer(filename) as writer:
