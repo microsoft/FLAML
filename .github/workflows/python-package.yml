@@ -161,7 +161,7 @@ jobs:
       - name: Install Python 3.15 AutoML and per-series forecasting dependencies
         if: matrix.python-version == '3.15' && matrix.os == 'ubuntu-latest'
         run: python -m pip install -e ".[automl,ts_forecast]"
-      - name: Require Python 3.15 classifier and panel coverage
+      - name: Require Python 3.15 estimator and Spark guard cases
         if: matrix.python-version == '3.15'
         shell: bash
         run: |
@@ -171,6 +171,9 @@ jobs:
             for estimator in RandomForestClassifier ExtraTreesClassifier; do
               required+=("test/default/test_defaults.py::test_forest_classifier_predict_transforms_features_once[$feature-$estimator]")
             done
+          done
+          for outcome in passed skipped missing deselected teardown_skip retry retry_skip; do
+            required+=("test/test_spark_setup.py::test_required_spark_tests_reject_incomplete_selection[$outcome]")
           done
           if [ "${{ matrix.os }}" = "ubuntu-latest" ]; then
             runner=(coverage run)
@@ -183,15 +186,15 @@ jobs:
               test/automl/test_score.py::TestScore::test_classification
             )
           fi
-          "${runner[@]}" -m pytest -v "${required[@]}" --junitxml=mixed-estimators.xml
+          "${runner[@]}" -m pytest -v "${required[@]}" --junitxml=required.xml
           python - "${required[@]}" <<'PY'
           import sys
           import xml.etree.ElementTree as ET
-          cases = ET.parse("mixed-estimators.xml").findall(".//testcase")
-          expected = {selector.split("::")[-1] for selector in sys.argv[1:]}
-          executed = {case.attrib["name"] for case in cases}
-          assert not expected - executed, f"Missing estimator tests: {expected - executed}"
-          assert all(case.find("skipped") is None for case in cases), "Required estimator test skipped"
+          cases = ET.parse("required.xml").findall(".//testcase")
+          expected = {selector.replace(".py::", "::").replace("/", ".").replace("::", ".") for selector in sys.argv[1:]}
+          executed = {f"{case.attrib['classname']}.{case.attrib['name']}" for case in cases}
+          assert not expected - executed, f"Missing required tests: {expected - executed}"
+          assert all(case.find("skipped") is None for case in cases), "Required test skipped"
           PY
       # When pytest-xdist spawns worker subprocesses, they don't inherit
       # `coverage run`'s instrumentation. The canonical fix is a .pth file
@@ -263,7 +266,6 @@ jobs:
           if [ "${{ matrix.python-version }}" = "3.15" ]; then
             focused=(
               test/test_package_metadata.py
-              test/test_spark_setup.py::test_required_spark_tests_reject_incomplete_selection
               test/tune/test_sample.py test/tune/test_singleton_integer.py
               test/tune/test_unit_quantization.py test/tune/test_zero_metric.py
             )
