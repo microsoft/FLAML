@@ -18,14 +18,9 @@ except ImportError:
 
 
 def _fixed_value_equal(value, domain):
-    """Compare fixed hyperparameters without coercing an array to a boolean."""
-    if isinstance(value, np.ndarray) or isinstance(domain, np.ndarray):
-        return np.array_equal(value, domain)
-    if isinstance(value, dict) and isinstance(domain, dict):
-        return value.keys() == domain.keys() and all(_fixed_value_equal(value[k], domain[k]) for k in domain)
-    if isinstance(value, (list, tuple)) and isinstance(domain, type(value)):
-        return len(value) == len(domain) and all(_fixed_value_equal(v, d) for v, d in zip(value, domain))
-    return value == domain
+    from flaml.tune.space import _fixed_value_equal as equal
+
+    return equal(value, domain)
 
 
 class SearchState:

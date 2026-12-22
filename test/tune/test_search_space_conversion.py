@@ -168,6 +168,39 @@ class TestSearchSpaceConversion(unittest.TestCase):
         self.assertFalse(state.valid_starting_point({"weights": [np.array([1, 3])]}, space))
         self.assertFalse(state.valid_starting_point({"weights": [np.array([[1, 2]])]}, space))
 
+    def test_fixed_nan_array_survives_initialization(self):
+        import numpy as np
+
+        from flaml.automl.state import SearchState
+        from flaml.tune.space import tune_to_automl_search_space
+
+        source = np.array([1.0, np.nan])
+        space = tune_to_automl_search_space({"weights": source})
+        initial = space["weights"]["init_value"]
+        state = SearchState.__new__(SearchState)
+        self.assertTrue(state.valid_starting_point({"weights": initial}, space))
+        initial[0] = 2.0
+        self.assertFalse(state.valid_starting_point({"weights": initial}, space))
+        self.assertEqual(source[0], 1.0)
+
+    def test_identity_only_estimator_is_rejected(self):
+        from sklearn.linear_model import LogisticRegression
+
+        from flaml.tune.space import tune_to_automl_search_space
+
+        with self.assertRaisesRegex(ValueError, "estimators"):
+            tune_to_automl_search_space({"estimators": [("lr", LogisticRegression())]})
+
+    def test_native_domain_is_never_a_fixed_initializer(self):
+        from flaml.tune.sample import choice
+        from flaml.tune.space import automl_to_tune_search_space, tune_to_automl_search_space
+
+        domain = choice([1, 2])
+        space = tune_to_automl_search_space({"x": domain})
+        self.assertNotIn("init_value", space["x"])
+        self.assertIsNot(space["x"]["domain"], domain)
+        self.assertIsNot(automl_to_tune_search_space(space)["x"], space["x"]["domain"])
+
     def test_single_iteration_preserves_array_metric_weights(self):
         import numpy as np
         from sklearn.datasets import load_iris

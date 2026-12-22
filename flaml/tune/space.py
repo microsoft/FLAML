@@ -20,6 +20,24 @@ import numpy as np
 logger = logging.getLogger(__name__)
 
 
+def _fixed_value_equal(value, domain):
+    """Compare fixed hyperparameters without coercing an array to a boolean."""
+    if isinstance(value, np.ndarray) or isinstance(domain, np.ndarray):
+        if np.array_equal(value, domain):
+            return True
+        if all(np.asarray(x).dtype.kind in "fc" for x in (value, domain)):
+            return np.array_equal(value, domain, equal_nan=True)
+        return False
+    if isinstance(value, dict) and isinstance(domain, dict):
+        return value.keys() == domain.keys() and all(_fixed_value_equal(value[k], domain[k]) for k in domain)
+    if isinstance(value, (list, tuple)) and isinstance(domain, type(value)):
+        return len(value) == len(domain) and all(_fixed_value_equal(v, d) for v, d in zip(value, domain))
+    if isinstance(value, (float, np.floating)) and isinstance(domain, (float, np.floating)):
+        if np.isnan(value) and np.isnan(domain):
+            return True
+    return value == domain
+
+
 def automl_to_tune_search_space(search_space: Dict[str, Dict[str, Any]]) -> Dict[str, Any]:
     """Convert a single estimator's AutoML search space into a Tune config.
 
@@ -36,8 +54,7 @@ def automl_to_tune_search_space(search_space: Dict[str, Dict[str, Any]]) -> Dict
         if not isinstance(spec, dict) or "domain" not in spec:
             raise ValueError(f"AutoML search space entry {name!r} must specify a domain")
         if spec["domain"] is not None:
-            domain = spec["domain"]
-            config[name] = deepcopy(domain) if isinstance(domain, (sample.Domain, dict, list, np.ndarray)) else domain
+            config[name] = deepcopy(spec["domain"])
     return config
 
 
@@ -47,6 +64,7 @@ def tune_to_automl_search_space(config: Dict[str, Any]) -> Dict[str, Dict[str, A
     Search domains are copied. Fixed values are also used as their initial
     values so AutoML retains them during final retraining. A top-level ``None`` value cannot be represented:
     AutoML interprets that domain as disabling the hyperparameter.
+    Fixed values must compare equal after independent deep copies.
 
     Args:
         config: The hyperparameter mapping supplied to ``tune.run(config=...)``.
@@ -59,12 +77,15 @@ def tune_to_automl_search_space(config: Dict[str, Any]) -> Dict[str, Dict[str, A
             raise ValueError(
                 f"Tune config entry {name!r} has a None value, which disables the hyperparameter in AutoML"
             )
-        if isinstance(domain, (sample.Domain, dict, list, np.ndarray)):
-            search_space[name] = {"domain": deepcopy(domain)}
+        try:
+            spec = {"domain": deepcopy(domain)}
             if not has_unresolved_values({name: domain}):
-                search_space[name]["init_value"] = deepcopy(domain)
-        else:
-            search_space[name] = {"domain": domain, "init_value": domain}
+                spec["init_value"] = deepcopy(domain)
+                if not _fixed_value_equal(spec["init_value"], spec["domain"]):
+                    raise ValueError("independent copies compare unequal")
+        except Exception as exc:
+            raise ValueError(f"Tune config entry {name!r} cannot be copied and validated for AutoML") from exc
+        search_space[name] = spec
     return search_space
 
 
