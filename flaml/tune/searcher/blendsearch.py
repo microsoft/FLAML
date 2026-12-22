@@ -1243,6 +1243,7 @@ class RandomSearch(CFO):
         return config
 
     def _has_run_trials(self):
+        # also after a random trial failed, because on_trial_complete does nothing
         return getattr(self, "_proposed_random_trial", False) or super()._has_run_trials()
 
     def on_trial_complete(self, trial_id: str, result: Optional[Dict] = None, error: bool = False):

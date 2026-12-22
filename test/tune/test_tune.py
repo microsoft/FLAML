@@ -621,6 +621,40 @@ def test_rejected_config_markers_do_not_hide_completed_trials():
     assert searcher._result == {} and searcher._config_constraint_signatures == set()
 
 
+@pytest.mark.parametrize("searcher, counts", [("CFO", False), ("RandomSearch", True)])
+def test_failed_trial_counts_as_run_only_for_random_search(searcher, counts):
+    import flaml
+    from flaml import tune
+
+    def fail(config):
+        raise RuntimeError("no result")
+
+    def run():
+        return tune.run(
+            lambda config: {"score": config["x"]},
+            search_alg=search_alg,
+            lexico_objectives={
+                "metrics": ["score"],
+                "modes": ["max"],
+                "tolerances": {"score": 0},
+                "targets": {"score": 1},
+            },
+            num_samples=2,
+            use_ray=False,
+        )
+
+    search_alg = getattr(flaml, searcher)(metric="loss", mode="min", space={"x": tune.uniform(0, 1)})
+    with pytest.raises(RuntimeError, match="no result"):
+        tune.run(fail, search_alg=search_alg, num_samples=1, use_ray=False)
+    assert search_alg._has_run_trials() == counts
+    if counts:
+        # it ignores that the trial is complete, so its metric can't change any more
+        with pytest.raises(ValueError, match="already run trials"):
+            run()
+    else:
+        assert len(run().trials) == 2
+
+
 def test_queued_evaluated_rewards_count_as_trials():
     from flaml import tune
 

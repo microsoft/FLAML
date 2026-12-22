@@ -775,7 +775,8 @@ def run(
             mode. A searcher that has already run trials raises ValueError, instead of restarting its search,
             when this metric or mode differs from its own. A searcher counts as having run trials if it has
             a pending trial, a trial result or a reward given with `evaluated_rewards`. Configs rejected by
-            `config_constraints` don't count.
+            `config_constraints` and failed trials don't count, except with `RandomSearch`: it counts every
+            trial it has started, so the metric and mode can't change after a failed one either.
             This dictionary shall contain the following fields of key-value pairs:
             - "metrics":  a list of optimization objectives with the orders reflecting the priorities/preferences of the
             objectives.
