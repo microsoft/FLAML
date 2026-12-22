@@ -2922,6 +2922,7 @@ class AutoML(BaseEstimator):
                 budget=self._state.time_budget,
                 featurization=featurization,
                 estimator_name=estimator_name,
+                preserve_fixed_points=self._use_spark and len(estimator_list) == 1,
             )
         logger.info(f"List of ML learners in AutoML Run: {estimator_list}")
         self.estimator_list = estimator_list

@@ -16,13 +16,19 @@ def append_trial(writer, n_estimators):
 def test_training_log_preserves_array_types_without_converting_lists(tmp_path):
     filename = tmp_path / "arrays.log"
     arrays = [np.arange(12, dtype=">i4").reshape(3, 4)[:, ::2], np.empty((0, 2)), np.array(3, dtype=np.int8)]
-    config = {"arrays": arrays, "ordinary": [[1, 2]], "flags": [np.bool_(True), np.float32(0.25)]}
+    literal = {"__flaml_ndarray_v1__": "not an array", "dtype": "example", "shape": [1]}
+    config = {"arrays": arrays, "ordinary": [[1, 2], literal], "flags": [np.bool_(True), np.float32(0.25)]}
     with training_log_writer(filename) as writer:
-        writer.append(1, None, 0.1, 0.1, 0.2, config, "fixed", 100)
+        writer.append(1, None, 0.1, 0.1, 0.2, {"literal": literal}, "fixed", 100)
+    with training_log_writer(filename, append=True) as writer:
+        writer.append(2, None, 0.2, 0.2, 0.1, config, "fixed", 100)
+    legacy, encoded = filename.read_text().splitlines()
+    assert TrainingLogRecord.load(legacy).config["literal"] == literal
     with training_log_reader(filename) as reader:
-        for record in (reader.get_record(0), TrainingLogRecord.load(filename.read_text())):
-            assert record.config["ordinary"] == [[1, 2]]
+        for record in (reader.get_record(1), TrainingLogRecord.load(encoded)):
+            assert record.config["ordinary"] == [[1, 2], literal]
             assert record.config["flags"] == [True, 0.25]
+            assert len(record.config["arrays"]) == len(arrays)
             for actual, expected in zip(record.config["arrays"], arrays):
                 assert actual.shape == expected.shape and actual.dtype == expected.dtype
                 np.testing.assert_array_equal(actual, expected)

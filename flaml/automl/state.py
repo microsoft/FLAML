@@ -71,6 +71,7 @@ class SearchState:
         budget=None,
         featurization="off",
         estimator_name=None,
+        preserve_fixed_points=False,
     ):
         self.init_eci = learner_class.cost_relative2lgbm() if budget >= 0 else 1
         self._search_space_domain = {}
@@ -129,7 +130,11 @@ class SearchState:
                     raise ValueError(f"AutoFE starting choices are incompatible with force mode: {invalid}")
             return point
 
-        if isinstance(starting_point, dict):
+        if preserve_fixed_points and not search_space and isinstance(starting_point, (dict, list)):
+            # With no tunable domains, these are complete candidate configurations.
+            points = [starting_point] if isinstance(starting_point, dict) else starting_point
+            starting_point = [normalize_starting_point(point) for point in points]
+        elif isinstance(starting_point, dict):
             starting_point = normalize_starting_point(starting_point)
             if max_iter > 1 and not self.valid_starting_point(starting_point, search_space):
                 # If the number of iterations is larger than 1, remove invalid point

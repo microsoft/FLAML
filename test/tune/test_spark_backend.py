@@ -651,6 +651,37 @@ def fixed_forest():
     return FixedForest
 
 
+@pytest.mark.parametrize(
+    "points,expected_depths",
+    [
+        ({"max_depth": 3}, [3]),
+        ([{"max_depth": 1}, {"max_depth": 3}], [1, 3]),
+        ([{"max_depth": 3}, {"max_depth": 3}], [3]),
+    ],
+    ids=["dict", "list", "duplicate"],
+)
+def test_fixed_spark_starts_below_budget(spark_backend, fixed_forest, points, expected_depths):
+    X, y = make_classification(n_samples=100, n_features=6, random_state=41)
+    automl = AutoML(mlflow_logging=False)
+    automl.add_learner(learner_name="fixed", learner_class=fixed_forest)
+    automl.fit(
+        X,
+        y,
+        task="classification",
+        estimator_list=["fixed"],
+        starting_points={"fixed": points},
+        eval_method="holdout",
+        retrain_full=False,
+        max_iter=3,
+        n_jobs=1,
+        use_spark=True,
+        n_concurrent_trials=2,
+        verbose=0,
+    )
+    assert sorted(depth for _, depth in fixed_forest.fits) == expected_depths
+    assert automl.model.estimator.max_depth in expected_depths
+
+
 @pytest.mark.parametrize("retrain_full", [False, True])
 def test_fixed_spark_starting_points_with_validation(spark_backend, fixed_forest, monkeypatch, retrain_full):
     monkeypatch.setenv("FLAML_MAX_CONCURRENT", "2")

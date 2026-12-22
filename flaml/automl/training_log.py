@@ -15,36 +15,53 @@ import numpy as np
 logger = logging.getLogger("flaml.automl")
 
 
-class _TrainingLogEncoder(json.JSONEncoder):
-    def default(self, value):
+def _encode_record(record):
+    arrays = []
+
+    def encode(value, path):
         if isinstance(value, np.ndarray):
             if value.dtype.hasobject or value.dtype.fields is not None or not value.itemsize:
                 raise TypeError(f"Unsupported training log array dtype: {value.dtype}")
+            arrays.append({"path": path, "dtype": value.dtype.str, "shape": value.shape})
+            return base64.b64encode(value.tobytes()).decode("ascii")
+        if isinstance(value, dict):
             return {
-                "__flaml_ndarray_v1__": base64.b64encode(value.tobytes()).decode("ascii"),
-                "dtype": value.dtype.str,
-                "shape": value.shape,
+                key: encode(item, [*path, key if isinstance(key, str) else json.dumps(key)])
+                for key, item in value.items()
             }
+        if isinstance(value, (list, tuple)):
+            return [encode(item, [*path, i]) for i, item in enumerate(value)]
         if isinstance(value, np.bool_):
             return bool(value)
         if isinstance(value, np.integer):
             return int(value)
         if isinstance(value, np.floating):
             return float(value)
-        return super().default(value)
-
-
-def _decode_training_log_value(value):
-    if value.keys() != {"__flaml_ndarray_v1__", "dtype", "shape"}:
         return value
-    dtype = np.dtype(value["dtype"])
-    shape = value["shape"]
-    if dtype.hasobject or dtype.fields is not None or not dtype.itemsize or dtype.str != value["dtype"]:
-        raise ValueError("Invalid training log array dtype")
-    if not isinstance(shape, list) or any(type(dim) is not int or dim < 0 for dim in shape):
-        raise ValueError("Invalid training log array shape")
-    data = base64.b64decode(value["__flaml_ndarray_v1__"], validate=True)
-    return np.frombuffer(data, dtype=dtype).reshape(tuple(shape)).copy()
+
+    data = encode(record, [])
+    if arrays:
+        data["_flaml_arrays_v1"] = arrays
+    return json.dumps(data)
+
+
+def _decode_record(line):
+    data = json.loads(line)
+    # Only paths listed by the writer denote arrays. User dictionaries have no reserved keys.
+    for array in data.pop("_flaml_arrays_v1", []):
+        path = array["path"]
+        parent = data
+        for key in path[:-1]:
+            parent = parent[key]
+        dtype = np.dtype(array["dtype"])
+        shape = array["shape"]
+        if dtype.hasobject or dtype.fields is not None or not dtype.itemsize or dtype.str != array["dtype"]:
+            raise ValueError("Invalid training log array dtype")
+        if not isinstance(shape, list) or any(type(dim) is not int or dim < 0 for dim in shape):
+            raise ValueError("Invalid training log array shape")
+        raw = base64.b64decode(parent[path[-1]], validate=True)
+        parent[path[-1]] = np.frombuffer(raw, dtype=dtype).reshape(tuple(shape)).copy()
+    return data
 
 
 class TrainingLogRecord:
@@ -78,11 +95,11 @@ class TrainingLogRecord:
 
     @classmethod
     def load(cls, json_str: str):
-        d = json.loads(json_str, object_hook=_decode_training_log_value)
+        d = _decode_record(json_str)
         return cls(**d)
 
     def __str__(self):
-        return json.dumps(vars(self), cls=_TrainingLogEncoder)
+        return _encode_record(vars(self))
 
 
 class TrainingLogCheckPoint(TrainingLogRecord):
@@ -200,7 +217,7 @@ class TrainingLogReader:
         if self.file is None:
             raise OSError("Call open() before reading log file.")
         for line in self.file:
-            data = json.loads(line, object_hook=_decode_training_log_value)
+            data = _decode_record(line)
             if len(data) == 1:
                 # Skip checkpoints.
                 continue
