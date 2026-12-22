@@ -1427,6 +1427,11 @@ class AutoML(BaseEstimator):
             best_estimator,
             best_config,
             sample_size=sample_size,
+            # is_retrain is the forecasting full-history signal. For
+            # other tasks it would skip RF/ExtraTrees memory
+            # calibration (leaving _mem_per_iter at -1, so no
+            # available-memory cap) when replaying a logged forest.
+            is_retrain=task.is_ts_forecast(),
         )[0]
         logger.info("retrain from log succeeded")
         return training_duration
@@ -2687,7 +2692,19 @@ class AutoML(BaseEstimator):
         logger.info(f"Evaluation method: {eval_method}")
         self._state.cv_score_agg_func = cv_score_agg_func or self._settings.get("cv_score_agg_func")
 
-        self._retrain_in_budget = retrain_full == "budget" and (eval_method == "holdout" and self._state.X_val is None)
+        # In-budget retraining refits on the rows an internal holdout
+        # withheld, so it only applies when no external validation data
+        # was supplied. Forecasting validation always stores a
+        # TimeSeriesDataset in state.X_val; there, an empty test
+        # partition is the no-external-validation case (prepare_data
+        # carves the internal holdout from the training history), while
+        # a nonempty test partition is external validation that must
+        # not be treated as an internal holdout.
+        has_external_validation = self._state.X_val is not None and not (
+            isinstance(self._state.X_val, TimeSeriesDataset)
+            and (self._state.X_val.test_data is None or len(self._state.X_val.test_data) == 0)
+        )
+        self._retrain_in_budget = retrain_full == "budget" and eval_method == "holdout" and not has_external_validation
         self._auto_augment = auto_augment
         self._allow_label_overlap = (
             self._settings.get("allow_label_overlap", True) if allow_label_overlap is None else allow_label_overlap
@@ -3526,6 +3543,13 @@ class AutoML(BaseEstimator):
                     self._best_estimator,
                     state.best_config,
                     self.data_size_full,
+                    # Forecasting estimators need is_retrain to train on
+                    # the full history instead of holding out a fallback
+                    # validation window. Other tasks stay on the bounded
+                    # fit path: for RF/ExtraTrees the flag skips the
+                    # remaining-time cap, so retrain_full="budget" could
+                    # exceed its budget.
+                    is_retrain=self._state.task.is_ts_forecast(),
                 )
                 logger.info(f"retrain {self._best_estimator} for {retrain_time:.1f}s")
                 self._retrained_config[best_config_sig] = state.best_config_train_time = retrain_time
@@ -3736,7 +3760,14 @@ class AutoML(BaseEstimator):
                         self._best_estimator,
                         state.best_config,
                         self.data_size_full,
-                        is_retrain=True,
+                        # Forecasting only, as in the in-budget and
+                        # log-replay paths: for RF/ExtraTrees the flag
+                        # skips memory calibration and the
+                        # remaining-time cap, so a final retrain with
+                        # a finite budget (e.g. max_iter=1, where the
+                        # budget is not reset above) could exhaust
+                        # memory or run well past the budget.
+                        is_retrain=self._state.task.is_ts_forecast(),
                     )
                     logger.info(f"retrain {self._best_estimator} for {retrain_time:.1f}s")
                     state.best_config_train_time = retrain_time

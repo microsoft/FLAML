@@ -115,7 +115,7 @@ def limit_resource(memory_limit, time_limit):
                 # According to https://bugs.python.org/issue40518, it's a mac-specific error.
                 pass
     alarm_set = False
-    if time_limit is not None and threading.current_thread() is threading.main_thread():
+    if time_limit is not None and np.isfinite(time_limit) and threading.current_thread() is threading.main_thread():
         try:
             signal.signal(signal.SIGALRM, TimeoutHandler)
             signal.alarm(int(time_limit) or 1)
@@ -1609,6 +1609,10 @@ class LGBMEstimator(BaseEstimator):
             is_retrain = False
         start_time = time.time()
         deadline = start_time + budget if budget else np.inf
+        # An infinite budget is unbounded, like None: it must not
+        # enable calibration/capping paths that convert the
+        # remaining time to an iteration count.
+        finite_budget = budget is not None and np.isfinite(budget)
         n_iter = self.params.get(self.ITER_HP, self.DEFAULT_ITER)
         trained = False
         if not self.HAS_CALLBACK:
@@ -1616,16 +1620,19 @@ class LGBMEstimator(BaseEstimator):
             if (
                 (
                     (not self._time_per_iter or abs(self._train_size - X_train.shape[0]) > 4)
-                    and budget is not None
+                    and finite_budget
                     or self._mem_per_iter < 0
                     and psutil is not None
                 )
                 and n_iter > 1
-                and not is_retrain
+                # A retrain that receives a finite budget keeps
+                # calibration (and the caps below) enabled; only
+                # an unbounded retrain may skip the probe.
+                and (not is_retrain or finite_budget)
             ):
                 self.params[self.ITER_HP] = 1
                 self._t1 = self._fit(X_train, y_train, **kwargs)
-                if budget is not None and self._t1 >= budget or n_iter == 1:
+                if finite_budget and self._t1 >= budget or n_iter == 1:
                     return self._t1
                 mem1 = psutil.virtual_memory().available if psutil is not None else 1
                 self._mem1 = mem0 - mem1
@@ -1649,7 +1656,7 @@ class LGBMEstimator(BaseEstimator):
                     else 0.001
                 )
                 self._train_size = X_train.shape[0]
-                if budget is not None and self._t1 + self._t2 >= budget or n_iter == self.params[self.ITER_HP]:
+                if finite_budget and self._t1 + self._t2 >= budget or n_iter == self.params[self.ITER_HP]:
                     # self.params[self.ITER_HP] = n_iter
                     return time.time() - start_time
                 trained = True
@@ -1660,7 +1667,7 @@ class LGBMEstimator(BaseEstimator):
                     n_iter,
                     (
                         int((budget - time.time() + start_time - self._t1) / self._time_per_iter + 1)
-                        if budget is not None
+                        if finite_budget
                         else n_iter
                     ),
                     (
