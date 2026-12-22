@@ -160,7 +160,7 @@ jobs:
         run: python -m pip install -e ".[autozero]" pytest pyyaml coverage "joblib>=1.6.0"
       - name: Install Python 3.15 AutoML and per-series forecasting dependencies
         if: matrix.python-version == '3.15' && matrix.os == 'ubuntu-latest'
-        run: python -m pip install -e ".[automl,ts_forecast]"
+        run: python -m pip install -e ".[automl,blendsearch,ts_forecast]"
       - name: Require Python 3.15 estimator and Spark guard cases
         if: matrix.python-version == '3.15'
         shell: bash
@@ -177,6 +177,9 @@ jobs:
           done
           if [ "${{ matrix.os }}" = "ubuntu-latest" ]; then
             runner=(coverage run)
+            for case_id in auto-False auto-True cfo-False cfo-True; do
+              required+=("test/tune/test_spark_backend.py::test_spark_automl_keeps_single_learner_with_empty_search_space[$case_id]")
+            done
             required+=(
               test/automl/test_model.py::test_prep
               test/automl/test_split.py::test_groups_for_classification_task
