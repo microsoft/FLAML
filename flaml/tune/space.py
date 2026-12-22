@@ -12,6 +12,7 @@ except (ImportError, AssertionError):
     from . import sample
     from .searcher.variant_generator import generate_variants
 import logging
+from copy import deepcopy
 from typing import Any, Dict, Generator, List, Optional, Tuple, Union
 
 import numpy as np
@@ -24,7 +25,7 @@ def automl_to_tune_search_space(search_space: Dict[str, Dict[str, Any]]) -> Dict
 
     AutoML-specific metadata (such as ``init_value`` and ``low_cost_init_value``)
     is not part of a Tune config. As in AutoML, entries with a ``None`` domain
-    are omitted. Domain objects and constant values are preserved as-is.
+    are omitted. Search domains are copied so tuning cannot mutate the source.
 
     Args:
         search_space: The per-estimator search space, not the outer
@@ -35,15 +36,16 @@ def automl_to_tune_search_space(search_space: Dict[str, Dict[str, Any]]) -> Dict
         if not isinstance(spec, dict) or "domain" not in spec:
             raise ValueError(f"AutoML search space entry {name!r} must specify a domain")
         if spec["domain"] is not None:
-            config[name] = spec["domain"]
+            domain = spec["domain"]
+            config[name] = deepcopy(domain) if isinstance(domain, (sample.Domain, dict)) else domain
     return config
 
 
 def tune_to_automl_search_space(config: Dict[str, Any]) -> Dict[str, Dict[str, Any]]:
     """Wrap a Tune config as the search space for a single AutoML estimator.
 
-    Domain objects and constant values are preserved without inventing AutoML
-    initialization metadata. A top-level ``None`` value cannot be represented:
+    Search domains are copied. Fixed values are also used as their initial
+    values so AutoML retains them during final retraining. A top-level ``None`` value cannot be represented:
     AutoML interprets that domain as disabling the hyperparameter.
 
     Args:
@@ -55,7 +57,10 @@ def tune_to_automl_search_space(config: Dict[str, Any]) -> Dict[str, Dict[str, A
             raise ValueError(
                 f"Tune config entry {name!r} has a None value, which disables the hyperparameter in AutoML"
             )
-        search_space[name] = {"domain": domain}
+        if isinstance(domain, (sample.Domain, dict)):
+            search_space[name] = {"domain": deepcopy(domain)}
+        else:
+            search_space[name] = {"domain": domain, "init_value": domain}
     return search_space
 
 
