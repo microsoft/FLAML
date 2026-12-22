@@ -193,15 +193,6 @@ def _select_training_log_record(log_file_name, record_id, time_budget, train_bes
     return best, duration
 
 
-def _restore_fixed_learner(config, search_states):
-    # Parallel search can return {} when there are no tunable parameters.
-    if config == {} and len(search_states) == 1:
-        learner, state = next(iter(search_states.items()))
-        if not state.search_space:
-            return {"learner": learner}
-    return config
-
-
 def size(learner_classes: dict, config: dict) -> float:
     """Size function.
 
@@ -1961,7 +1952,7 @@ class AutoML(BaseEstimator):
             state = get_broadcast_data(state)
             is_report = get_broadcast_data(is_report)
             sample_size = config.get("FLAML_sample_size")
-            config = _restore_fixed_learner(config.get("ml", config), states).copy()
+            config = config.get("ml", config).copy()
             if sample_size:
                 config["FLAML_sample_size"] = sample_size
             estimator = config["learner"]
@@ -3075,6 +3066,11 @@ class AutoML(BaseEstimator):
         self._state.time_from_start = time.time() - self._start_time_flag
         time_budget_s = self._state.time_budget - self._state.time_from_start if self._state.time_budget >= 0 else None
         if self._hpo_method != "optuna":
+            low_cost_config = self.low_cost_partial_config
+            if self._use_spark and space.keys() == {"learner"}:
+                # A bare constant bypasses BlendSearch's sampling and duplicate tracking.
+                low_cost_config = space.copy()
+                space = {"learner": tune.choice([space["learner"]])}
             min_resource = self.min_resource
             if isinstance(min_resource, dict):
                 _min_resource_set = set(min_resource.values())
@@ -3088,7 +3084,7 @@ class AutoML(BaseEstimator):
             search_alg = SearchAlgo(
                 metric="val_loss",
                 space=space,
-                low_cost_partial_config=self.low_cost_partial_config,
+                low_cost_partial_config=low_cost_config,
                 points_to_evaluate=self.points_to_evaluate,
                 cat_hp_cost=self.cat_hp_cost,
                 resource_attr=self.resource_attr,
@@ -3185,9 +3181,7 @@ class AutoML(BaseEstimator):
             result = trial.last_result
             better = False
             if result:
-                config = _restore_fixed_learner(result["config"], self._search_states)
-                if config is not result["config"]:
-                    result = {**result, "config": config}
+                config = result["config"]
                 estimator = config.get("ml", config)["learner"]
                 search_state = self._search_states[estimator]
                 self._update_search_state(search_state, result, 0)

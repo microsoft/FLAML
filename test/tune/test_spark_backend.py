@@ -608,8 +608,13 @@ def test_spark_scheduler_stop_preserves_siblings_and_completes_searcher_trials(s
     assert runners[0]._search_alg.on_trial_complete.call_count == 4
 
 
-def test_spark_automl_keeps_single_learner_with_empty_search_space(spark_backend):
+@pytest.mark.parametrize("sample", [False, True])
+@pytest.mark.parametrize("hpo_method", ["auto", "cfo"])
+def test_spark_automl_keeps_single_learner_with_empty_search_space(spark_backend, monkeypatch, sample, hpo_method):
     from flaml.automl.model import SKLearnEstimator
+
+    monkeypatch.setenv("FLAML_MAX_CONCURRENT", "2")
+    fit_sizes = []
 
     class FixedForest(SKLearnEstimator):
         def __init__(self, task="binary", **config):
@@ -620,7 +625,11 @@ def test_spark_automl_keeps_single_learner_with_empty_search_space(spark_backend
         def search_space(cls, **kwargs):
             return {}
 
-    X, y = make_classification(n_samples=80, n_features=6, random_state=41)
+        def fit(self, X_train, y_train, **kwargs):
+            fit_sizes.append(len(y_train))
+            return super().fit(X_train, y_train, **kwargs)
+
+    X, y = make_classification(n_samples=200, n_features=6, random_state=41)
     automl = AutoML(mlflow_logging=False)
     automl.add_learner(learner_name="fixed", learner_class=FixedForest)
     automl.fit(
@@ -628,7 +637,11 @@ def test_spark_automl_keeps_single_learner_with_empty_search_space(spark_backend
         y,
         task="classification",
         estimator_list=["fixed"],
+        hpo_method=hpo_method,
         eval_method="holdout",
+        sample=sample,
+        min_sample_size=32,
+        retrain_full=False,
         max_iter=2,
         n_jobs=1,
         use_spark=True,
@@ -636,7 +649,10 @@ def test_spark_automl_keeps_single_learner_with_empty_search_space(spark_backend
         verbose=0,
     )
 
-    assert spark_backend
+    assert spark_backend == [2]
+    assert len(fit_sizes) == 1
+    if sample:
+        assert fit_sizes == [32]
     assert automl.best_estimator == "fixed"
     assert isinstance(automl.model.estimator, RandomForestClassifier)
     assert automl.predict(X[:3]).shape == (3,)
