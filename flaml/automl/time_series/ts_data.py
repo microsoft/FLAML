@@ -2,6 +2,7 @@ import copy
 import datetime
 import math
 import time
+import warnings
 from dataclasses import dataclass, field
 from typing import Callable, Dict, Generator, List, Optional, Union
 
@@ -580,6 +581,13 @@ class DataTransformerTS:
             else:
                 self.num_columns.append(column)
 
+        self._cat_dtypes = {}
+        for column in self.cat_columns if not preserve_features else []:
+            values = X[column].astype("category")
+            if "__NAN__" not in values.cat.categories:
+                values = values.cat.add_categories("__NAN__")
+            self._cat_dtypes[column] = values.dtype
+
         if self.num_columns:
             imputer_kwargs = {"keep_empty_features": True} if preserve_features else {}
             self.transformer = ColumnTransformer(
@@ -642,9 +650,27 @@ class DataTransformerTS:
 
         X.drop(columns=self.drop_columns, inplace=True)
 
+        # Pickles from older versions have no `_cat_dtypes` and fall back to inferring categories from X.
+        cat_dtypes = getattr(self, "_cat_dtypes", {})
         for col in self.cat_columns:
             if getattr(self, "_preserve_features", False):
+                # AutoFE encodes by value and tells unseen values from missing ones, so do not pin here.
                 X[col] = X[col].astype("category")
+            elif col in cat_dtypes:
+                # Pin codes to the categories seen at fit time, as DataTransformer does (see issue #1101).
+                values = X[col].astype(object)
+                known = values.isin(cat_dtypes[col].categories)
+                unseen = values[~known & values.notna()]
+                if len(unseen):
+                    samples = sorted({str(v) for v in unseen.unique()})[:5]
+                    warnings.warn(
+                        f"Column '{col}' contains values unseen at fit time "
+                        f"(e.g. {samples}); these rows will be encoded as '__NAN__' "
+                        "and predictions may be unreliable.",
+                        UserWarning,
+                        stacklevel=2,
+                    )
+                X[col] = values.where(known, "__NAN__").astype(cat_dtypes[col])
             elif X[col].dtype.name == "category":
                 if "__NAN__" not in X[col].cat.categories:
                     X[col] = X[col].cat.add_categories("__NAN__").fillna("__NAN__")

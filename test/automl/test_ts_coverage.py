@@ -6,6 +6,7 @@
 """
 
 import math
+import warnings
 from unittest.mock import MagicMock, patch
 
 import numpy as np
@@ -404,6 +405,64 @@ class TestDataTransformerTS:
         df2.loc[0, "cat_feat"] = np.nan
         X_out, y_out = transformer.transform(df2, y)
         assert "__NAN__" in X_out["cat_feat"].cat.categories
+
+    @pytest.mark.parametrize("dtype", ["object", "category"])
+    def test_transform_keeps_fit_time_category_codes(self, dtype):
+        from flaml.automl.time_series.ts_data import DataTransformerTS
+
+        df = pd.DataFrame(
+            {
+                "date": pd.date_range("2020-01-01", periods=6, freq="D"),
+                "promo": pd.Series(["no", "yes"] * 3, dtype=dtype),
+            }
+        )
+        transformer = DataTransformerTS("date", "target")
+        train = transformer.fit_transform(df)
+        # The horizon holds only one of the two training categories.
+        future = df[df["promo"] == "yes"].assign(promo=lambda x: x["promo"].astype(str).astype(dtype))
+        codes = transformer.transform(future)["promo"].cat.codes
+        assert codes.tolist() == train["promo"].cat.codes[future.index].tolist()
+
+    def test_transform_unseen_category_warns_and_maps_to_nan(self):
+        from flaml.automl.time_series.ts_data import DataTransformerTS
+
+        dates = pd.date_range("2020-01-01", periods=6, freq="D")
+        transformer = DataTransformerTS("date", "target")
+        transformer.fit(pd.DataFrame({"date": dates, "promo": ["no", "yes"] * 3}))
+
+        future = pd.DataFrame({"date": dates[:3], "promo": ["yes", "maybe", None]})
+        with pytest.warns(UserWarning, match=r"'promo' contains values unseen at fit time \(e.g. \['maybe'\]\)"):
+            out = transformer.transform(future)
+        assert out["promo"].tolist() == ["yes", "__NAN__", "__NAN__"]
+
+        # Missing values are not unseen categories.
+        with warnings.catch_warnings():
+            warnings.simplefilter("error", UserWarning)
+            out = transformer.transform(future.iloc[[0, 2]])
+        assert out["promo"].tolist() == ["yes", "__NAN__"]
+
+    def test_autofe_transform_keeps_unseen_apart_from_missing(self):
+        """AutoFE's encoder gives unseen and missing values different codes, so both must reach it."""
+        from flaml.automl.time_series.ts_data import DataTransformerTS
+
+        dates = pd.date_range("2020-01-01", periods=6, freq="D")
+        transformer = DataTransformerTS("date", "target")
+        train = transformer.fit_transform(
+            pd.DataFrame({"date": dates, "promo": ["no", "yes"] * 3}), preserve_features=True
+        )
+
+        out = transformer.transform(pd.DataFrame({"date": dates[:2], "promo": ["maybe", None]}))
+        assert out[train.columns[1]].isna().tolist() == [False, True]
+
+    def test_transform_without_stored_categories(self):
+        """Transformers pickled before the categories were stored can still transform."""
+        from flaml.automl.time_series.ts_data import DataTransformerTS
+
+        df = pd.DataFrame({"date": pd.date_range("2020-01-01", periods=6, freq="D"), "promo": ["no", "yes"] * 3})
+        transformer = DataTransformerTS("date", "target")
+        transformer.fit(df)
+        transformer.__dict__.pop("_cat_dtypes", None)
+        assert transformer.transform(df)["promo"].tolist() == df["promo"].tolist()
 
 
 class TestNormalizeTsData:
