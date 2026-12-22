@@ -100,7 +100,8 @@ class BlendSearch(Searcher):
                 points_to_evaluate. When provided, `mode` must be specified.
                 With metric_constraints, these points can start a local search, but they only
                 count as satisfying the constraints if every constraint is on the metric itself,
-                since a reward has no other values.
+                since a reward has no other values. The search starts from the best reward that
+                satisfies the constraints on the metric, or violates them the least if none does.
             time_budget_s: int or float | Time budget in seconds.
             num_samples: int | The number of configs to try. -1 means no limit on the
                 number of configs to try.
@@ -196,7 +197,15 @@ class BlendSearch(Searcher):
             self._evaluated_points = points_to_evaluate[:n]
             new_points_to_evaluate = points_to_evaluate[n:]
             self._all_rewards = evaluated_rewards
-            best = max(evaluated_rewards) if mode == "max" else min(evaluated_rewards)
+            # how much each reward violates the constraints on the metric itself; it can't show the other ones
+            violations = [
+                sum(max(v or 0, 0) for v in _metric_constraint_violations({metric: r}, metric_constraints or ()))
+                for r in evaluated_rewards
+            ]
+            # the best reward that satisfies them, or that violates them the least if none does
+            smallest = min(violations)
+            candidates = [r for r, violation in zip(evaluated_rewards, violations) if violation == smallest]
+            best = max(candidates) if mode == "max" else min(candidates)
             # only keep the best points as start points
             for i, r in enumerate(evaluated_rewards):
                 if r == best:

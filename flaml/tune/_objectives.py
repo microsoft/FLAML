@@ -22,7 +22,9 @@ def _is_valid_score(value, *, finite=True):
 def _scalar(value):
     """``value``, or its ``.item()`` if it is a 0-d array."""
     if getattr(value, "shape", None) == () and hasattr(value, "item"):
-        return value.item()
+        value = value.item()
+        # np.longdouble has no Python type, and can't be compared with a Decimal or a Fraction
+        return float(value) if isinstance(value, np.longdouble) else value
     return value
 
 
@@ -91,18 +93,22 @@ def _metric_constraint_violations(result, metric_constraints):
     """Return how much ``result`` violates each ``(metric, sign, threshold)`` constraint.
 
     A positive number is a violation and zero or less means the constraint holds.
-    Nested results are looked up by their flattened ``a/b`` metric names. A name that
-    isn't in the result is also looked up under ``metric_for_logging``, where AutoML
-    reports the metrics of a custom metric function. NaN can't satisfy a constraint,
-    so its violation is ``inf``. The entry is None when the result has no numeric value
-    for the metric. A 0-d array value is read with ``.item()``.
+    Nested results are looked up by their flattened ``a/b`` metric names. A name is first
+    looked up under ``metric_for_logging``, where AutoML reports the metrics of a custom
+    metric function, except for ``pred_time``, which it reports in the result itself. NaN
+    can't satisfy a constraint, so its violation is ``inf``. The entry is None when the
+    result has no numeric value for the metric. A 0-d array value is read with ``.item()``.
     """
     _check_metric_constraints(metric_constraints)
     result = flatten_dict(result or {})
     violations = []
     for name, sign, threshold in metric_constraints:
         threshold = _scalar(threshold)
-        value = _scalar(result.get(name, result.get(f"metric_for_logging/{name}")))
+        # a custom metric can log the validation loss, and return another "val_loss" to minimize
+        names = [f"metric_for_logging/{name}", name]
+        if name == "pred_time":
+            names.reverse()
+        value = _scalar(result.get(names[0], result.get(names[1])))
         kind = _real_kind(value)
         if kind is None:
             violations.append(None)

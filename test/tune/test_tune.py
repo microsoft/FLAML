@@ -514,6 +514,10 @@ def test_best_result_respects_searcher_and_lexico_metric_constraints():
         ("val/precision", {"val": {"precision": 0.1}}, False),
         # AutoML reports the metrics of a custom metric function under metric_for_logging
         ("precision", {"metric_for_logging": {"precision": 0.9}}, True),
+        # where one goes before a metric of the same name in the result, except for pred_time
+        ("precision", {"precision": 0.1, "metric_for_logging": {"precision": 0.9}}, True),
+        ("precision", {"precision": 0.9, "metric_for_logging": {"precision": 0.1}}, False),
+        ("pred_time", {"pred_time": 0.9, "metric_for_logging": {"pred_time": 0.1}}, True),
     ],
 )
 def test_searcher_checks_metric_constraints(name, report, satisfied):
@@ -625,6 +629,49 @@ def test_evaluated_reward_that_does_not_prove_the_metric_constraints(reward, con
     assert searcher._metric_target == 0.8
 
 
+@pytest.mark.parametrize("searcher", ["CFO", "BlendSearch"])
+@pytest.mark.parametrize(
+    "mode, rewards, constraints, start",
+    [
+        # only the second reward satisfies the constraint, although the first one is better
+        ("min", [0.1, 0.8], [("loss", ">=", 0.5)], 1),
+        ("max", [0.9, 0.2], [("loss", "<=", 0.5)], 1),
+        # the best one of those that satisfy it
+        ("min", [0.8, 0.1, 0.6], [("loss", ">=", 0.5)], 2),
+        ("max", [0.2, 0.9, 0.4], [("loss", "<=", 0.5)], 2),
+        ("min", [0.1, 0.9, 0.7], [("loss", ">=", 0.5), ("loss", "<=", 0.8)], 2),
+        # none satisfies it, so the one that violates it the least
+        ("min", [0.1, 0.4, 0.2], [("loss", ">=", 0.5)], 1),
+        ("max", [0.9, 0.6, 0.8], [("loss", "<=", 0.5)], 1),
+        # the rewards don't show whether a constraint on another metric holds
+        ("min", [0.8, 0.1], [("precision", ">=", 0.5)], 1),
+        ("min", [0.8, 0.1, 0.6], [("loss", ">=", 0.5), ("precision", ">=", 0.5)], 2),
+        ("min", [0.8, 0.1], None, 1),
+    ],
+)
+def test_search_starts_from_the_best_feasible_reward(searcher, mode, rewards, constraints, start):
+    from flaml import BlendSearch, tune
+
+    points = [{"x": 0.2}, {"x": 0.8}, {"x": 0.6}][: len(rewards)]
+    search = {"CFO": CFO, "BlendSearch": BlendSearch}[searcher](
+        metric="loss",
+        mode=mode,
+        space={"x": tune.uniform(0, 1)},
+        points_to_evaluate=points,
+        evaluated_rewards=rewards,
+        metric_constraints=constraints,
+    )
+    assert [result["config"] for result in search._result.values()] == [points[start]]
+    holds = all(
+        name == "loss" and (rewards[start] <= threshold if sign == "<=" else rewards[start] >= threshold)
+        for name, sign, threshold in constraints or []
+    )
+    assert search._metric_constraint_satisfied == holds
+    violated = constraints is not None and not holds and len(constraints) == 1 and constraints[0][0] == "loss"
+    # only the reward of a point that violates a constraint is penalized
+    assert (search.metric_target == rewards[start]) == (not violated)
+
+
 def test_evaluated_reward_is_kept_when_the_metric_is_the_cost():
     from flaml import tune
 
@@ -703,6 +750,8 @@ def test_metric_constraint_violations_of_special_values():
     assert _metric_constraint_violations({"p": -n}, [("p", "<=", n)]) == [-float("inf")]
     assert _metric_constraint_violations({"p": n}, [("p", ">=", -n)]) == [-float("inf")]
     assert _metric_constraint_violations({"p": n}, [("p", "<=", -n)]) == [float("inf")]
+    # NumPy's extended float has no Python type
+    assert _metric_constraint_violations({"p": np.longdouble(1)}, [("p", "<=", Decimal("0.5"))]) == [0.5]
     # mixed Decimal and float
     assert _metric_constraint_violations({"p": Decimal("0")}, [("p", "<=", 0.5)]) == [-0.5]
     assert _metric_constraint_violations({"p": Decimal("1")}, [("p", "<=", 0.5)]) == [0.5]
