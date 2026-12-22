@@ -329,10 +329,12 @@ def test_missing_panel_default_explains_supported_alternatives(monkeypatch):
     from flaml.automl.time_series.tft import TemporalFusionTransformerEstimator
 
     monkeypatch.setitem(sys.modules, "pytorch_forecasting", None)
-    with pytest.raises(
-        ImportError, match=r"3\.10 through 3\.14.*flaml\[forecast\].*3\.15.*flaml\[automl,forecast\].*lgbm"
-    ):
+    with pytest.raises(ImportError, match=r"3\.10 through 3\.14.*flaml\[forecast\]") as error:
         TemporalFusionTransformerEstimator(task="ts_forecast_panel").fit(None, None)
+    message = str(error.value)
+    assert "single panel model, use TFT on Python 3.14" in message
+    assert "Python 3.15, install flaml[automl,forecast]" in message
+    assert "separate ts_forecast model per series" in message
 
 
 def test_panel_numeric_group_features_work_with_a_real_tree_estimator():

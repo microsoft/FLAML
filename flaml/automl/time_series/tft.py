@@ -119,8 +119,8 @@ class TemporalFusionTransformerEstimator(TimeSeriesEstimator):
                 raise
             raise ImportError(
                 "TFT requires pytorch-forecasting. On Python 3.10 through 3.14, install flaml[forecast]. "
-                "On Python 3.15, install flaml[automl,forecast] and use estimator_list=['lgbm'] "
-                "for panel forecasting, or use Python 3.14 for TFT."
+                "For a single panel model, use TFT on Python 3.14. On Python 3.15, install "
+                "flaml[automl,forecast] and fit a separate ts_forecast model per series."
             ) from exc
         from pytorch_forecasting.metrics import QuantileLoss
 
