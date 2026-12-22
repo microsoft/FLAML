@@ -349,6 +349,10 @@ def test_quantized_float32_singleton_and_negative_step_keep_their_domains():
     for sampler in (quniform, qloguniform):
         samples = sampler(b, b, q).sample(size=3, random_state=np.random.default_rng(0))
         assert len(set(samples)) == 1 and abs(samples[0] - 0.9) < 1e-6
+        # The exact ratio is about 999999985.1, far from the index 10**9 that float32 division gives.
+        b_large = np.float32(1e8)
+        samples = sampler(b_large, b_large, q).sample(size=3, random_state=np.random.default_rng(0))
+        assert set(samples) == {1e8}
     # The grid is the same for -q: 2, 4, 6.
     samples = quniform(2, 6, -2).sample(size=50, random_state=np.random.RandomState(0))
     assert set(samples) == {2.0, 4.0, 6.0}

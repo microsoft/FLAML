@@ -549,9 +549,15 @@ class Quantized(Sampler):
 
         lower_index = bound_index(domain.lower, ceil, -1)
         upper_index = bound_index(domain.upper, floor, 1)
+        low, high = grid_point(lower_index), grid_point(upper_index)
+        if lower_index > upper_index:
+            # The bounds passed the divisibility tolerance, but no grid point lies between them, e.g. both are
+            # np.float32(1e8) with q = np.float32(0.1). Sample the bounds as given; the last clip returns a bound.
+            low, high = domain.lower, domain.upper
+            lower_index, upper_index = upper_index, lower_index
         quantized_domain = copy(domain)
-        quantized_domain.lower = float(grid_point(lower_index))
-        quantized_domain.upper = float(grid_point(upper_index))
+        quantized_domain.lower = float(low)
+        quantized_domain.upper = float(high)
         values = self.sampler.sample(quantized_domain, spec, size, random_state=random_state)
         # Clip the index, since a sampler can return a value just outside its bounds (qloguniform at
         # 1e15), then the value: the top point 3 * 0.1 == 0.30000000000000004 must come back as 0.3.
