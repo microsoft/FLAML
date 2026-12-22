@@ -73,7 +73,7 @@ huggingface_metric_to_mode = {
     "bleu": "max",
     "bleurt": "max",
     "cer": "min",
-    "chrf": "min",
+    "chrf": "max",
     "code_eval": "max",
     "comet": "max",
     "competition_math": "max",
@@ -96,6 +96,8 @@ huggingface_metric_to_mode = {
     "wer": "min",
 }
 huggingface_submetric_to_metric = {"rouge1": "rouge", "rouge2": "rouge"}
+# these are reported as percentages, under the "score" key
+huggingface_percentage_metrics = {"chrf", "sacrebleu", "ter"}
 spark_metric_name_dict = {
     "Regression": ["r2", "rmse", "mse", "mae", "var"],
     "Binary Classification": ["pr_auc", "roc_auc"],
@@ -156,8 +158,13 @@ def metric_loss_score(
                     y_processed_true.to_list() if isinstance(y_processed_true, Series) else list(y_processed_true)
                 )
             score_dict = metric.compute(predictions=y_processed_predict, references=y_processed_true)
-            if "rouge" in metric_name:
-                score = score_dict[metric_name]
+            if not isinstance(score_dict, dict):
+                # e.g. wer and cer return the score itself
+                score = score_dict
+            elif metric_name in huggingface_percentage_metrics:
+                score = score_dict["score"] / 100
+            elif "rouge" in metric_name:
+                score = score_dict["rouge1" if metric_name == "rouge" else metric_name]
                 # evaluate returns a scalar; older datasets metrics return AggregateScore.
                 if hasattr(score, "mid"):
                     score = score.mid.fmeasure
