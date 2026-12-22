@@ -194,6 +194,10 @@ def test_explicit_month_start_frequency_validates_alignment_and_collisions():
     with pytest.raises(ValueError, match="do not align"):
         add_time_idx_col(pd.DataFrame({"ds": colliding}), freq="MS")
 
+    jittered = pd.DatetimeIndex(["2024-01-01 00:00", "2024-02-01 12:00"])
+    with pytest.raises(ValueError, match="do not align"):
+        add_time_idx_col(pd.DataFrame({"ds": jittered}), freq="MS")
+
     dates = pd.date_range("2024-01-01", periods=3, freq="MS")
     result = add_time_idx_col(pd.DataFrame({"ds": dates}), freq="MS")
     assert result["time_idx"].tolist() == (dates.year * 12 + dates.month).tolist()
@@ -442,6 +446,53 @@ def test_explicit_generic_intraday_offset_preserves_time(offset):
     result = add_time_idx_col(pd.DataFrame({"ds": dates}), freq=offset)
     assert result["time_idx"].tolist() == [0, 1, 2, 3]
     assert result["time_idx"].dtype == pd.Int64Dtype()
+
+
+@pytest.mark.parametrize(
+    ("offset", "off_grid_gap"),
+    [
+        (pd.DateOffset(), pd.Timedelta(hours=12)),
+        (pd.DateOffset(2), pd.Timedelta(days=1)),
+    ],
+)
+def test_explicit_default_dateoffset_uses_day_components(offset, off_grid_gap):
+    dates = pd.date_range("2024-01-31", periods=4, freq=offset)
+    result = add_time_idx_col(pd.DataFrame({"ds": dates}), freq=offset)
+    assert result["time_idx"].tolist() == [0, 1, 2, 3]
+    assert result["time_idx"].dtype == pd.Int64Dtype()
+
+    off_grid = pd.DatetimeIndex([dates[0], dates[0] + off_grid_gap])
+    with pytest.raises(ValueError, match="do not align"):
+        add_time_idx_col(pd.DataFrame({"ds": off_grid}), freq=offset)
+
+
+@pytest.mark.parametrize(
+    ("offset", "step"),
+    [
+        (pd.DateOffset(hours=1.5), pd.Timedelta(hours=1.5)),
+        (pd.DateOffset(n=2, hours=1.5), pd.Timedelta(hours=3)),
+    ],
+)
+def test_explicit_fractional_dateoffset_preserves_step(offset, step):
+    dates = pd.date_range("2024-01-31", periods=4, freq=offset)
+    assert all(dates[index + 1] - dates[index] == step for index in range(len(dates) - 1))
+    result = add_time_idx_col(pd.DataFrame({"ds": dates}), freq=offset)
+    assert result["time_idx"].tolist() == [0, 1, 2, 3]
+    assert result["time_idx"].dtype == pd.Int64Dtype()
+
+    off_grid = pd.DatetimeIndex([dates[0], dates[0] + pd.Timedelta(hours=1)])
+    with pytest.raises(ValueError, match="do not align"):
+        add_time_idx_col(pd.DataFrame({"ds": off_grid}), freq=offset)
+
+
+@pytest.mark.parametrize(
+    "offset",
+    [pd.DateOffset(months=1, hours=1.5), pd.DateOffset(days=1, hours=1.5)],
+)
+def test_explicit_fractional_calendar_offset_uses_original_arithmetic(offset):
+    dates = pd.date_range("2024-01-31", periods=4, freq=offset)
+    result = add_time_idx_col(pd.DataFrame({"ds": dates}), freq=offset)
+    assert result["time_idx"].tolist() == [0, 1, 2, 3]
 
 
 def test_explicit_generic_hour_offset_preserves_dst_instants():

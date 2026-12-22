@@ -383,6 +383,8 @@ def add_time_idx_col(X, freq=None):
         freq_label = getattr(offset, "freqstr", None) or str(offset)
         if freq_label in ("MS", "Y"):
             wall = _wall_datetime(dates)
+            if not _same_time_of_day(wall):
+                raise _frequency_alignment_error(freq_label)
             for timestamp in wall:
                 try:
                     aligned = bool(offset.is_on_offset(timestamp))
@@ -548,8 +550,20 @@ def _calendar_day_offset_steps(dates, step, freq_label):
     return (days - int(days[0])) // step
 
 
+def _is_whole_offset_component(value) -> bool:
+    if isinstance(value, (int, np.integer)):
+        return True
+    try:
+        return value == int(value)
+    except (TypeError, ValueError, OverflowError):
+        return False
+
+
 def _date_offset_units(offset):
     kwds = getattr(offset, "kwds", None) or {}
+    if not kwds:
+        # ``DateOffset()`` and ``DateOffset(n)`` mean an n-day step.
+        kwds = {"days": 1}
     n = getattr(offset, "n", 1)
     n = 1 if n is None else int(n)
     units = (
@@ -564,7 +578,21 @@ def _date_offset_units(offset):
         "microseconds",
         "nanoseconds",
     )
-    return {unit: n * int(kwds.get(unit, 0) or 0) for unit in units}
+    return {unit: n * (kwds.get(unit, 0) or 0) for unit in units}
+
+
+def _fractional_subday_offset_steps(dates, offset, freq_label):
+    """Use the original offset's arithmetic to recover its exact fixed step."""
+    unit = _datetime_unit(dates)
+    try:
+        sample = pd.Timestamp(np.datetime64("2000-01-01T00:00:00", unit))
+        successor = _add_offset_once(sample, offset)
+    except (TypeError, ValueError, OverflowError) as exc:
+        raise _frequency_alignment_error(freq_label) from exc
+    if successor is None:
+        raise _frequency_alignment_error(freq_label)
+    step_ns = int((successor - sample).value)
+    return _fixed_duration_steps(dates, step_ns, freq_label)
 
 
 def _generic_date_offset_steps(dates, offset, freq_label):
@@ -573,15 +601,27 @@ def _generic_date_offset_steps(dates, offset, freq_label):
     Offsets carrying months or years are applied sequentially because adding a
     multiplied offset to the anchor is not equivalent to repeated application
     once day-of-month clamping occurs. Fixed components stay arithmetic.
+    Fractional components are delegated to the original offset so pandas'
+    rounding and mixed calendar/duration semantics are preserved.
     """
     units = _date_offset_units(offset)
-    months = 12 * units["years"] + units["months"]
-    days = units["days"] + 7 * units["weeks"]
+    if any(not _is_whole_offset_component(value) for value in units.values()):
+        months = 12 * units["years"] + units["months"]
+        days = units["days"] + 7 * units["weeks"]
+        has_subday = any(
+            units[unit] for unit in ("hours", "minutes", "seconds", "milliseconds", "microseconds", "nanoseconds")
+        )
+        if months or days:
+            return _sequential_offset_steps(dates, offset, freq_label, floor=not has_subday)
+        return _fractional_subday_offset_steps(dates, offset, freq_label)
+
+    months = int(12 * units["years"] + units["months"])
+    days = int(units["days"] + 7 * units["weeks"])
     subday_ns = (
-        (units["hours"] * 3600 + units["minutes"] * 60 + units["seconds"]) * 10**9
-        + units["milliseconds"] * 10**6
-        + units["microseconds"] * 10**3
-        + units["nanoseconds"]
+        (int(units["hours"]) * 3600 + int(units["minutes"]) * 60 + int(units["seconds"])) * 10**9
+        + int(units["milliseconds"]) * 10**6
+        + int(units["microseconds"]) * 10**3
+        + int(units["nanoseconds"])
     )
     if months:
         return _sequential_offset_steps(dates, offset, freq_label, floor=subday_ns == 0)
