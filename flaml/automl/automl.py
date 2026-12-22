@@ -2916,6 +2916,15 @@ class AutoML(BaseEstimator):
             )
         logger.info(f"List of ML learners in AutoML Run: {estimator_list}")
         self.estimator_list = estimator_list
+        if (
+            self._use_spark
+            and X_val is not None
+            and retrain_full is True
+            and len(estimator_list) == 1
+            and not self._search_states[estimator_list[0]].search_space
+        ):
+            # An explicit holdout is never folded into a final refit. Train on all non-validation rows now.
+            self._sample = False
         self._active_estimators = estimator_list.copy()
         self._ensemble = ensemble
         self._max_iter = max_iter
@@ -3038,10 +3047,10 @@ class AutoML(BaseEstimator):
 
         space = self.search_space
         fixed_learner = self._use_spark and space.keys() == {"learner"}
-        num_samples = 1 if fixed_learner and self._max_iter != 0 else self._max_iter
+        num_samples = self._max_iter
         hpo_method = self._hpo_method
         if fixed_learner and hpo_method in ("optuna", "random"):
-            # There is nothing to sample. Use the grid path to evaluate the sole point once.
+            # There is nothing to sample. Evaluate the supplied points using the grid path.
             hpo_method = "grid"
         if hpo_method in ("cfo", "grid"):
             from flaml import CFO as SearchAlgo
@@ -3073,10 +3082,18 @@ class AutoML(BaseEstimator):
         time_budget_s = self._state.time_budget - self._state.time_from_start if self._state.time_budget >= 0 else None
         if hpo_method != "optuna":
             low_cost_config = self.low_cost_partial_config
+            points = self.points_to_evaluate
             if fixed_learner:
-                # A bare constant bypasses BlendSearch's sampling and duplicate tracking.
+                # A bare constant bypasses sampling, and the searcher's signature ignores
+                # parameters outside its domain. Give each distinct fixed point an identity.
+                unique_points = []
+                for point in points or [space]:
+                    if point not in unique_points:
+                        unique_points.append(point)
+                points = [dict(point, _choice_=i) for i, point in enumerate(unique_points)]
+                num_samples = min(num_samples, len(points)) if num_samples >= 0 else len(points)
                 low_cost_config = space.copy()
-                space = {"learner": tune.choice([space["learner"]])}
+                space = {**space, "_choice_": tune.randint(0, len(points))}
             min_resource = self.min_resource
             if isinstance(min_resource, dict):
                 _min_resource_set = set(min_resource.values())
@@ -3091,7 +3108,7 @@ class AutoML(BaseEstimator):
                 metric="val_loss",
                 space=space,
                 low_cost_partial_config=low_cost_config,
-                points_to_evaluate=self.points_to_evaluate,
+                points_to_evaluate=points,
                 cat_hp_cost=self.cat_hp_cost,
                 resource_attr=self.resource_attr,
                 min_resource=min_resource_all_estimator,

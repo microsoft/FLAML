@@ -624,19 +624,13 @@ def test_spark_trial_limit_stops_before_filling_unused_worker_slots(spark_backen
     assert len(analysis.trials) == 3
 
 
-@pytest.mark.parametrize("sample", [False, True])
-@pytest.mark.parametrize("hpo_method", ["auto", "cfo", "random", "optuna"])
-@pytest.mark.parametrize("retrain_full", [False, True])
-@pytest.mark.parametrize("model_history", [False, True])
-def test_spark_automl_keeps_single_learner_with_empty_search_space(
-    spark_backend, monkeypatch, sample, hpo_method, retrain_full, model_history
-):
+@pytest.fixture
+def fixed_forest():
     from flaml.automl.model import SKLearnEstimator
 
-    monkeypatch.setenv("FLAML_MAX_CONCURRENT", "2")
-    fit_sizes = []
-
     class FixedForest(SKLearnEstimator):
+        fits = []
+
         def __init__(self, task="binary", **config):
             super().__init__(task, **config)
             self.estimator_class = RandomForestClassifier
@@ -646,12 +640,54 @@ def test_spark_automl_keeps_single_learner_with_empty_search_space(
             return {}
 
         def fit(self, X_train, y_train, **kwargs):
-            fit_sizes.append(len(y_train))
+            self.fits.append((len(y_train), self.params.get("max_depth")))
             return super().fit(X_train, y_train, **kwargs)
 
+    return FixedForest
+
+
+@pytest.mark.parametrize("retrain_full", [False, True])
+def test_fixed_spark_starting_points_with_validation(spark_backend, fixed_forest, monkeypatch, retrain_full):
+    monkeypatch.setenv("FLAML_MAX_CONCURRENT", "2")
+    X, y = make_classification(n_samples=230, n_features=6, random_state=41)
+    automl = AutoML(mlflow_logging=False)
+    automl.add_learner(learner_name="fixed", learner_class=fixed_forest)
+    automl.fit(
+        X[:200],
+        y[:200],
+        X_val=X[200:],
+        y_val=y[200:],
+        task="classification",
+        estimator_list=["fixed"],
+        starting_points={"fixed": [{"max_depth": 1}, {"max_depth": 3}]},
+        metric=lambda X, y, estimator, *args, **kwargs: (1 / estimator.estimator.max_depth, {}),
+        eval_method="holdout",
+        sample=True,
+        min_sample_size=32,
+        retrain_full=retrain_full,
+        max_iter=2,
+        n_jobs=1,
+        use_spark=True,
+        n_concurrent_trials=2,
+        verbose=0,
+    )
+    size = 200 if retrain_full else 32
+    assert sorted(fixed_forest.fits) == [(size, 1), (size, 3)]
+    assert automl.best_config == {"max_depth": 3}
+    assert automl.model.estimator.max_depth == 3
+
+
+@pytest.mark.parametrize("sample", [False, True])
+@pytest.mark.parametrize("hpo_method", ["auto", "cfo", "random", "optuna"])
+@pytest.mark.parametrize("retrain_full", [False, True])
+@pytest.mark.parametrize("model_history", [False, True])
+def test_spark_automl_keeps_single_learner_with_empty_search_space(
+    spark_backend, fixed_forest, monkeypatch, sample, hpo_method, retrain_full, model_history
+):
+    monkeypatch.setenv("FLAML_MAX_CONCURRENT", "2")
     X, y = make_classification(n_samples=200, n_features=6, random_state=41)
     automl = AutoML(mlflow_logging=False)
-    automl.add_learner(learner_name="fixed", learner_class=FixedForest)
+    automl.add_learner(learner_name="fixed", learner_class=fixed_forest)
     automl.fit(
         X,
         y,
@@ -675,7 +711,7 @@ def test_spark_automl_keeps_single_learner_with_empty_search_space(
     expected_sizes = [32 if sample else 180]
     if retrain_full:
         expected_sizes.append(len(y))
-    assert fit_sizes == expected_sizes
+    assert [size for size, _ in fixed_forest.fits] == expected_sizes
     assert automl.best_estimator == "fixed"
     assert isinstance(automl.model.estimator, RandomForestClassifier)
     assert automl.predict(X[:3]).shape == (3,)
