@@ -165,7 +165,12 @@ jobs:
         if: matrix.python-version == '3.15'
         shell: bash
         run: |
-          required=(test/default/test_defaults.py::test_forest_classifier_predict_transforms_features_once)
+          required=()
+          for feature in string category datetime; do
+            for estimator in RandomForestClassifier ExtraTreesClassifier; do
+              required+=("test/default/test_defaults.py::test_forest_classifier_predict_transforms_features_once[$feature-$estimator]")
+            done
+          done
           if [ "${{ matrix.os }}" = "ubuntu-latest" ]; then
             required+=(
               test/automl/test_model.py::test_prep
@@ -181,7 +186,7 @@ jobs:
           import xml.etree.ElementTree as ET
           cases = ET.parse("mixed-estimators.xml").findall(".//testcase")
           expected = {selector.split("::")[-1] for selector in sys.argv[1:]}
-          executed = {case.attrib["name"].split("[", 1)[0] for case in cases}
+          executed = {case.attrib["name"] for case in cases}
           assert not expected - executed, f"Missing estimator tests: {expected - executed}"
           assert all(case.find("skipped") is None for case in cases), "Required estimator test skipped"
           PY
