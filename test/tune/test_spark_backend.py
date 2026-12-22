@@ -880,6 +880,65 @@ def test_fixed_spark_partial_grid_starts(spark_backend, fixed_forest, monkeypatc
     assert automl.model.estimator.n_jobs == 1
 
 
+def test_fixed_spark_nested_start_replay(spark_backend, fixed_forest, tmp_path):
+    from flaml.automl.training_log import training_log_reader
+
+    seen = []
+
+    class Forest(fixed_forest):
+        def fit(self, X_train, y_train, **kwargs):
+            seen.append((self.params["max_depth"], self.params["class_weight"], tuple(np.asarray(X_train)[:, 0])))
+            return super().fit(X_train, y_train, **kwargs)
+
+    X, y = make_classification(n_samples=200, n_features=6, random_state=41)
+    X[:, 0] = np.arange(len(X))
+    groups = np.arange(len(y)) % 10
+    log = str(tmp_path / "nested.log")
+    starts = [{"max_depth": depth, "class_weight": {0: 1, 1: weight}} for depth, weight in [(3, 3), (1, 2)]]
+    automl = AutoML(mlflow_logging=False)
+    automl.add_learner(learner_name="fixed", learner_class=Forest)
+    automl.fit(
+        X,
+        y,
+        task="classification",
+        estimator_list=["fixed"],
+        eval_method="holdout",
+        split_type="group",
+        groups=groups,
+        split_ratio=0.2,
+        retrain_full=False,
+        keep_search_state=True,
+        custom_hp={
+            "fixed": {
+                "class_weight": {"domain": {"grid_search": [{0: 1, 1: {"grid_search": [2, 3]}}]}},
+                "max_depth": {"domain": {"grid_search": [1, 2, 3]}},
+                "n_estimators": {"domain": 4},
+            }
+        },
+        starting_points={"fixed": starts},
+        metric=lambda X, y, estimator, *args, **kwargs: (1 / estimator.estimator.max_depth, {}),
+        log_file_name=log,
+        log_type="all",
+        max_iter=2,
+        use_spark=True,
+        n_concurrent_trials=2,
+        n_jobs=1,
+        verbose=0,
+    )
+    assert sorted((depth, weights[1]) for depth, weights, _ in seen) == [(1, 2), (3, 3)]
+    winner = next(fit for fit in seen if fit[0] == 3)
+    assert set(winner[2]).isdisjoint(np.asarray(automl._state.X_val)[:, 0])
+    with training_log_reader(log) as reader:
+        assert sorted((r.config["max_depth"], r.config["class_weight"][1]) for r in reader.records()) == [
+            (1, 2),
+            (3, 3),
+        ]
+    replay = AutoML(mlflow_logging=False)
+    replay.add_learner(learner_name="fixed", learner_class=Forest)
+    replay.retrain_from_log(log, X_train=X, y_train=y, groups=groups, task="classification", n_jobs=1)
+    assert len(seen) == 3 and seen[-1] == winner
+
+
 def test_fixed_spark_nested_grids():
     from flaml.automl.state import _fixed_grid_variants
 

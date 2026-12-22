@@ -60,6 +60,28 @@ def _fixed_grid_variants(spec):
         yield from _fixed_grid_variants(_replace_grid_value(spec, path, value))
 
 
+def _matches_grid_option(option, value):
+    """Match a concrete start without expanding a nested Cartesian product."""
+    from flaml.tune.searcher.variant_generator import _try_resolve
+
+    resolved, domain = _try_resolve(option)
+    if not resolved:
+        return domain.is_grid() and any(_matches_grid_option(item, value) for item in domain.categories)
+    if isinstance(option, dict):
+        return (
+            type(value) is type(option)
+            and value.keys() == option.keys()
+            and all(_matches_grid_option(item, value[key]) for key, item in option.items())
+        )
+    if isinstance(option, list):
+        return (
+            type(value) is type(option)
+            and len(value) == len(option)
+            and all(_matches_grid_option(item, actual) for item, actual in zip(option, value))
+        )
+    return _fixed_point_key(option) == _fixed_point_key(value)
+
+
 def _preferred_grid_point(candidate, grids, point, search_space):
     preferred = candidate
     for path, grid in grids:
@@ -75,8 +97,7 @@ def _preferred_grid_point(candidate, grids, point, search_space):
                     value = value[part]
             except (KeyError, IndexError, TypeError):
                 continue
-            key = _fixed_point_key(value)
-            if any(_fixed_point_key(option) == key for option in grid.categories):
+            if any(_matches_grid_option(option, value) for option in grid.categories):
                 preferred = _replace_grid_value(preferred, path, value)
                 break
     return preferred
