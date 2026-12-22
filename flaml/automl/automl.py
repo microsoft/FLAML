@@ -13,6 +13,7 @@ import random
 import sys
 import time
 from concurrent.futures import as_completed
+from decimal import Decimal
 from functools import partial, wraps
 from typing import Callable, List, Optional, Union
 
@@ -2511,10 +2512,11 @@ class AutoML(BaseEstimator):
                 valid = (
                     len(constraint) == 3
                     and constraint[1] in ("<=", ">=")
-                    and isinstance(constraint[2], numbers.Real)
+                    and isinstance(constraint[2], (numbers.Real, Decimal))
                     and constraint[2] == constraint[2]  # False only for NaN
                 )
-            except (TypeError, KeyError, IndexError):
+            except (TypeError, KeyError, IndexError, ArithmeticError):
+                # ArithmeticError: comparing a signaling Decimal NaN raises InvalidOperation
                 valid = False
             if not valid:
                 raise ValueError(

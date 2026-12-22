@@ -493,7 +493,16 @@ def test_satisfies_metric_constraints(result, satisfied):
 @pytest.mark.parametrize("hpo_method", ["cfo", "optuna"])
 @pytest.mark.parametrize(
     "constraint",
-    [("val_loss", ">", 1), ("val_loss", "<="), ("val_loss", "<=", "1"), ("val_loss", "<=", float("nan")), None, {}],
+    [
+        ("val_loss", ">", 1),
+        ("val_loss", "<="),
+        ("val_loss", "<=", "1"),
+        ("val_loss", "<=", float("nan")),
+        ("val_loss", "<=", Decimal("NaN")),
+        ("val_loss", "<=", Decimal("sNaN")),
+        None,
+        {},
+    ],
 )
 def test_invalid_metric_constraint_raises_before_training(hpo_method, constraint):
     calls = []
@@ -521,7 +530,9 @@ def test_invalid_metric_constraint_raises_before_training(hpo_method, constraint
 
 
 @pytest.mark.parametrize(
-    "threshold", [Fraction(9, 10), 10**20, 10**400, np.float32(2.0)], ids=["fraction", "1e20", "1e400", "float32"]
+    "threshold",
+    [Fraction(9, 10), Decimal("0.9"), 10**20, 10**400, np.float32(2.0)],
+    ids=["fraction", "decimal", "1e20", "1e400", "float32"],
 )
 @pytest.mark.parametrize("name", ["m", "val_loss"])
 def test_metric_constraint_accepts_any_real_threshold(name, threshold):
