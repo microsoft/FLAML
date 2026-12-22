@@ -1,13 +1,13 @@
 ARG PYTHON_VERSION=3.11
-FROM eclipse-temurin:17-jre-jammy AS java
-FROM python:${PYTHON_VERSION}-slim-bookworm
+FROM mcr.microsoft.com/devcontainers/python:${PYTHON_VERSION}-bookworm
 
-COPY --from=java /opt/java/openjdk /opt/java/openjdk
+USER root
 ENV JAVA_HOME=/opt/java/openjdk
-ENV PATH="${JAVA_HOME}/bin:${PATH}"
+ENV VIRTUAL_ENV=/opt/flaml-env
+ENV PATH="${VIRTUAL_ENV}/bin:${JAVA_HOME}/bin:${PATH}"
 ENV SPARK_HOME=/opt/spark
-ENV PYSPARK_PYTHON=/usr/local/bin/python
-ENV PYSPARK_DRIVER_PYTHON=/usr/local/bin/python
+ENV PYSPARK_PYTHON="${VIRTUAL_ENV}/bin/python"
+ENV PYSPARK_DRIVER_PYTHON="${VIRTUAL_ENV}/bin/python"
 ENV PYTHONPATH=/workspace
 ENV PYARROW_IGNORE_TIMEZONE=1
 ENV SPARK_LOCAL_DIRS=/tmp/spark
@@ -18,7 +18,10 @@ ENV MKL_NUM_THREADS=1
 ENV COVERAGE_FILE=/coverage/.coverage
 
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends libgomp1 \
+    && apt-get install -y --no-install-recommends libgomp1 openjdk-17-jre-headless \
+    && mkdir -p /opt/java \
+    && ln -s "$(dirname "$(dirname "$(readlink -f "$(command -v java)")")")" /opt/java/openjdk \
+    && python -m venv "${VIRTUAL_ENV}" \
     && apt-get clean
 
 ARG SPARK_VERSION=3.5.1
@@ -37,4 +40,4 @@ COPY test ./test
 COPY notebook ./notebook
 COPY pytest.ini .coveragerc ./
 COPY test/spark/containers/spark-defaults.conf /opt/spark/conf/spark-defaults.conf
-CMD ["coverage", "run", "-m", "test.spark.containers.run_tests"]
+CMD ["python", "-m", "coverage", "run", "-m", "test.spark.containers.run_tests"]
