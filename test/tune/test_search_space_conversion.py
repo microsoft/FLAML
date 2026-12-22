@@ -5,7 +5,7 @@ from flaml import tune
 
 class TestSearchSpaceConversion(unittest.TestCase):
     def test_tune_round_trip(self):
-        from flaml.tune.space import automl_to_tune_search_space, tune_to_automl_search_space
+        from flaml.tune.space import automl_to_tune_search_space, sample, tune_to_automl_search_space
 
         config = {
             "rate": tune.loguniform(0.001, 0.1),
@@ -17,12 +17,20 @@ class TestSearchSpaceConversion(unittest.TestCase):
         converted = tune_to_automl_search_space(config)
         self.assertEqual(set(converted), set(config))
         for name, value in config.items():
-            self.assertEqual(set(converted[name]), {"domain"})
-            self.assertIs(converted[name]["domain"], value)
+            if isinstance(value, sample.Domain):
+                self.assertEqual(set(converted[name]), {"domain"})
+                self.assertIsNot(converted[name]["domain"], value)
+                self.assertIsInstance(converted[name]["domain"], type(value))
+            else:
+                self.assertEqual(converted[name], {"domain": value, "init_value": value})
         result = automl_to_tune_search_space(converted)
         self.assertEqual(set(result), set(config))
         for name, value in config.items():
-            self.assertIs(result[name], value)
+            if isinstance(value, sample.Domain):
+                self.assertIsNot(result[name], value)
+                self.assertIsInstance(result[name], type(value))
+            else:
+                self.assertEqual(result[name], value)
 
     def test_automl_metadata_and_disabled_domain(self):
         from flaml.tune.space import automl_to_tune_search_space
@@ -34,7 +42,8 @@ class TestSearchSpaceConversion(unittest.TestCase):
         }
         converted = automl_to_tune_search_space(spec)
         self.assertEqual(list(converted), ["x"])
-        self.assertIs(converted["x"], domain)
+        self.assertIsNot(converted["x"], domain)
+        self.assertEqual(converted["x"].categories, domain.categories)
         self.assertEqual(spec["x"]["init_value"], 1)
         self.assertIn("disabled", spec)
 
@@ -65,3 +74,52 @@ class TestSearchSpaceConversion(unittest.TestCase):
             automl_to_tune_search_space({"missing": {"init_value": 1}})
         with self.assertRaisesRegex(ValueError, "null.*None"):
             tune_to_automl_search_space({"null": None})
+
+    def test_converted_categorical_spaces_do_not_mutate_source(self):
+        from flaml.tune.space import add_cost_to_space, automl_to_tune_search_space, sample, tune_to_automl_search_space
+
+        domain = sample.choice([3, 1, 2])
+        source = {"choice": {"domain": domain, "cat_hp_cost": [3, 1, 2]}}
+        tune_space = automl_to_tune_search_space(source)
+        add_cost_to_space(tune_space, {}, {})
+        self.assertEqual(tune_space["choice"].categories, [1, 2, 3])
+        self.assertEqual(domain.categories, [3, 1, 2])
+        self.assertEqual(source["choice"]["cat_hp_cost"], [3, 1, 2])
+
+        tune_domain = sample.choice([3, 1, 2])
+        automl_space = tune_to_automl_search_space({"choice": tune_domain})
+        add_cost_to_space({"choice": automl_space["choice"]["domain"]}, {}, {})
+        self.assertEqual(tune_domain.categories, [3, 1, 2])
+
+    def test_fixed_values_are_initial_values(self):
+        from flaml.tune.space import sample, tune_to_automl_search_space
+
+        converted = tune_to_automl_search_space(
+            {"n_estimators": 17, "flag": False, "zero": 0, "choice": sample.choice([1, 2])}
+        )
+        self.assertEqual(converted["n_estimators"], {"domain": 17, "init_value": 17})
+        self.assertIs(converted["flag"]["init_value"], False)
+        self.assertEqual(converted["zero"]["init_value"], 0)
+        self.assertNotIn("init_value", converted["choice"])
+
+    def test_automl_retraining_preserves_fixed_value(self):
+        from sklearn.datasets import load_diabetes
+
+        from flaml import AutoML
+        from flaml.tune.space import tune_to_automl_search_space
+
+        X, y = load_diabetes(return_X_y=True)
+        automl = AutoML()
+        automl.fit(
+            X_train=X,
+            y_train=y,
+            task="regression",
+            estimator_list=["rf"],
+            custom_hp={"rf": tune_to_automl_search_space({"n_estimators": 17})},
+            max_iter=1,
+            eval_method="holdout",
+            retrain_full=True,
+            verbose=0,
+        )
+        self.assertEqual(automl.best_config["n_estimators"], 17)
+        self.assertEqual(automl.model.estimator.n_estimators, 17)
