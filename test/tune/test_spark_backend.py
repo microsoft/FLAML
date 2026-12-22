@@ -682,20 +682,25 @@ def test_fixed_spark_starting_points_with_validation(spark_backend, fixed_forest
     assert automl.model.estimator.max_depth == 3
 
 
-def test_fixed_spark_array_starting_points(spark_backend, fixed_forest, monkeypatch):
+def test_fixed_spark_array_starting_points(spark_backend, fixed_forest, monkeypatch, tmp_path):
+    from flaml.automl.training_log import training_log_reader
+
     if "monotonic_cst" not in RandomForestClassifier().get_params():
         pytest.skip("Monotonic constraints require scikit-learn 1.4 or later")
     monkeypatch.setenv("FLAML_MAX_CONCURRENT", "2")
     X, y = make_classification(n_samples=100, n_features=6, random_state=41)
     automl = AutoML(mlflow_logging=False)
     automl.add_learner(learner_name="fixed", learner_class=fixed_forest)
-    points = [{"monotonic_cst": np.array([value, 0, 0, 0, 0, 0])} for value in (0, 1)]
+    log = str(tmp_path / "forest.log")
+    points = [{"monotonic_cst": np.array([value, 0, 0, 0, 0, 0]), "max_depth": np.int64(3)} for value in (0, 1)]
     automl.fit(
         X,
         y,
         task="classification",
         estimator_list=["fixed"],
         starting_points={"fixed": points},
+        log_file_name=log,
+        log_type="all",
         metric=lambda X, y, estimator, *args, **kwargs: (1 - int(estimator.estimator.monotonic_cst[0]), {}),
         eval_method="holdout",
         retrain_full=False,
@@ -706,9 +711,23 @@ def test_fixed_spark_array_starting_points(spark_backend, fixed_forest, monkeypa
         verbose=0,
     )
     assert len(fixed_forest.fits) == 2
+    assert isinstance(automl.model.estimator.monotonic_cst, np.ndarray)
     np.testing.assert_array_equal(automl.best_config["monotonic_cst"], points[1]["monotonic_cst"])
     assert "_choice_" not in automl.best_config
     assert all("_choice_" not in point and "learner" not in point for point in points)
+    with training_log_reader(log) as reader:
+        records = list(reader.records())
+    assert len(records) == 2
+    best = min(records, key=lambda record: record.validation_loss)
+    assert best.config["monotonic_cst"] == points[1]["monotonic_cst"].tolist()
+    assert best.config["max_depth"] == 3
+    restored = AutoML(mlflow_logging=False)
+    restored.add_learner(learner_name="fixed", learner_class=fixed_forest)
+    restored.retrain_from_log(
+        log, X_train=X, y_train=y, task="classification", record_id=best.record_id, train_full=True
+    )
+    np.testing.assert_array_equal(restored.model.estimator.monotonic_cst, points[1]["monotonic_cst"])
+    assert restored.predict(X[:3]).shape == (3,)
 
 
 @pytest.mark.parametrize("sample", [False, True])

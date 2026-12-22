@@ -9,7 +9,22 @@ import os
 from contextlib import contextmanager
 from typing import IO
 
+import numpy as np
+
 logger = logging.getLogger("flaml.automl")
+
+
+class _TrainingLogEncoder(json.JSONEncoder):
+    def default(self, value):
+        if isinstance(value, np.ndarray):
+            return value.tolist()
+        if isinstance(value, np.bool_):
+            return bool(value)
+        if isinstance(value, np.integer):
+            return int(value)
+        if isinstance(value, np.floating):
+            return float(value)
+        return super().default(value)
 
 
 class TrainingLogRecord:
@@ -39,8 +54,7 @@ class TrainingLogRecord:
             self.training_info = training_info
 
     def dump(self, fp: IO[str]):
-        d = vars(self)
-        return json.dump(d, fp)
+        fp.write(str(self))
 
     @classmethod
     def load(cls, json_str: str):
@@ -48,7 +62,7 @@ class TrainingLogRecord:
         return cls(**d)
 
     def __str__(self):
-        return json.dumps(vars(self))
+        return json.dumps(vars(self), cls=_TrainingLogEncoder)
 
 
 class TrainingLogCheckPoint(TrainingLogRecord):
