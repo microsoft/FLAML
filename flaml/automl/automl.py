@@ -18,6 +18,7 @@ from typing import Callable, List, Optional, Union
 import numpy as np
 
 from flaml import tune
+from flaml.automl.gpu import with_gpu_request
 from flaml.automl.logger import logger, logger_formatter
 from flaml.automl.ml import (
     _validate_resampler,
@@ -1285,14 +1286,18 @@ class AutoML(BaseEstimator):
                         FLAML consumes it for its own estimators and never forwards it to the
                         underlying library. It enables GPU training in XGBoostEstimator and
                         XGBoostSklearnEstimator (including xgb_limitdepth) when a usable CUDA GPU is
-                        available (otherwise a warning is logged and training runs on CPU), and is
-                        read directly by TransformersEstimator and
-                        TemporalFusionTransformerEstimator. Other FLAML estimators ignore it. A
-                        custom learner that overrides `fit` receives it unchanged; one that relies on
-                        `BaseEstimator.fit` can opt in by overriding `BaseEstimator.gpu_params`. With
-                        Ray, a request that no single node can satisfy (more GPUs than any node has, or
-                        none at all) is dropped with a warning and the trials run on CPU. The final
-                        `ensemble` stage is trained on CPU.
+                        available; otherwise, or if XGBoost cannot train on it, a warning is logged and
+                        training runs on CPU. A `device` or `tree_method` you set yourself is kept (a
+                        legacy `gpu_id` is used as the device). TransformersEstimator and
+                        TemporalFusionTransformerEstimator read it directly (the latter rounds a
+                        fractional request up to whole devices; 0 selects the CPU). Other FLAML
+                        estimators ignore it. A custom learner that overrides `fit` receives it
+                        unchanged; one that relies on `BaseEstimator.fit` can opt in by overriding
+                        `BaseEstimator.gpu_params`. With Ray, a request that no GPU node can host (more
+                        GPUs than any node has) is dropped with a warning and the trials run on CPU.
+                        With no GPU at all the same happens on a local cluster, but a cluster that is
+                        only connected to (possibly remote, or autoscaling from zero) keeps the
+                        request, with a warning. The `ensemble` stage keeps the request.
                     group_ids: list of strings of column names identifying a time series, only
                         used by TemporalFusionTransformerEstimator, required for
                         'ts_forecast_panel' task. `group_ids` is a parameter for TimeSeriesDataSet object
@@ -2446,14 +2451,18 @@ class AutoML(BaseEstimator):
                         FLAML consumes it for its own estimators and never forwards it to the
                         underlying library. It enables GPU training in XGBoostEstimator and
                         XGBoostSklearnEstimator (including xgb_limitdepth) when a usable CUDA GPU is
-                        available (otherwise a warning is logged and training runs on CPU), and is
-                        read directly by TransformersEstimator and
-                        TemporalFusionTransformerEstimator. Other FLAML estimators ignore it. A
-                        custom learner that overrides `fit` receives it unchanged; one that relies on
-                        `BaseEstimator.fit` can opt in by overriding `BaseEstimator.gpu_params`. With
-                        Ray, a request that no single node can satisfy (more GPUs than any node has, or
-                        none at all) is dropped with a warning and the trials run on CPU. The final
-                        `ensemble` stage is trained on CPU.
+                        available; otherwise, or if XGBoost cannot train on it, a warning is logged and
+                        training runs on CPU. A `device` or `tree_method` you set yourself is kept (a
+                        legacy `gpu_id` is used as the device). TransformersEstimator and
+                        TemporalFusionTransformerEstimator read it directly (the latter rounds a
+                        fractional request up to whole devices; 0 selects the CPU). Other FLAML
+                        estimators ignore it. A custom learner that overrides `fit` receives it
+                        unchanged; one that relies on `BaseEstimator.fit` can opt in by overriding
+                        `BaseEstimator.gpu_params`. With Ray, a request that no GPU node can host (more
+                        GPUs than any node has) is dropped with a warning and the trials run on CPU.
+                        With no GPU at all the same happens on a local cluster, but a cluster that is
+                        only connected to (possibly remote, or autoscaling from zero) keeps the
+                        request, with a warning. The `ensemble` stage keeps the request.
                     group_ids: list of strings of column names identifying a time series, only
                         used by TemporalFusionTransformerEstimator, required for
                         'ts_forecast_panel' task. `group_ids` is a parameter for TimeSeriesDataSet object
@@ -2512,8 +2521,7 @@ class AutoML(BaseEstimator):
         mem_thres = mem_thres or self._settings.get("mem_thres")
         pred_time_limit = pred_time_limit or self._settings.get("pred_time_limit")
         train_time_limit = train_time_limit or self._settings.get("train_time_limit")
-        # a copy, so adding pred_time_limit below changes neither the caller's list nor the settings
-        self._metric_constraints = list(metric_constraints or self._settings.get("metric_constraints") or [])
+        self._metric_constraints = metric_constraints or self._settings.get("metric_constraints")
         if np.isfinite(pred_time_limit):
             self._metric_constraints.append(("pred_time", "<=", pred_time_limit))
         verbose = self._settings.get("verbose") if verbose is None else verbose
@@ -3690,6 +3698,11 @@ class AutoML(BaseEstimator):
                 else:
                     final_estimator = self._trained_estimator
                     passthrough = True
+                gpu_request = self._state.fit_kwargs.get("gpu_per_trial")
+                if gpu_request:
+                    # sklearn's stacking clones its members and fits them without fit kwargs: carry the GPU request along
+                    estimators = [(name, with_gpu_request(est, gpu_request)) for name, est in estimators]
+                    final_estimator = with_gpu_request(final_estimator, gpu_request)
                 stacker = Stacker(
                     estimators,
                     final_estimator,

@@ -2,6 +2,7 @@
 #  * Copyright (c) FLAML authors. All rights reserved.
 #  * Licensed under the MIT License. See LICENSE file in the
 #  * project root for license information.
+import copy
 import inspect
 import logging
 import math
@@ -26,7 +27,13 @@ from sklearn.linear_model import ElasticNet, LassoLars, LogisticRegression, SGDC
 from sklearn.preprocessing import Normalizer
 from sklearn.svm import LinearSVC
 
-from flaml.automl.gpu import cuda_available, version_tuple, warn_gpu_unavailable
+from flaml.automl.gpu import (
+    cuda_available,
+    gpu_marked_unusable,
+    mark_gpu_unusable,
+    version_tuple,
+    warn_gpu_unavailable,
+)
 
 try:
     from xgboost import __version__ as xgboost_version
@@ -137,13 +144,19 @@ def limit_resource(memory_limit, time_limit):
                 pass
 
 
+# Marks a parameter that a GPU fit removes temporarily (see ``BaseEstimator._gpu_params_for_fit``).
+_DROP_PARAM = object()
+
+
 def _consume_gpu_per_trial(fit):
     """Wrap an estimator's ``fit`` so that ``gpu_per_trial`` is handled by FLAML.
 
     ``gpu_per_trial`` is a FLAML-level argument, not an argument of the underlying library's
-    ``fit()``. The outermost call of ``fit`` removes it from the keyword arguments and, for the
-    duration of that call only, applies the estimator's GPU parameters (see
-    ``BaseEstimator.gpu_params``). Nested calls (``super().fit(...)``) are left alone.
+    ``fit()``. The outermost call of ``fit`` removes it from the keyword arguments (or takes the request
+    the estimator was created with, see ``BaseEstimator._with_gpu_request``) and, for the duration of that
+    call only, applies the estimator's GPU parameters (see ``BaseEstimator.gpu_params``). If training with
+    them fails in a way that means the GPU cannot be used, everything the failed attempt did is undone and
+    the fit is retried once on the CPU. Nested calls (``super().fit(...)``) are left alone.
     """
 
     @wraps(fit)
@@ -152,7 +165,20 @@ def _consume_gpu_per_trial(fit):
             return fit(self, *args, **kwargs)
         self._gpu_fit_active = True
         try:
+            default = getattr(self, "_gpu_per_trial_default", None)
+            if "gpu_per_trial" not in kwargs and default is not None:
+                kwargs["gpu_per_trial"] = default
+            params = getattr(self, "params", None)
+            before = dict(params) if isinstance(params, dict) else None
             self._apply_gpu_params(kwargs)
+            try:
+                return fit(self, *args, **kwargs)
+            except Exception as exc:
+                if before is None or not self.__dict__.get("_gpu_restore") or not self._recover_from_gpu_failure(exc):
+                    raise
+            self._restore_gpu_params()
+            self.params.clear()
+            self.params.update(before)
             return fit(self, *args, **kwargs)
         finally:
             self._restore_gpu_params()
@@ -176,8 +202,8 @@ class BaseEstimator(sklearn.base.ClassifierMixin, sklearn.base.BaseEstimator):
     # (e.g. TransformersEstimator). FLAML then passes it through untouched.
     GPU_PER_TRIAL_PASSTHROUGH = False
     # Parameters that ``gpu_params`` may overwrite even though they already have a value, mapped to
-    # the values FLAML itself sets by default. Any other existing value was configured explicitly
-    # and is never overwritten.
+    # the values FLAML itself sets by default. A parameter the caller supplied is never overwritten,
+    # and neither is any other existing value.
     _GPU_REPLACEABLE = {}
     # Parameter values that cannot run on a GPU (e.g. a CPU-only algorithm). If one of them was configured
     # explicitly the estimator stays on the CPU instead of failing with a GPU request.
@@ -203,6 +229,10 @@ class BaseEstimator(sklearn.base.ClassifierMixin, sklearn.base.BaseEstimator):
             config: A dictionary containing the hyperparameter names, 'n_jobs' as keys.
                 n_jobs is the number of parallel threads.
         """
+        # the request that clones keep (sklearn's stacking clones its members and fits them without fit kwargs)
+        self._gpu_per_trial_default = config.pop("gpu_per_trial", None)
+        # what the caller supplied, as opposed to the defaults FLAML fills in: supplied values are never overridden
+        self._explicit_params = frozenset(config)
         self._task = task if isinstance(task, Task) else task_factory(task, None, None)
         self.params = self.config2params(config)
         self.estimator_class = self._model = None
@@ -215,6 +245,8 @@ class BaseEstimator(sklearn.base.ClassifierMixin, sklearn.base.BaseEstimator):
     def get_params(self, deep=False):
         params = self.params.copy()
         params["task"] = self._task
+        if getattr(self, "_gpu_per_trial_default", None) is not None:
+            params["gpu_per_trial"] = self._gpu_per_trial_default
         if hasattr(self, "_estimator_type"):
             params["_estimator_type"] = self._estimator_type
         return params
@@ -337,20 +369,37 @@ class BaseEstimator(sklearn.base.ClassifierMixin, sklearn.base.BaseEstimator):
         """
         return {}
 
+    def _gpu_params_for_fit(self, gpu_per_trial) -> dict:
+        """The GPU parameters for this fit. Unlike :meth:`gpu_params` it can look at ``self.params``, e.g. to
+        translate a legacy setting. A value of ``_DROP_PARAM`` removes that parameter during the fit."""
+        return self.gpu_params(gpu_per_trial)
+
+    def _recover_from_gpu_failure(self, exc) -> bool:
+        """Whether ``exc``, raised while training with GPU parameters, means that the GPU cannot be used. If
+        so the fit is retried on the CPU. Unrelated errors must return ``False`` so that they propagate."""
+        return False
+
+    def _with_gpu_request(self, gpu_per_trial):
+        """A shallow copy that remembers a GPU request. Its clones keep it, which is how an ensemble's members
+        (cloned by sklearn's stacking and fitted without fit kwargs) train on the GPU like the search did."""
+        other = copy.copy(self)
+        other._gpu_per_trial_default = gpu_per_trial
+        return other
+
     def _apply_gpu_params(self, kwargs):
         """Consume ``gpu_per_trial`` from ``kwargs`` (in place) and configure GPU training.
 
         If the estimator supports GPU training and a CUDA GPU is available, the parameters from
         :meth:`gpu_params` are injected into ``self.params`` and remembered so that
         :meth:`_restore_gpu_params` can undo exactly those changes after the fit. A parameter that
-        already has an explicit value is left alone. If no GPU is available a warning is logged
-        once and training falls back to CPU.
+        the caller supplied (or that has any other non-default value) is left alone. If no GPU is
+        available a warning is logged once and training falls back to CPU.
         """
         gpu_per_trial = kwargs.pop("gpu_per_trial", None)
         params = getattr(self, "params", None)
         if not gpu_per_trial or params is None:
             return
-        gpu_params = self.gpu_params(gpu_per_trial)
+        gpu_params = self._gpu_params_for_fit(gpu_per_trial)
         if not gpu_params:
             return
         if any(params.get(key) in values for key, values in self._GPU_INCOMPATIBLE.items()):
@@ -358,10 +407,16 @@ class BaseEstimator(sklearn.base.ClassifierMixin, sklearn.base.BaseEstimator):
         if not cuda_available():
             warn_gpu_unavailable(type(self).__name__)
             return
+        explicit = getattr(self, "_explicit_params", frozenset())
         restore = {}
         for key, value in gpu_params.items():
             current = params.get(key)
-            if current is not None and current not in self._GPU_REPLACEABLE.get(key, ()):
+            if value is _DROP_PARAM:
+                if key in params:
+                    restore[key] = (True, current)
+                    del params[key]
+                continue
+            if current is not None and (key in explicit or current not in self._GPU_REPLACEABLE.get(key, ())):
                 continue  # explicitly configured: the user's choice wins
             restore[key] = (key in params, current)
             params[key] = value
@@ -1846,6 +1901,8 @@ def _xgboost_built_with_cuda() -> bool:
 
 def _xgboost_gpu_params(gpu_per_trial) -> dict:
     """GPU parameters for XGBoost, depending on the installed version."""
+    if gpu_marked_unusable("xgboost"):
+        return {}  # an earlier fit in this process found out (and warned) that XGBoost cannot use the GPU
     if not _xgboost_built_with_cuda():
         warn_gpu_unavailable("the XGBoost estimators", "the installed xgboost was built without CUDA support")
         return {}
@@ -1855,6 +1912,31 @@ def _xgboost_gpu_params(gpu_per_trial) -> dict:
     return {"tree_method": "gpu_hist"}
 
 
+def _xgboost_params_for_fit(self, gpu_per_trial) -> dict:
+    gpu_params = _xgboost_gpu_params(gpu_per_trial)
+    gpu_id = self.params.get("gpu_id")
+    if "device" in gpu_params and gpu_id is not None and self.params.get("device") is None:
+        # xgboost >= 2.1 rejects ``gpu_id`` together with ``device``: use the legacy ordinal as the device
+        try:
+            return {"device": f"cuda:{int(gpu_id)}", "gpu_id": _DROP_PARAM}
+        except (TypeError, ValueError):
+            return gpu_params
+    return gpu_params
+
+
+_XGBOOST_GPU_ERROR = re.compile(r"cuda|gpu|device", re.IGNORECASE)
+
+
+def _xgboost_recover_from_gpu_failure(self, exc) -> bool:
+    """XGBoost raises an XGBoostError that mentions CUDA, the GPU or the device when its build or the driver
+    cannot do it (including builds too old to report whether they have CUDA support)."""
+    if type(exc).__name__ != "XGBoostError" or not _XGBOOST_GPU_ERROR.search(str(exc)):
+        return False
+    mark_gpu_unusable("xgboost")
+    warn_gpu_unavailable(type(self).__name__, "XGBoost could not train on the GPU")
+    return True
+
+
 class XGBoostEstimator(SKLearnEstimator):
     """The class for tuning XGBoost regressor, not using sklearn API."""
 
@@ -1862,6 +1944,8 @@ class XGBoostEstimator(SKLearnEstimator):
 
     _GPU_REPLACEABLE = _XGBOOST_GPU_REPLACEABLE
     _GPU_INCOMPATIBLE = _XGBOOST_GPU_INCOMPATIBLE
+    _gpu_params_for_fit = _xgboost_params_for_fit
+    _recover_from_gpu_failure = _xgboost_recover_from_gpu_failure
 
     @classmethod
     def gpu_params(cls, gpu_per_trial) -> dict:
@@ -2016,6 +2100,8 @@ class XGBoostSklearnEstimator(SKLearnEstimator, LGBMEstimator):
 
     _GPU_REPLACEABLE = _XGBOOST_GPU_REPLACEABLE
     _GPU_INCOMPATIBLE = _XGBOOST_GPU_INCOMPATIBLE
+    _gpu_params_for_fit = _xgboost_params_for_fit
+    _recover_from_gpu_failure = _xgboost_recover_from_gpu_failure
 
     @classmethod
     def gpu_params(cls, gpu_per_trial) -> dict:
