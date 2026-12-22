@@ -526,6 +526,44 @@ class TestEnrichDataframe:
         with pytest.raises(ValueError, match="Missing user regressor"):
             estimator.enrich(frame.drop(columns=["price"]))
 
+    def test_enrich_legacy_tcn_shared_prefix_covariate_not_required(self):
+        # An unused ``event`` covariate sharing a prefix with the datetime
+        # ``event_date`` source must not become mandatory just because the
+        # consumed generated feature ``event_date_month_sin`` starts with
+        # ``event_``; only exact generated-feature names identify a source.
+        from flaml.automl.time_series.ts_data import TimeSeriesDataset
+        from flaml.automl.time_series.ts_model import TimeSeriesEstimator
+
+        dates = pd.date_range("2020-01-01", periods=30, freq="D")
+        estimator = TimeSeriesEstimator()
+        del estimator.generated_features
+        estimator.time_col = "time"
+        estimator.target_names = ["y"]
+        estimator.user_regressors = ["event", "event_date", "event_date_month_sin", "event_date_month_cos"]
+        estimator.regressors = None
+        estimator.feature_cols = ["event_date_month_sin", "event_date_month_cos"]
+        estimator.params = {"monthly_fourier_degree": 0, "fourier_time_features": 0}
+        estimator.X_train = TimeSeriesDataset(
+            pd.DataFrame(
+                {
+                    "time": dates,
+                    "y": np.arange(30, dtype=float),
+                    "event": np.ones(30, dtype=int),
+                    "event_date": dates,
+                    "event_date_month_sin": np.zeros(30),
+                    "event_date_month_cos": np.ones(30),
+                }
+            ),
+            time_col="time",
+            target_names="y",
+        )
+        frame = pd.DataFrame({"time": pd.to_datetime(["2021-02-04"]), "event_date": pd.to_datetime(["2021-02-04"])})
+        result = estimator.enrich(frame)
+        assert "event_date_month_cos" in result.columns
+        # The actual datetime source is still required.
+        with pytest.raises(ValueError, match="Missing user regressor"):
+            estimator.enrich(frame.drop(columns=["event_date"]))
+
     def test_enrich_legacy_prophet_infers_generated_from_user_regressors(self):
         # Legacy Prophet: regressors is None, no feature_cols, and the
         # generated names live in user_regressors; timestamp-only

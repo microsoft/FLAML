@@ -76,12 +76,34 @@ class TimeSeriesEstimator(SKLearnEstimator):
             # required, not unused integer/string covariates.
             feature_cols = list(getattr(self, "feature_cols", None) or [])
             if feature_cols:
-                return [
-                    name
-                    for name in candidates
-                    if name in feature_cols
-                    or any(col in generated and col.startswith(name + "_") for col in feature_cols)
-                ]
+                consumed_generated = {col for col in feature_cols if col in generated}
+                train_data = getattr(getattr(self, "X_train", None), "train_data", None)
+
+                def is_source(name: str) -> bool:
+                    # Match the exact names enrichment generates from a
+                    # datetime source, not any shared prefix: with an
+                    # unused ``event`` covariate next to a datetime
+                    # ``event_date``, the consumed ``event_date_month_sin``
+                    # must not make ``event`` mandatory. When the saved
+                    # training data shows the candidate itself is not a
+                    # datetime column, it cannot be a source at all.
+                    if (
+                        train_data is not None
+                        and name in train_data.columns
+                        and not pd.api.types.is_datetime64_any_dtype(train_data[name])
+                    ):
+                        return False
+                    exact = {
+                        f"{name}_{component}{suffix}"
+                        for component in ("month", "hour", "minute", "second", "dayofweek", "dayofyear", "quarter")
+                        for suffix in ("", "_sin", "_cos")
+                    }
+                    if exact & consumed_generated:
+                        return True
+                    prefix = re.escape(name) + r"_(?:sin|cos)\d+$"
+                    return any(re.match(prefix, col) for col in consumed_generated)
+
+                return [name for name in candidates if name in feature_cols or is_source(name)]
             return candidates
         return [name for name in candidates if name in self.regressors]
 
