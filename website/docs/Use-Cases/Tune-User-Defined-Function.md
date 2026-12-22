@@ -97,7 +97,7 @@ custom_hp = {"lgbm": tune_to_automl_search_space(lgbm_space)}
 lgbm_space = automl_to_tune_search_space(custom_hp["lgbm"])
 ```
 
-The conversion preserves domains and fixed values, but not AutoML-specific initialization or cost metadata.
+The conversion copies search domains and preserves fixed values, but drops AutoML-specific initialization and cost metadata when converting to Tune. When converting to AutoML, a fixed value also becomes its initial value. The mapping alone does not guarantee that every search backend honors fixed values during fitting.
 AutoML entries with a `None` domain are omitted; a `None` constant in a Tune config is rejected because AutoML treats it as a disabled hyperparameter.
 
 #### **Details and guidelines on hyperparameter search space**
