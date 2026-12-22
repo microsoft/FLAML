@@ -152,8 +152,10 @@ installs the Python packages, not Java.
 For a new Python 3.15 environment, run:
 
 ```bash
-python -m pip install "flaml[automl,spark]>=3.1.0" "pyspark==4.3.0"
+python -m pip install "flaml[automl,blendsearch,spark]>=3.1.0" "pyspark==4.3.0"
 ```
+
+The `blendsearch` extra installs Optuna for parallel AutoML searches.
 
 On Python 3.15, the Spark extra selects `joblibspark-fabric>=0.7.2`,
 `pyarrow>=18.0.0` and `pandas>=3.0.6,<3.1`. PySpark 4.3 cannot import its pandas API with pandas 3.1.

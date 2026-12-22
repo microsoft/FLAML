@@ -75,6 +75,27 @@ class TestMultiClass(unittest.TestCase):
         with patch.object(MyRegularizedGreedyForest, "search_space", staticmethod(lambda **kwargs: {})):
             fit_and_check()
 
+        mixed = AutoML()
+        mixed.add_learner(learner_name="RGF", learner_class=MyRegularizedGreedyForest)
+        mixed.fit(
+            X_train=X_train,
+            y_train=y_train,
+            estimator_list=["RGF", "rf"],
+            starting_points={"RGF": {"max_leaf": 4}, "rf": {"n_estimators": 4}},
+            task="classification",
+            max_iter=2,
+            n_jobs=1,
+            n_concurrent_trials=2,
+            eval_method="holdout",
+            retrain_full=False,
+            model_history=True,
+            use_spark=True,
+        )
+        for learner in ("RGF", "rf"):
+            model = mixed.best_model_for_estimator(learner)
+            self.assertIsInstance(model.estimator, model.estimator_class)
+            self.assertEqual(len(model.predict(X_train[:3])), 3)
+
     @unittest.skipIf(
         skip_my_learner,
         "Please run pytest in the root directory of FLAML, i.e., the directory that contains the setup.py file",

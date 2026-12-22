@@ -1193,9 +1193,6 @@ def run(
                         and (num_samples < 0 or num_trials < num_samples)
                         and num_failures < upperbound_num_failures
                     ):
-                        if automl_info and automl_info[1] == "all" and automl_info[0] > 0 and time_budget_s < np.inf:
-                            time_budget_s -= automl_info[0] * n_concurrent_trials
-                            logger.debug(f"Remaining time budget with mlflow log latency: {time_budget_s} seconds.")
                         while len(_runner.running_trials) < n_concurrent_trials and (
                             num_samples < 0 or num_trials < num_samples
                         ):
@@ -1209,6 +1206,9 @@ def run(
                                 if num_failures >= upperbound_num_failures:
                                     break
                         trials_to_run = _runner.running_trials
+                        if automl_info and automl_info[1] == "all" and automl_info[0] > 0 and time_budget_s < np.inf:
+                            time_budget_s -= automl_info[0] * len(trials_to_run)
+                            logger.debug(f"Remaining time budget with mlflow log latency: {time_budget_s} seconds.")
                         if not trials_to_run:
                             logger.warning(f"fail to sample a trial for {max_failure} times in a row, stopping.")
                             kusto_logger.warning(f"fail to sample a trial for {max_failure} times in a row, stopping.")

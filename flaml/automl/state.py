@@ -130,7 +130,11 @@ class SearchState:
                     raise ValueError(f"AutoFE starting choices are incompatible with force mode: {invalid}")
             return point
 
-        if preserve_fixed_points and not search_space and isinstance(starting_point, (dict, list)):
+        if (
+            preserve_fixed_points
+            and isinstance(starting_point, (dict, list))
+            and all(spec["domain"] is None for spec in search_space.values())
+        ):
             # With no tunable domains, these are complete candidate configurations.
             points = [starting_point] if isinstance(starting_point, dict) else starting_point
             starting_point = [normalize_starting_point(point) for point in points]

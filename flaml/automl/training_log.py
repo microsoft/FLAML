@@ -17,6 +17,7 @@ logger = logging.getLogger("flaml.automl")
 
 def _encode_record(record):
     arrays = []
+    keys = []
 
     def encode(value, path):
         if isinstance(value, np.ndarray):
@@ -27,10 +28,21 @@ def _encode_record(record):
             arrays.append({"path": path, "dtype": value.dtype.str, "shape": value.shape})
             return base64.b64encode(value.tobytes()).decode("ascii")
         if isinstance(value, dict):
-            return {
-                key: encode(item, [*path, key if isinstance(key, str) else json.dumps(key)])
-                for key, item in value.items()
-            }
+            encoded = {}
+            for key, item in value.items():
+                if not isinstance(key, str):
+                    if isinstance(key, np.generic):
+                        key = key.item()
+                    if key is not None and not isinstance(key, (bool, int, float)):
+                        raise TypeError(f"Unsupported training log key type: {type(key).__name__}")
+                    name = json.dumps(key, allow_nan=False)
+                    keys.append([path, name, key])
+                else:
+                    name = key
+                if name in encoded:
+                    raise ValueError(f"Ambiguous training log key: {name!r}")
+                encoded[name] = encode(item, [*path, name])
+            return encoded
         if isinstance(value, (list, tuple)):
             return [encode(item, [*path, i]) for i, item in enumerate(value)]
         if isinstance(value, np.bool_):
@@ -44,11 +56,12 @@ def _encode_record(record):
     data = encode(record, [])
     if arrays:
         data["_flaml_arrays_v1"] = arrays
+    if keys:
+        data["_flaml_keys_v1"] = keys
     return json.dumps(data)
 
 
-def _decode_record(line):
-    data = json.loads(line)
+def _restore_record_types(data):
     # Only paths listed by the writer denote arrays. User dictionaries have no reserved keys.
     for array in data.pop("_flaml_arrays_v1", []):
         path = array["path"]
@@ -63,6 +76,14 @@ def _decode_record(line):
             raise ValueError("Invalid training log array shape")
         raw = base64.b64decode(parent[path[-1]], validate=True)
         parent[path[-1]] = np.frombuffer(raw, dtype=dtype).reshape(tuple(shape)).copy()
+    # Paths use JSON key names, so restore keys from the deepest mappings first.
+    for path, name, key in reversed(data.pop("_flaml_keys_v1", [])):
+        parent = data
+        for part in path:
+            parent = parent[part]
+        if not isinstance(parent, dict) or key in parent or name != json.dumps(key, allow_nan=False):
+            raise ValueError("Invalid training log key metadata")
+        parent[key] = parent.pop(name)
     return data
 
 
@@ -97,7 +118,7 @@ class TrainingLogRecord:
 
     @classmethod
     def load(cls, json_str: str):
-        d = _decode_record(json_str)
+        d = _restore_record_types(json.loads(json_str))
         return cls(**d)
 
     def __str__(self):
@@ -171,21 +192,21 @@ class TrainingLogWriter:
             validation_loss,
             config,
             learner,
-            sample_size,
+            int(sample_size) if sample_size is not None else None,
             training_info,
         )
-        # Failed serialization must not advance the record ID or replace the best checkpoint.
-        line = str(record)
-        self.file.write(line + "\n")
-        self.file.flush()
-        if (
-            validation_loss < self.current_best_loss
-            or validation_loss == self.current_best_loss
+        is_best = (
+            record.validation_loss < self.current_best_loss
+            or record.validation_loss == self.current_best_loss
             and self.current_sample_size is not None
-            and sample_size > self.current_sample_size
-        ):
-            self.current_best_loss = validation_loss
-            self.current_sample_size = sample_size
+            and record.sample_size is not None
+            and record.sample_size > self.current_sample_size
+        )
+        self.file.write(str(record) + "\n")
+        self.file.flush()
+        if is_best:
+            self.current_best_loss = record.validation_loss
+            self.current_sample_size = record.sample_size
             self.current_best_loss_record_id = self.current_record_id
         self.current_record_id += 1
 
@@ -220,7 +241,7 @@ class TrainingLogReader:
         if self.file is None:
             raise OSError("Call open() before reading log file.")
         for line in self.file:
-            data = _decode_record(line)
+            data = _restore_record_types(json.loads(line))
             if len(data) == 1:
                 # Skip checkpoints.
                 continue

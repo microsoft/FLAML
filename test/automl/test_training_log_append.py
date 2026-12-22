@@ -48,6 +48,23 @@ def test_training_log_rejects_masked_arrays_without_advancing_checkpoint(tmp_pat
     assert json.loads(filename.read_text().splitlines()[-1]) == {"curr_best_record_id": 1}
 
 
+def test_training_log_validates_before_writing_or_advancing_ids(tmp_path):
+    filename = tmp_path / "checked.log"
+    with training_log_writer(filename) as writer:
+        writer.append(1, None, 0.1, 0.1, "0.25", {"weights": {0: 1, 1: 2}}, "rf", 100)
+        with pytest.raises(ValueError, match="Ambiguous"):
+            writer.append(2, None, 0.1, 0.2, 0.1, {"weights": {1: 1, "1": 2}}, "rf", 100)
+        with pytest.raises(ValueError):
+            writer.append(2, None, 0.1, 0.2, 0.25, {}, "rf", "invalid")
+        append_trial(writer, 8)
+        writer.checkpoint()
+    with training_log_reader(filename) as reader:
+        first, second = reader.records()
+    assert first.config["weights"] == {0: 1, 1: 2}
+    assert first.validation_loss == 0.25 and second.record_id == 1
+    assert json.loads(filename.read_text().splitlines()[-1]) == {"curr_best_record_id": 1}
+
+
 def test_appended_trial_can_be_loaded_from_checkpoint(tmp_path):
     filename = tmp_path / "training.log"
     for count, append in ((4, False), (8, True), (16, True)):

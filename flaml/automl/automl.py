@@ -5,7 +5,6 @@
 from __future__ import annotations
 
 import inspect
-import json
 import logging
 import os
 import random
@@ -34,7 +33,7 @@ from flaml.automl.task.factory import task_factory
 # TODO check to see when we can remove these
 from flaml.automl.task.task import CLASSIFICATION, Task
 from flaml.automl.time_series import TimeSeriesDataset
-from flaml.automl.training_log import training_log_reader, training_log_writer
+from flaml.automl.training_log import _encode_record, training_log_reader, training_log_writer
 from flaml.config import (
     CV_HOLDOUT_THRESHOLD,
     MEM_THRES,
@@ -49,6 +48,7 @@ from flaml.default import suggest_learner
 from flaml.fabric import is_fabric_runtime
 from flaml.fabric.logger import init_kusto_logger
 from flaml.fabric.telemetry import log_telemetry
+from flaml.tune.searcher.suggestion import Searcher
 from flaml.tune.spark.utils import check_spark, get_broadcast_data
 from flaml.version import __version__ as flaml_version
 
@@ -193,21 +193,36 @@ def _select_training_log_record(log_file_name, record_id, time_budget, train_bes
     return best, duration
 
 
-def _same_starting_point(left, right):
+def _fixed_point_key(value):
     # A learner can interpret 1 as a count and 1.0 as a fraction.
-    if type(left) is not type(right):
-        return False
-    if isinstance(left, dict):
-        return left.keys() == right.keys() and all(_same_starting_point(left[key], right[key]) for key in left)
-    if isinstance(left, (list, tuple)):
-        return len(left) == len(right) and all(_same_starting_point(a, b) for a, b in zip(left, right))
-    try:
-        if isinstance(left, np.ndarray):
-            return type(left) is np.ndarray and left.dtype == right.dtype and np.array_equal(left, right)
-        return bool(left == right)
-    except (TypeError, ValueError):
-        # Array-valued parameters may not have a scalar equality result.
-        return False
+    if isinstance(value, dict):
+        return type(value), frozenset((_fixed_point_key(k), _fixed_point_key(v)) for k, v in value.items())
+    if isinstance(value, (list, tuple)):
+        return type(value), tuple(_fixed_point_key(item) for item in value)
+    if type(value) is np.ndarray and not value.dtype.hasobject:
+        if value.dtype.kind == "f" and np.isnan(value).any():
+            value = value.copy()
+            value[np.isnan(value)] = np.nan
+        return np.ndarray, value.dtype, value.shape, value.tobytes()
+    if isinstance(value, (float, np.floating)) and np.isnan(value):
+        return (type(value),)
+    if isinstance(value, (str, bytes, int, float, np.integer, np.floating, np.bool_)) or value is None:
+        return type(value), value
+    return object()  # Do not collapse opaque or incomparable learner parameters.
+
+
+class _FixedSparkSearch(Searcher):
+    """Dispatch a finite set of complete configs without sampling replacements."""
+
+    def __init__(self, points):
+        super().__init__(metric="val_loss", mode="min")
+        self._points = iter(points)
+
+    def suggest(self, trial_id):
+        return next(self._points, None)
+
+    def on_trial_complete(self, trial_id, result=None, error=False):
+        pass
 
 
 def size(learner_classes: dict, config: dict) -> float:
@@ -894,9 +909,10 @@ class AutoML(BaseEstimator):
             "class": self.best_estimator,
             "hyperparameters": self.best_config,
         }
-        os.makedirs(os.path.dirname(filename), exist_ok=True)
+        encoded = _encode_record(best)
+        os.makedirs(os.path.dirname(filename) or ".", exist_ok=True)
         with open(filename, "w") as f:
-            json.dump(best, f)
+            f.write(encoded)
 
     @property
     def supported_metrics(self):
@@ -2935,15 +2951,19 @@ class AutoML(BaseEstimator):
             )
         logger.info(f"List of ML learners in AutoML Run: {estimator_list}")
         self.estimator_list = estimator_list
-        if (
-            self._use_spark
-            and X_val is not None
-            and retrain_full is True
-            and len(estimator_list) == 1
-            and not self._search_states[estimator_list[0]].search_space
-        ):
-            # An explicit holdout is never folded into a final refit. Train on all non-validation rows now.
-            self._sample = False
+        if self._has_fixed_spark_learner():
+            if isinstance(self._min_sample_size, dict):
+                fallback = MIN_SAMPLE_TRAIN if isinstance(min_sample_size, dict) else min_sample_size
+                self._min_sample_size = self._min_sample_size.get(estimator_list[0], fallback)
+                self._sample = (
+                    sample
+                    and not task.is_rank()
+                    and eval_method != "cv"
+                    and self._min_sample_size * SAMPLE_MULTIPLY_FACTOR < self._state.data_size[0]
+                )
+            if X_val is not None and retrain_full is True:
+                # An explicit validation set precludes a later refit.
+                self._sample = False
         self._active_estimators = estimator_list.copy()
         self._ensemble = ensemble
         self._max_iter = max_iter
@@ -3048,19 +3068,39 @@ class AutoML(BaseEstimator):
         logger.setLevel(old_level)
         kusto_logger.info("AutoML.fit() finished.")
 
-    def _fixed_spark_points(self, candidates, min_resource):
+    def _has_fixed_spark_learner(self):
+        return (
+            self._use_spark
+            and len(self.estimator_list) == 1
+            and not self._search_states[self.estimator_list[0]].search_space
+        )
+
+    def _fixed_spark_points(self, candidates, *, direct=False):
         points = []
+        seen = set()
+        rejected = 0
+        rows = self.data_size_full if direct else self.min_resource or self._state.data_size[0]
         for point in candidates:
             if self._max_iter >= 0 and len(points) >= self._max_iter:
                 break
-            if any(_same_starting_point(point, other) for other in points):
+            if self._state.time_budget >= 0 and time.time() - self._start_time_flag >= self._state.time_budget:
+                break
+            key = _fixed_point_key(point)
+            if key in seen:
                 continue
-            config = point.copy()
-            if self.resource_attr:
-                config[self.resource_attr] = min_resource
-            if size(self._state.learner_classes, config) <= self._mem_thres:
-                points.append(point)
-        return [dict(point, _choice_=i) for i, point in enumerate(points)]
+            seen.add(key)
+            sizes = {rows}
+            if self._state.retrain_final:
+                sizes.add(self.data_size_full)
+            if any(
+                size(self._state.learner_classes, dict(point, FLAML_sample_size=n)) > self._mem_thres for n in sizes
+            ):
+                rejected += 1
+                continue
+            points.append(dict(point, FLAML_sample_size=rows))
+        if rejected:
+            logger.warning("Rejected %d fixed Spark configurations exceeding mem_thres=%s", rejected, self._mem_thres)
+        return points
 
     def _search_parallel(self):
         if self._use_ray is not False:
@@ -3079,13 +3119,16 @@ class AutoML(BaseEstimator):
             from flaml.tune.searcher.suggestion import ConcurrencyLimiter
 
         space = self.search_space
-        fixed_learner = self._use_spark and space.keys() == {"learner"}
+        fixed_learner = self._has_fixed_spark_learner()
         num_samples = self._max_iter
         hpo_method = self._hpo_method
-        if fixed_learner and hpo_method in ("optuna", "random"):
-            # There is nothing to sample. Evaluate the supplied points using the grid path.
-            hpo_method = "grid"
-        if hpo_method in ("cfo", "grid"):
+        if fixed_learner and hpo_method in ("cfo", "grid", "bs", "optuna", "random"):
+            points = self._fixed_spark_points(self.points_to_evaluate or [space])
+            if not points:
+                return
+            num_samples = len(points)
+            search_alg = _FixedSparkSearch(points)
+        elif hpo_method in ("cfo", "grid"):
             from flaml import CFO as SearchAlgo
         elif "bs" == hpo_method:
             from flaml import BlendSearch as SearchAlgo
@@ -3113,9 +3156,7 @@ class AutoML(BaseEstimator):
             )
         self._state.time_from_start = time.time() - self._start_time_flag
         time_budget_s = self._state.time_budget - self._state.time_from_start if self._state.time_budget >= 0 else None
-        if hpo_method != "optuna":
-            low_cost_config = self.low_cost_partial_config
-            points = self.points_to_evaluate
+        if not fixed_learner and hpo_method != "optuna":
             min_resource = self.min_resource
             if isinstance(min_resource, dict):
                 _min_resource_set = set(min_resource.values())
@@ -3126,33 +3167,23 @@ class AutoML(BaseEstimator):
                     )
             else:
                 min_resource_all_estimator = min_resource
-            constraints = [(partial(size, self._state.learner_classes), "<=", self._mem_thres)]
-            if fixed_learner:
-                # Filter before scheduling: there are no replacement configs for rejected points.
-                points = self._fixed_spark_points(points or [space], min_resource_all_estimator)
-                if not points:
-                    return
-                num_samples = len(points)
-                constraints = []
-                low_cost_config = space.copy()
-                space = {**space, "_choice_": tune.randint(0, num_samples)}
             search_alg = SearchAlgo(
                 metric="val_loss",
                 space=space,
-                low_cost_partial_config=low_cost_config,
-                points_to_evaluate=points,
+                low_cost_partial_config=self.low_cost_partial_config,
+                points_to_evaluate=self.points_to_evaluate,
                 cat_hp_cost=self.cat_hp_cost,
                 resource_attr=self.resource_attr,
                 min_resource=min_resource_all_estimator,
                 max_resource=self.max_resource,
-                config_constraints=constraints,
+                config_constraints=[(partial(size, self._state.learner_classes), "<=", self._mem_thres)],
                 metric_constraints=self.metric_constraints,
                 seed=self._seed,
                 time_budget_s=time_budget_s,
                 num_samples=num_samples,
                 allow_empty_config=True,
             )
-        else:
+        elif not fixed_learner:
             # if self._hpo_method is optuna, sometimes the search space and the initial config dimension do not match
             # need to remove the extra keys from the search space to be consistent with the initial config
             converted_space = SearchAlgo.convert_search_space(space)
@@ -3236,6 +3267,17 @@ class AutoML(BaseEstimator):
             result = trial.last_result
             better = False
             if result:
+                if fixed_learner:
+                    metrics = result.get("metric_for_logging")
+                    for name, sign, threshold in self.metric_constraints:
+                        value = result.get(name)
+                        if value is None and isinstance(metrics, dict):
+                            value = metrics.get(name)
+                        if sign not in ("<=", ">=") or value is None:
+                            raise ValueError(f"Invalid or missing metric constraint: {name} {sign} {threshold}")
+                        if not (value <= threshold if sign == "<=" else value >= threshold):
+                            result["val_loss"] = np.inf
+                            break
                 config = result["config"]
                 estimator = config.get("ml", config)["learner"]
                 search_state = self._search_states[estimator]
@@ -3620,6 +3662,11 @@ class AutoML(BaseEstimator):
         self.modelcount = 0
         if self._max_iter < 2 and self.estimator_list and self._state.retrain_final:
             # when max_iter is 1, no need to search
+            if self._max_iter == 1 and self._has_fixed_spark_learner():
+                points = self._fixed_spark_points(self.points_to_evaluate or [self.search_space], direct=True)
+                if not points:
+                    return
+                self._search_states[self.estimator_list[0]].init_config = [AutoMLState.sanitize(points[0])]
             self.modelcount = self._max_iter
             self._max_iter = 0
             self._best_estimator = estimator = self.estimator_list[0]
@@ -3788,7 +3835,7 @@ class AutoML(BaseEstimator):
                     )
                     and (
                         self._selected.best_config_sample_size == self._state.data_size[0]
-                        or (self._use_spark and len(self.estimator_list) == 1 and not self._selected.search_space)
+                        or self._has_fixed_spark_learner()
                     )
                 ):
                     state = self._search_states[self._best_estimator]

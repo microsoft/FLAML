@@ -1566,7 +1566,7 @@ class LGBMEstimator(BaseEstimator):
         num_leaves = int(
             round(config.get("num_leaves") or config.get("max_leaves") or 1 << config.get("max_depth", 16))
         )
-        n_estimators = int(round(config["n_estimators"]))
+        n_estimators = int(round(config.get("n_estimators", cls.DEFAULT_ITER)))
         return (num_leaves * 3 + (num_leaves - 1) * 4 + 1.0) * n_estimators * 8
 
     def __init__(self, task="binary", **config):
