@@ -642,13 +642,62 @@ def fixed_forest():
         @classmethod
         def size(cls, config):
             assert "_choice_" not in config
-            return super().size(config)
+            return config.get("max_depth", 1)
 
         def fit(self, X_train, y_train, **kwargs):
             self.fits.append((len(y_train), self.params.get("max_depth")))
             return super().fit(X_train, y_train, **kwargs)
 
     return FixedForest
+
+
+@pytest.mark.parametrize("blocked_first", [False, True])
+def test_fixed_spark_memory_limit_preserves_valid_point(spark_backend, fixed_forest, monkeypatch, blocked_first):
+    monkeypatch.setenv("FLAML_MAX_CONCURRENT", "2")
+    X, y = make_classification(n_samples=100, n_features=6, random_state=41)
+    depths = [4, 1] if blocked_first else [1, 4]
+    automl = AutoML(mlflow_logging=False)
+    automl.add_learner(learner_name="fixed", learner_class=fixed_forest)
+    automl.fit(
+        X,
+        y,
+        task="classification",
+        estimator_list=["fixed"],
+        starting_points={"fixed": [{"max_depth": depth} for depth in depths]},
+        mem_thres=2,
+        eval_method="holdout",
+        retrain_full=False,
+        max_iter=2,
+        n_jobs=1,
+        use_spark=True,
+        n_concurrent_trials=2,
+        verbose=0,
+    )
+    assert [depth for _, depth in fixed_forest.fits] == [1]
+    assert automl.model.estimator.max_depth == 1
+
+
+def test_fixed_spark_distinguishes_integer_and_fraction(spark_backend, fixed_forest):
+    X, y = make_classification(n_samples=100, n_features=6, random_state=41)
+    automl = AutoML(mlflow_logging=False)
+    automl.add_learner(learner_name="fixed", learner_class=fixed_forest)
+    automl.fit(
+        X,
+        y,
+        task="classification",
+        estimator_list=["fixed"],
+        starting_points={"fixed": [{"max_features": 1}, {"max_features": 1.0}]},
+        metric=lambda X, y, estimator, *args, **kwargs: (1 / estimator.estimator.estimators_[0].max_features_, {}),
+        eval_method="holdout",
+        retrain_full=False,
+        max_iter=2,
+        n_jobs=1,
+        use_spark=True,
+        n_concurrent_trials=2,
+        verbose=0,
+    )
+    assert len(fixed_forest.fits) == 2
+    assert automl.model.estimator.estimators_[0].max_features_ == X.shape[1]
 
 
 @pytest.mark.parametrize(

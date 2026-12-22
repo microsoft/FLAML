@@ -194,8 +194,17 @@ def _select_training_log_record(log_file_name, record_id, time_budget, train_bes
 
 
 def _same_starting_point(left, right):
+    # A learner can interpret 1 as a count and 1.0 as a fraction.
+    if type(left) is not type(right):
+        return False
+    if isinstance(left, dict):
+        return left.keys() == right.keys() and all(_same_starting_point(left[key], right[key]) for key in left)
+    if isinstance(left, (list, tuple)):
+        return len(left) == len(right) and all(_same_starting_point(a, b) for a, b in zip(left, right))
     try:
-        return left == right
+        if isinstance(left, np.ndarray):
+            return left.dtype == right.dtype and np.array_equal(left, right)
+        return bool(left == right)
     except (TypeError, ValueError):
         # Array-valued parameters may not have a scalar equality result.
         return False
@@ -3039,6 +3048,20 @@ class AutoML(BaseEstimator):
         logger.setLevel(old_level)
         kusto_logger.info("AutoML.fit() finished.")
 
+    def _fixed_spark_points(self, candidates, min_resource):
+        points = []
+        for point in candidates:
+            if self._max_iter >= 0 and len(points) >= self._max_iter:
+                break
+            if any(_same_starting_point(point, other) for other in points):
+                continue
+            config = point.copy()
+            if self.resource_attr:
+                config[self.resource_attr] = min_resource
+            if size(self._state.learner_classes, config) <= self._mem_thres:
+                points.append(point)
+        return [dict(point, _choice_=i) for i, point in enumerate(points)]
+
     def _search_parallel(self):
         if self._use_ray is not False:
             try:
@@ -3093,17 +3116,6 @@ class AutoML(BaseEstimator):
         if hpo_method != "optuna":
             low_cost_config = self.low_cost_partial_config
             points = self.points_to_evaluate
-            if fixed_learner:
-                # A bare constant bypasses sampling, and the searcher's signature ignores
-                # parameters outside its domain. Give each distinct fixed point an identity.
-                unique_points = []
-                for point in points or [space]:
-                    if not any(_same_starting_point(point, other) for other in unique_points):
-                        unique_points.append(point)
-                points = [dict(point, _choice_=i) for i, point in enumerate(unique_points)]
-                num_samples = min(num_samples, len(points)) if num_samples >= 0 else len(points)
-                low_cost_config = space.copy()
-                space = {**space, "_choice_": tune.randint(0, len(points))}
             min_resource = self.min_resource
             if isinstance(min_resource, dict):
                 _min_resource_set = set(min_resource.values())
@@ -3114,6 +3126,16 @@ class AutoML(BaseEstimator):
                     )
             else:
                 min_resource_all_estimator = min_resource
+            constraints = [(partial(size, self._state.learner_classes), "<=", self._mem_thres)]
+            if fixed_learner:
+                # Filter before scheduling: there are no replacement configs for rejected points.
+                points = self._fixed_spark_points(points or [space], min_resource_all_estimator)
+                if not points:
+                    return
+                num_samples = len(points)
+                constraints = []
+                low_cost_config = space.copy()
+                space = {**space, "_choice_": tune.randint(0, num_samples)}
             search_alg = SearchAlgo(
                 metric="val_loss",
                 space=space,
@@ -3123,7 +3145,7 @@ class AutoML(BaseEstimator):
                 resource_attr=self.resource_attr,
                 min_resource=min_resource_all_estimator,
                 max_resource=self.max_resource,
-                config_constraints=[(partial(size, self._state.learner_classes), "<=", self._mem_thres)],
+                config_constraints=constraints,
                 metric_constraints=self.metric_constraints,
                 seed=self._seed,
                 time_budget_s=time_budget_s,
