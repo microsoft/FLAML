@@ -215,7 +215,6 @@ jobs:
           "${runner[@]}" -m pytest test/ \
             -n 2 --dist=loadfile \
             -vv --durations=20 -o "faulthandler_timeout=$PYTEST_FAULTHANDLER_TIMEOUT" \
-            --ignore=test/autogen \
             --ignore=test/spark \
             --ignore=test/nlp \
             --ignore=test/automl/test_extra_models.py \
