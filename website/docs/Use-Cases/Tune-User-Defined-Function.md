@@ -87,6 +87,19 @@ config_search_space = {
 tune.run(..., config=config_search_space, ...)
 ```
 
+To reuse a search space between Tune and AutoML, use the conversion helpers for a single estimator:
+
+```python
+from flaml.tune.space import automl_to_tune_search_space, tune_to_automl_search_space
+
+lgbm_space = {"num_leaves": tune.randint(4, 32)}
+custom_hp = {"lgbm": tune_to_automl_search_space(lgbm_space)}
+lgbm_space = automl_to_tune_search_space(custom_hp["lgbm"])
+```
+
+The conversion copies search domains and preserves fixed values, but drops AutoML-specific initialization and cost metadata when converting to Tune. When converting to AutoML, a fixed value also becomes its initial value. Fixed values must compare equal after independent deep copies. Arrays with matching NaNs are supported. Objects that compare only by identity, such as estimator instances, raise a conversion error. The mapping alone does not guarantee that every search backend honors fixed values during fitting.
+AutoML entries with a `None` domain are omitted; a `None` constant in a Tune config is rejected because AutoML treats it as a disabled hyperparameter.
+
 #### **Details and guidelines on hyperparameter search space**
 
 The corresponding value of a particular hyperparameter in the search space dictionary is called a *domain*, for example, `tune.randint(lower=1, upper=100000)` is the domain for the hyperparameter `y`.

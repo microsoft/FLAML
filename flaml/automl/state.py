@@ -17,6 +17,12 @@ except ImportError:
     parse_autofe_config = None
 
 
+def _fixed_value_equal(value, domain):
+    from flaml.tune.space import _fixed_value_equal as equal
+
+    return equal(value, domain)
+
+
 class SearchState:
     @property
     def search_space(self):
@@ -48,7 +54,7 @@ class SearchState:
             )
             if not (type_match and domain_one_dim.is_valid(value_one_dim)):
                 return False
-        elif value_one_dim != domain_one_dim:
+        elif not _fixed_value_equal(value_one_dim, domain_one_dim):
             return False
         return True
 
