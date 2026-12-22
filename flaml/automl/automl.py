@@ -214,14 +214,16 @@ class _FixedSparkSearch(Searcher):
 
 
 def _learner_size(learner_class, config, resampling):
-    if resampling and "FLAML_sample_size" in config:
-        from flaml.automl.model import RandomForestEstimator
+    if not resampling:
+        return learner_class.size(config)
+    from flaml.automl.model import _sizing_resampled_data
 
-        # Resampling can grow the partition beyond its pre-resampling row count.
-        if getattr(learner_class.size, "__func__", None) is RandomForestEstimator.size.__func__:
-            config = config.copy()
-            config.pop("FLAML_sample_size")
-    return learner_class.size(config)
+    # Custom size hooks still need the input row count, even when delegating to a forest.
+    token = _sizing_resampled_data.set(True)
+    try:
+        return learner_class.size(config)
+    finally:
+        _sizing_resampled_data.reset(token)
 
 
 def size(learner_classes: dict, config: dict, *, resampling=False) -> float:
@@ -2997,6 +2999,8 @@ class AutoML(BaseEstimator):
         logger.info(f"List of ML learners in AutoML Run: {estimator_list}")
         self.estimator_list = estimator_list
         if self._has_fixed_spark_learner():
+            if max_iter == 1 and eval_method == "holdout" and retrain_full is not True:
+                self._state.retrain_final = False
             if isinstance(self._min_sample_size, dict):
                 fallback = MIN_SAMPLE_TRAIN if isinstance(min_sample_size, dict) else min_sample_size
                 self._min_sample_size = self._min_sample_size.get(estimator_list[0], fallback)

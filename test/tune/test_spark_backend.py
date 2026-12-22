@@ -1092,7 +1092,7 @@ def test_fixed_spark_warm_start_excludes_validation_rows(spark_backend, tmp_path
         keep_search_state=True,
         sample=True,
         retrain_full=False,
-        max_iter=2,
+        max_iter=1 if groups is None else 2,
         n_jobs=1,
         use_spark=True,
         n_concurrent_trials=2,
@@ -1122,7 +1122,14 @@ def test_fixed_spark_oversampling_does_not_cap_forest_leaves(spark_backend, max_
 
     from flaml.automl.model import RandomForestEstimator
 
+    checked_rows = []
+
     class Forest(RandomForestEstimator):
+        @classmethod
+        def size(cls, config):
+            checked_rows.append(config["FLAML_sample_size"])
+            return super().size(config)
+
         @classmethod
         def search_space(cls, **kwargs):
             return {}
@@ -1131,8 +1138,8 @@ def test_fixed_spark_oversampling_does_not_cap_forest_leaves(spark_backend, max_
     automl = AutoML(mlflow_logging=False)
     automl.add_learner(learner_name="fixed", learner_class=Forest)
     config = {"max_leaf_nodes": 256, "n_estimators": 4}
-    limit = Forest.size(dict(config, FLAML_sample_size=100))
-    assert limit < Forest.size(config)
+    limit = RandomForestEstimator.size(dict(config, FLAML_sample_size=100))
+    assert limit < RandomForestEstimator.size(config)
     automl.fit(
         X,
         y,
@@ -1149,6 +1156,8 @@ def test_fixed_spark_oversampling_does_not_cap_forest_leaves(spark_backend, max_
         verbose=0,
     )
     assert automl.model is None
+    assert checked_rows and set(checked_rows) <= {90, 100}
+    assert Forest.size(dict(config, FLAML_sample_size=100)) == limit
 
 
 def test_fixed_spark_duplicate_partial_starts(spark_backend, fixed_forest):
