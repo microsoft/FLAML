@@ -883,11 +883,13 @@ def run(
     if lexico_objectives is not None:
         if "modes" not in lexico_objectives.keys():
             lexico_objectives["modes"] = ["min"] * len(lexico_objectives["metrics"])
+        tolerances = lexico_objectives.setdefault("tolerances", {})
+        targets = lexico_objectives.setdefault("targets", {})
         for t_metric, t_mode in zip(lexico_objectives["metrics"], lexico_objectives["modes"]):
-            if t_metric not in lexico_objectives["tolerances"].keys():
-                lexico_objectives["tolerances"][t_metric] = 0
-            if t_metric not in lexico_objectives["targets"].keys():
-                lexico_objectives["targets"][t_metric] = -float("inf") if t_mode == "min" else float("inf")
+            if t_metric not in tolerances:
+                tolerances[t_metric] = 0
+            if t_metric not in targets:
+                targets[t_metric] = -float("inf") if t_mode == "min" else float("inf")
     if search_alg is None or isinstance(search_alg, str):
         if isinstance(search_alg, str):
             assert search_alg in [
