@@ -214,16 +214,13 @@ class _FixedSparkSearch(Searcher):
 
 
 def _learner_size(learner_class, config, resampling):
-    if not resampling:
-        return learner_class.size(config)
-    from flaml.automl.model import _sizing_resampled_data
+    if resampling and "FLAML_sample_size" in config:
+        from flaml.automl.model import RandomForestEstimator
 
-    # Custom size hooks still need the input row count, even when delegating to a forest.
-    token = _sizing_resampled_data.set(True)
-    try:
-        return learner_class.size(config)
-    finally:
-        _sizing_resampled_data.reset(token)
+        if isinstance(learner_class, type) and issubclass(learner_class, RandomForestEstimator):
+            # Keep the original row count for custom hooks, but only mark the sizing copy.
+            config = dict(config, FLAML_resampling=True)
+    return learner_class.size(config)
 
 
 def size(learner_classes: dict, config: dict, *, resampling=False) -> float:

@@ -14,7 +14,6 @@ import threading
 import time
 import warnings
 from contextlib import contextmanager
-from contextvars import ContextVar
 from functools import partial
 from typing import Callable, List, Union
 
@@ -1957,9 +1956,6 @@ class XGBoostLimitDepthEstimator(XGBoostSklearnEstimator):
         return 64
 
 
-_sizing_resampled_data = ContextVar("sizing_resampled_data", default=False)
-
-
 class RandomForestEstimator(SKLearnEstimator, LGBMEstimator):
     """The class for tuning Random Forest."""
 
@@ -2006,7 +2002,7 @@ class RandomForestEstimator(SKLearnEstimator, LGBMEstimator):
     def size(cls, config):
         leaves = config.get("max_leaf_nodes", config.get("max_leaves"))
         rows = config.get("FLAML_sample_size")
-        if rows and not _sizing_resampled_data.get():
+        if rows and not config.get("FLAML_resampling"):
             leaves = min(leaves or rows, rows)
         depth = config.get("max_depth")
         if leaves and depth and 0 < depth < int(leaves).bit_length():
