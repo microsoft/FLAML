@@ -34,6 +34,20 @@ def test_training_log_preserves_array_types_without_converting_lists(tmp_path):
                 np.testing.assert_array_equal(actual, expected)
 
 
+def test_training_log_rejects_masked_arrays_without_advancing_checkpoint(tmp_path):
+    filename = tmp_path / "masked.log"
+    with training_log_writer(filename) as writer:
+        append_trial(writer, 4)
+        masked = np.ma.array([1, 2], mask=[False, True])
+        with pytest.raises(TypeError, match="MaskedArray"):
+            writer.append(2, None, 0.1, 0.2, 0.0, {"values": masked}, "fixed", 100)
+        append_trial(writer, 8)
+        writer.checkpoint()
+    with training_log_reader(filename) as reader:
+        assert [record.record_id for record in reader.records()] == [0, 1]
+    assert json.loads(filename.read_text().splitlines()[-1]) == {"curr_best_record_id": 1}
+
+
 def test_appended_trial_can_be_loaded_from_checkpoint(tmp_path):
     filename = tmp_path / "training.log"
     for count, append in ((4, False), (8, True), (16, True)):

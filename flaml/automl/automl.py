@@ -203,7 +203,7 @@ def _same_starting_point(left, right):
         return len(left) == len(right) and all(_same_starting_point(a, b) for a, b in zip(left, right))
     try:
         if isinstance(left, np.ndarray):
-            return left.dtype == right.dtype and np.array_equal(left, right)
+            return type(left) is np.ndarray and left.dtype == right.dtype and np.array_equal(left, right)
         return bool(left == right)
     except (TypeError, ValueError):
         # Array-valued parameters may not have a scalar equality result.

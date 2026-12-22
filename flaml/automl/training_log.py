@@ -20,7 +20,9 @@ def _encode_record(record):
 
     def encode(value, path):
         if isinstance(value, np.ndarray):
-            if value.dtype.hasobject or value.dtype.fields is not None or not value.itemsize:
+            if type(value) is not np.ndarray:
+                raise TypeError(f"Unsupported training log array subclass: {type(value).__name__}")
+            if value.dtype.hasobject or value.dtype.fields is not None or value.dtype.metadata or not value.itemsize:
                 raise TypeError(f"Unsupported training log array dtype: {value.dtype}")
             arrays.append({"path": path, "dtype": value.dtype.str, "shape": value.shape})
             return base64.b64encode(value.tobytes()).decode("ascii")
@@ -172,6 +174,10 @@ class TrainingLogWriter:
             sample_size,
             training_info,
         )
+        # Failed serialization must not advance the record ID or replace the best checkpoint.
+        line = str(record)
+        self.file.write(line + "\n")
+        self.file.flush()
         if (
             validation_loss < self.current_best_loss
             or validation_loss == self.current_best_loss
@@ -182,9 +188,6 @@ class TrainingLogWriter:
             self.current_sample_size = sample_size
             self.current_best_loss_record_id = self.current_record_id
         self.current_record_id += 1
-        record.dump(self.file)
-        self.file.write("\n")
-        self.file.flush()
 
     def checkpoint(self):
         if self.file is None:

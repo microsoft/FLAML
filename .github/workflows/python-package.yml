@@ -191,6 +191,7 @@ jobs:
               "test/tune/test_spark_backend.py::test_fixed_spark_memory_limit_preserves_valid_point[True]"
               test/automl/test_automl_coverage.py::TestAutoMLSizeFunction::test_size_function_with_ml_key
               test/automl/test_training_log_append.py::test_training_log_preserves_array_types_without_converting_lists
+              test/automl/test_training_log_append.py::test_training_log_rejects_masked_arrays_without_advancing_checkpoint
               "test/tune/test_spark_backend.py::test_fixed_spark_starting_points_with_validation[False]"
               "test/tune/test_spark_backend.py::test_fixed_spark_starting_points_with_validation[True]"
               test/automl/test_model.py::test_prep
