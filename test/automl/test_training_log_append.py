@@ -6,11 +6,26 @@ import numpy as np
 import pytest
 
 from flaml import AutoML
-from flaml.automl.training_log import training_log_reader, training_log_writer
+from flaml.automl.training_log import TrainingLogRecord, training_log_reader, training_log_writer
 
 
 def append_trial(writer, n_estimators):
     writer.append(1, None, 0.1, 0.1, 1.0 / n_estimators, {"n_estimators": n_estimators}, "rf", 100)
+
+
+def test_training_log_preserves_array_types_without_converting_lists(tmp_path):
+    filename = tmp_path / "arrays.log"
+    arrays = [np.arange(12, dtype=">i4").reshape(3, 4)[:, ::2], np.empty((0, 2)), np.array(3, dtype=np.int8)]
+    config = {"arrays": arrays, "ordinary": [[1, 2]], "flags": [np.bool_(True), np.float32(0.25)]}
+    with training_log_writer(filename) as writer:
+        writer.append(1, None, 0.1, 0.1, 0.2, config, "fixed", 100)
+    with training_log_reader(filename) as reader:
+        for record in (reader.get_record(0), TrainingLogRecord.load(filename.read_text())):
+            assert record.config["ordinary"] == [[1, 2]]
+            assert record.config["flags"] == [True, 0.25]
+            for actual, expected in zip(record.config["arrays"], arrays):
+                assert actual.shape == expected.shape and actual.dtype == expected.dtype
+                np.testing.assert_array_equal(actual, expected)
 
 
 def test_appended_trial_can_be_loaded_from_checkpoint(tmp_path):

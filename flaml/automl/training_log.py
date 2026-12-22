@@ -3,6 +3,7 @@
  * Licensed under the MIT License.
 """
 
+import base64
 import json
 import logging
 import os
@@ -17,7 +18,13 @@ logger = logging.getLogger("flaml.automl")
 class _TrainingLogEncoder(json.JSONEncoder):
     def default(self, value):
         if isinstance(value, np.ndarray):
-            return value.tolist()
+            if value.dtype.hasobject or value.dtype.fields is not None or not value.itemsize:
+                raise TypeError(f"Unsupported training log array dtype: {value.dtype}")
+            return {
+                "__flaml_ndarray_v1__": base64.b64encode(value.tobytes()).decode("ascii"),
+                "dtype": value.dtype.str,
+                "shape": value.shape,
+            }
         if isinstance(value, np.bool_):
             return bool(value)
         if isinstance(value, np.integer):
@@ -25,6 +32,19 @@ class _TrainingLogEncoder(json.JSONEncoder):
         if isinstance(value, np.floating):
             return float(value)
         return super().default(value)
+
+
+def _decode_training_log_value(value):
+    if value.keys() != {"__flaml_ndarray_v1__", "dtype", "shape"}:
+        return value
+    dtype = np.dtype(value["dtype"])
+    shape = value["shape"]
+    if dtype.hasobject or dtype.fields is not None or not dtype.itemsize or dtype.str != value["dtype"]:
+        raise ValueError("Invalid training log array dtype")
+    if not isinstance(shape, list) or any(type(dim) is not int or dim < 0 for dim in shape):
+        raise ValueError("Invalid training log array shape")
+    data = base64.b64decode(value["__flaml_ndarray_v1__"], validate=True)
+    return np.frombuffer(data, dtype=dtype).reshape(tuple(shape)).copy()
 
 
 class TrainingLogRecord:
@@ -58,7 +78,7 @@ class TrainingLogRecord:
 
     @classmethod
     def load(cls, json_str: str):
-        d = json.loads(json_str)
+        d = json.loads(json_str, object_hook=_decode_training_log_value)
         return cls(**d)
 
     def __str__(self):
@@ -180,7 +200,7 @@ class TrainingLogReader:
         if self.file is None:
             raise OSError("Call open() before reading log file.")
         for line in self.file:
-            data = json.loads(line)
+            data = json.loads(line, object_hook=_decode_training_log_value)
             if len(data) == 1:
                 # Skip checkpoints.
                 continue

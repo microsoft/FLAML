@@ -719,13 +719,14 @@ def test_fixed_spark_array_starting_points(spark_backend, fixed_forest, monkeypa
         records = list(reader.records())
     assert len(records) == 2
     best = min(records, key=lambda record: record.validation_loss)
-    assert best.config["monotonic_cst"] == points[1]["monotonic_cst"].tolist()
+    np.testing.assert_array_equal(best.config["monotonic_cst"], points[1]["monotonic_cst"])
     assert best.config["max_depth"] == 3
     restored = AutoML(mlflow_logging=False)
     restored.add_learner(learner_name="fixed", learner_class=fixed_forest)
     restored.retrain_from_log(
         log, X_train=X, y_train=y, task="classification", record_id=best.record_id, train_full=True
     )
+    assert restored.model.estimator.monotonic_cst.dtype == points[1]["monotonic_cst"].dtype
     np.testing.assert_array_equal(restored.model.estimator.monotonic_cst, points[1]["monotonic_cst"])
     assert restored.predict(X[:3]).shape == (3,)
 
