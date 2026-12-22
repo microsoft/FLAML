@@ -561,6 +561,117 @@ def test_evaluated_rewards_start_search_under_metric_constraints(mode, worse):
     assert searcher._metric_target == worse
 
 
+@pytest.mark.parametrize(
+    "mode, reward, worse, better, sign", [("min", 0.1, 0.8, 0.05, "<="), ("max", 1.9, 1.2, 1.95, ">=")]
+)
+def test_evaluated_reward_can_prove_the_metric_constraint(mode, reward, worse, better, sign):
+    from flaml import tune
+
+    # the constraint is on the objective itself, so the reward alone shows that it holds
+    searcher = CFO(
+        metric="loss",
+        mode=mode,
+        space={"x": tune.uniform(-5, 5)},
+        low_cost_partial_config={"x": -5.0},
+        metric_constraints=[("loss", sign, 1.0)],
+        points_to_evaluate=[{"x": 3.0}],
+        evaluated_rewards=[reward],
+    )
+    config = searcher.suggest("t1")
+    assert searcher._metric_constraint_satisfied
+    # a feasible result has to be better to become the target
+    for trial_id, loss, target in [("t1", worse, reward), ("t2", better, better)]:
+        config = config or searcher.suggest(trial_id)
+        searcher.on_trial_complete(trial_id, {"loss": loss, "time_total_s": 1, "config": config})
+        assert searcher._metric_target == target
+        config = None
+
+
+@pytest.mark.parametrize(
+    "reward, constraints",
+    [
+        # the reward violates the constraint on the objective
+        (2.0, [("loss", "<=", 1.0)]),
+        # the reward shows that one constraint holds, but not the other
+        (0.1, [("loss", "<=", 1.0), ("precision", ">=", 0.5)]),
+        # the cost of the evaluated point is unknown: the search assumes 1, which neither satisfies the
+        # constraints on the cost nor violates them
+        (0.1, [("time_total_s", "<=", 10)]),
+        (0.1, [("time_total_s", ">=", 10)]),
+        (0.1, [("time_total_s", "<=", 10), ("time_total_s", ">=", 10)]),
+    ],
+)
+def test_evaluated_reward_that_does_not_prove_the_metric_constraints(reward, constraints):
+    from flaml import tune
+
+    searcher = CFO(
+        metric="loss",
+        mode="min",
+        space={"x": tune.uniform(-5, 5)},
+        low_cost_partial_config={"x": -5.0},
+        cost_attr="time_total_s",
+        metric_constraints=constraints,
+        points_to_evaluate=[{"x": 3.0}],
+        evaluated_rewards=[reward],
+    )
+    config = searcher.suggest("t1")
+    assert not searcher._metric_constraint_satisfied
+    # only a violation that the reward shows is penalized
+    assert (searcher._metric_target == reward) == (reward <= 1.0)
+    # a result known to be feasible takes over with a worse loss
+    result = {"loss": 0.8, "precision": 0.9, "time_total_s": 10, "config": config}
+    searcher.on_trial_complete("t1", result)
+    assert searcher._metric_constraint_satisfied
+    assert searcher._metric_target == 0.8
+
+
+def test_evaluated_reward_is_kept_when_the_metric_is_the_cost():
+    from flaml import tune
+
+    searcher = CFO(
+        metric="time_total_s",
+        mode="min",
+        space={"x": tune.uniform(-5, 5)},
+        cost_attr="time_total_s",
+        points_to_evaluate=[{"x": 3.0}],
+        evaluated_rewards=[42.0],
+    )
+    searcher.suggest("t1")
+    assert searcher._metric_target == 42.0
+
+
+@pytest.mark.parametrize(
+    "value, constraint, satisfied",
+    [
+        # a trial can report only a number, which shows whether a constraint on the metric itself holds
+        (0.5, ("loss", "<=", 1), True),
+        (1, ("loss", "<=", 1), True),
+        (0.5, ("time_total_s", "<=", 10), False),
+        # or a dict without the cost, for which the search uses the sequence number or 1
+        ({"default": 0.5}, ("time_total_s", "<=", 10), False),
+        ({"default": 0.5, "sequence": 3}, ("time_total_s", "<=", 10), False),
+        ({"default": 0.5, "time_total_s": 3}, ("time_total_s", "<=", 10), True),
+    ],
+)
+def test_nni_tuner_does_not_check_metric_constraints_on_an_assumed_cost(monkeypatch, value, constraint, satisfied):
+    from flaml import tune
+    from flaml.tune.searcher import blendsearch
+
+    # like the function of nni, which may not be installed
+    monkeypatch.setattr(
+        blendsearch, "extract_scalar_reward", lambda value: value["default"] if isinstance(value, dict) else value
+    )
+    tuner = blendsearch.BlendSearchTuner(
+        metric="loss",
+        mode="min",
+        space={"x": tune.uniform(-5, 5)},
+        cost_attr="time_total_s",
+        metric_constraints=[constraint],
+    )
+    tuner.receive_trial_result(1, tuner.suggest("1"), value)
+    assert tuner._metric_constraint_satisfied == satisfied
+
+
 def test_nni_tuner_reads_reported_metric_constraints():
     from flaml import tune
     from flaml.tune.searcher.blendsearch import BlendSearchTuner

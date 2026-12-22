@@ -36,6 +36,10 @@ PENALTY = 1e10  # penalty term for constraints
 logger = logging.getLogger(__name__)
 
 
+class _PlaceholderCost(float):
+    """The cost assumed for a result that doesn't report one. It isn't a value for the metric constraints."""
+
+
 class BlendSearch(Searcher):
     """class for BlendSearch algorithm."""
 
@@ -94,8 +98,9 @@ class BlendSearch(Searcher):
                 as a list so the optimiser can be told the results without
                 needing to re-compute the trial. Must be the same or shorter length than
                 points_to_evaluate. When provided, `mode` must be specified.
-                With metric_constraints, these points can start a local search but don't
-                count as satisfying the constraints, since rewards carry no constraint values.
+                With metric_constraints, these points can start a local search, but they only
+                count as satisfying the constraints if every constraint is on the metric itself,
+                since a reward has no other values.
             time_budget_s: int or float | Time budget in seconds.
             num_samples: int | The number of configs to try. -1 means no limit on the
                 number of configs to try.
@@ -397,7 +402,7 @@ class BlendSearch(Searcher):
         self._subspace = {}  # the subspace for each trial id
         self._metric_target = np.inf * self._ls.metric_op
         # whether the target comes from a result that isn't known to satisfy the metric constraints: one that
-        # violates them, or a reward from evaluated_rewards alone; None before any result
+        # violates them, or only a reward, without a value for each of them; None before any result
         self._metric_target_unverified = None
         self._search_thread_pool = {
             # id: int -> thread: SearchThread
@@ -487,7 +492,7 @@ class BlendSearch(Searcher):
 
     def _improves_metric_target(self, objective, unverified):
         """Whether a result improves the target: a result known to satisfy the metric constraints goes
-        before one that violates them or only has a reward, then the better penalized objective wins."""
+        before one that violates them or has no value for one, then the better penalized objective wins."""
         target_unverified = getattr(self, "_metric_target_unverified", None)
         if target_unverified is not None and unverified != target_unverified:
             return target_unverified
@@ -530,8 +535,8 @@ class BlendSearch(Searcher):
         if (error or not result) and reserved_signature is not None and not self._result.get(reserved_signature):
             self._result.pop(reserved_signature, None)
         metric_constraint_satisfied = True
-        # a result with only the reward, e.g., from evaluated_rewards, has no values for the metric constraints
-        reward_only = bool(self._metric_constraints) and trial_id == self._reward_only_trial
+        # whether the result has only a reward and doesn't show if each metric constraint holds
+        metric_constraint_unknown = False
         if result and not error and self._metric_constraints and FLOW2._valid_objective(result.get(self._metric)):
             # account for metric constraints if any
             objective = result[self._metric]
@@ -540,11 +545,13 @@ class BlendSearch(Searcher):
             # the penalized objective finite. A violating trial can then still score better than a
             # feasible one when its objective is far better; _metric_target prefers the feasible one
             cap = self.penalty**2
-            violations = _metric_constraint_violations(result, self._metric_constraints)
+            reported = {key: value for key, value in result.items() if not isinstance(value, _PlaceholderCost)}
+            violations = _metric_constraint_violations(reported, self._metric_constraints)
             for i, violation in enumerate(violations):
                 if violation is None:
-                    if reward_only:
-                        # unknown, the result can still start a local search
+                    if trial_id == self._reward_only_trial:
+                        # the result can still start a local search
+                        metric_constraint_unknown = True
                         continue
                     name = self._metric_constraints[i][0]
                     if name not in self._unreported_metric_constraints:
@@ -572,8 +579,7 @@ class BlendSearch(Searcher):
                         objective += cap * self._ls.metric_op
                     metric_constraint_satisfied = False
             result[self._metric + self.lagrange] = objective
-            # a reward alone doesn't show that the constraints hold
-            if metric_constraint_satisfied and not reward_only:
+            if metric_constraint_satisfied and not metric_constraint_unknown:
                 if not self._metric_constraint_satisfied:
                     # found a feasible point
                     self._metric_constraint_penalty = [1 for _ in self._metric_constraints]
@@ -593,8 +599,8 @@ class BlendSearch(Searcher):
                 # update target metric if improved
                 objective = result.get(self._ls.metric)
                 valid_result = self._valid_result(result)
-                # a reward alone guides the search until a result is known to satisfy the constraints
-                unverified = reward_only or not metric_constraint_satisfied
+                # an unverified result guides the search until one is known to satisfy the constraints
+                unverified = metric_constraint_unknown or not metric_constraint_satisfied
                 if valid_result and self._improves_metric_target(objective, unverified):
                     self._metric_target = objective
                     self._metric_target_unverified = unverified
@@ -643,8 +649,8 @@ class BlendSearch(Searcher):
     def _complete_from_reward(self, trial_id: str, result: Dict):
         """Complete a trial whose result has only the reward, e.g., from evaluated_rewards.
 
-        It has no values for the metric constraints, so it can start a local search
-        but doesn't count as satisfying the constraints.
+        The reward can only show whether a metric constraint on the metric itself holds. With any other
+        constraint, the result can start a local search but doesn't count as satisfying the constraints.
         """
         self._reward_only_trial = trial_id
         try:
@@ -933,7 +939,8 @@ class BlendSearch(Searcher):
             self._search_thread_pool[0].running += 1
             self._subspace[trial_id] = space
             if reward is not None:
-                result = {self._metric: reward, self.cost_attr: 1, "config": config}
+                # the reward goes last, as the metric can be the cost itself
+                result = {self.cost_attr: _PlaceholderCost(1), self._metric: reward, "config": config}
                 # result = self._result[config_signature]
                 self._complete_from_reward(trial_id, result)
                 return
@@ -1131,15 +1138,17 @@ class BlendSearchTuner(BlendSearch, NNITuner):
             parameters: object created by `generate_parameters()`.
             value: final metrics of the trial, including default metric.
         """
+        reported = value if isinstance(value, dict) else {}
         result = {
             # other reported metrics, e.g., for metric constraints
-            **(value if isinstance(value, dict) else {}),
+            **reported,
             "config": parameters,
-            self._metric: extract_scalar_reward(value),
-            self.cost_attr: 1 if isinstance(value, float) else value.get(self.cost_attr, value.get("sequence", 1)),
             # if nni does not report training cost,
             # using sequence as an approximation.
             # if no sequence, using a constant 1
+            self.cost_attr: reported.get(self.cost_attr, _PlaceholderCost(reported.get("sequence", 1))),
+            # the reward goes last, as the metric can be the cost itself
+            self._metric: extract_scalar_reward(value),
         }
         if isinstance(value, dict):
             self.on_trial_complete(str(parameter_id), result)
