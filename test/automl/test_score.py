@@ -116,8 +116,7 @@ class TestScore:
         )
         y = pd.Series([0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 1, 1, 1])
 
-        automl = AutoML()
-        automl.score(X, y)  # for covering the case no estimator is trained
+        assert AutoML().score(X, y) is None
         for each_estimator in available_estimators(
             "catboost",
             "lrl2",
@@ -129,16 +128,18 @@ class TestScore:
             "xgboost",
         ):
             automl_settings = {
-                "time_budget": 6,
+                "max_iter": 1,
                 "task": "classification",
                 "n_jobs": 1,
                 "estimator_list": [each_estimator],
                 "metric": "accuracy",
                 "log_training_metric": True,
             }
+            automl = AutoML()
             automl.fit(X, y, **automl_settings)
-            automl.score(X, y)
-            automl.score(X, y, metric="accuracy")
+            assert automl.model is not None and automl.best_estimator == each_estimator
+            assert 0 <= automl.score(X, y) <= 1
+            assert 0 <= automl.score(X, y, metric="accuracy") <= 1
 
         automl.pickle(artifact_path(__file__, "automl.pkl"))
 
