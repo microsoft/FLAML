@@ -31,7 +31,7 @@ convertdate==2.5.1
 coverage==7.18.0
 cryptography==51.0.1
 cuda-bindings==13.5.1
-cuda-pathfinder==1.10.1
+cuda-pathfinder==1.10.2
 cuda-toolkit==13.2.2
 cycler==0.12.1
 databricks-sdk==0.180.0
@@ -46,7 +46,7 @@ executing==2.3.0
 fastapi==0.168.4
 fastjsonschema==2.22.3
 filelock==4.7.0
--e git+https://github.com/microsoft/FLAML@09422c170fc9aaf859888367f85526c2f9785347#egg=FLAML
+-e git+https://github.com/microsoft/FLAML@a1265d59aa421dc0a642193ae29ae328a3b6238d#egg=FLAML
 fonttools==4.69.1
 formulaic==1.2.2
 fqdn==1.6.0
@@ -174,7 +174,7 @@ pycparser==3.12
 pycryptodome==4.8.0
 pydantic==2.14.4
 pydantic_core==2.50.5
-Pygments==2.21.0
+Pygments==2.21.1
 pyluach==2.3.0
 PyMeeus==0.5.12
 pyparsing==3.3.4
