@@ -51,6 +51,8 @@ def tune_to_automl_search_space(config: Dict[str, Any]) -> Dict[str, Dict[str, A
     Args:
         config: The hyperparameter mapping supplied to ``tune.run(config=...)``.
     """
+    from .searcher.variant_generator import has_unresolved_values
+
     search_space = {}
     for name, domain in config.items():
         if domain is None:
@@ -59,6 +61,8 @@ def tune_to_automl_search_space(config: Dict[str, Any]) -> Dict[str, Dict[str, A
             )
         if isinstance(domain, (sample.Domain, dict)):
             search_space[name] = {"domain": deepcopy(domain)}
+            if isinstance(domain, dict) and not has_unresolved_values({name: domain}):
+                search_space[name]["init_value"] = deepcopy(domain)
         else:
             search_space[name] = {"domain": domain, "init_value": domain}
     return search_space

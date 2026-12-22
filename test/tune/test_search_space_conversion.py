@@ -123,3 +123,45 @@ class TestSearchSpaceConversion(unittest.TestCase):
         )
         self.assertEqual(automl.best_config["n_estimators"], 17)
         self.assertEqual(automl.model.estimator.n_estimators, 17)
+
+    def test_fixed_dictionary_only_initializes_resolved_values(self):
+        from flaml.tune.space import sample, tune_to_automl_search_space
+
+        weights = {0: 1, 1: 3}
+        converted = tune_to_automl_search_space(
+            {
+                "class_weight": weights,
+                "nested": {"values": [sample.choice([1, 2])]},
+                "grid": {"grid_search": [1, 2]},
+                "nested_grid": {"depth": {"grid_search": [2, 4]}},
+            }
+        )
+        fixed = converted["class_weight"]
+        self.assertEqual(fixed["init_value"], weights)
+        fixed["init_value"][0] = 42
+        self.assertEqual(weights[0], 1)
+        self.assertEqual(fixed["domain"][0], 1)
+        for name in ("nested", "grid", "nested_grid"):
+            self.assertNotIn("init_value", converted[name])
+
+    def test_single_iteration_preserves_class_weights(self):
+        from sklearn.datasets import load_breast_cancer
+
+        from flaml import AutoML
+        from flaml.tune.space import tune_to_automl_search_space
+
+        X, y = load_breast_cancer(return_X_y=True)
+        weights = {0: 1, 1: 3}
+        automl = AutoML()
+        automl.fit(
+            X_train=X,
+            y_train=y,
+            task="classification",
+            estimator_list=["rf"],
+            custom_hp={"rf": tune_to_automl_search_space({"class_weight": weights})},
+            max_iter=1,
+            eval_method="holdout",
+            retrain_full=True,
+            verbose=0,
+        )
+        self.assertEqual(automl.model.estimator.class_weight, weights)
