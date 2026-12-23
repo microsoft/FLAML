@@ -115,6 +115,18 @@ class TemporalFusionTransformerEstimator(TimeSeriesEstimator):
         import warnings
 
         try:
+            from pytorch_forecasting import TemporalFusionTransformer
+        except ModuleNotFoundError as exc:
+            if exc.name != "pytorch_forecasting":
+                raise
+            raise ImportError(
+                "TFT requires pytorch-forecasting. On Python 3.10 through 3.14, install flaml[forecast]. "
+                "For a single panel model, use TFT on Python 3.14. On Python 3.15, install "
+                "flaml[automl,ts_forecast] and fit a separate ts_forecast model per series."
+            ) from exc
+        from pytorch_forecasting.metrics import QuantileLoss
+
+        try:
             import lightning.pytorch as pl
             from lightning.pytorch.callbacks import EarlyStopping, LearningRateMonitor
             from lightning.pytorch.loggers import TensorBoardLogger
@@ -123,8 +135,6 @@ class TemporalFusionTransformerEstimator(TimeSeriesEstimator):
             from pytorch_lightning.callbacks import EarlyStopping, LearningRateMonitor
             from pytorch_lightning.loggers import TensorBoardLogger
         import torch
-        from pytorch_forecasting import TemporalFusionTransformer
-        from pytorch_forecasting.metrics import QuantileLoss
 
         # a bit of monkey patching to fix the MacOS test
         # all the log_prediction method appears to do is plot stuff, which ?breaks github tests
