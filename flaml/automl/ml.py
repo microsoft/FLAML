@@ -204,6 +204,12 @@ def is_in_sklearn_metric_name_set(metric_name: str):
     return metric_name.startswith("ndcg") or metric_name in sklearn_metric_name_set
 
 
+def is_max_huggingface_metric(metric_name: str) -> bool:
+    """Whether metric_loss_score returns 1 - score for this Hugging Face metric, e.g. "chrf" or "seqeval:overall_f1"."""
+    name = huggingface_submetric_to_metric.get(metric_name, metric_name.split(":")[0])
+    return huggingface_metric_to_mode.get(name) == "max"
+
+
 def is_min_metric(metric_name: str):
     return (
         metric_name in ["rmse", "mae", "mse", "log_loss", "mape"]
