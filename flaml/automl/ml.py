@@ -614,13 +614,11 @@ def norm_confusion_matrix(y_true: Union[np.array, Series], y_pred: Union[np.arra
         y_pred: A numpy array or a pandas series of predicted labels.
 
     Returns:
-        A normalized confusion matrix.
+        A row-normalized confusion matrix. Classes absent from y_true have zero rows.
     """
     from sklearn.metrics import confusion_matrix
 
-    conf_mat = confusion_matrix(y_true, y_pred)
-    norm_conf_mat = conf_mat.astype("float") / conf_mat.sum(axis=1)[:, np.newaxis]
-    return norm_conf_mat
+    return confusion_matrix(y_true, y_pred, normalize="true")
 
 
 def multi_class_curves(
