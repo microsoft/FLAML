@@ -3,6 +3,7 @@
 import logging
 import math
 import os
+import pickle
 import sys
 import time
 
@@ -691,6 +692,26 @@ def test_random_search_counts_every_suggested_config():
     assert searcher.suggest("t0") == {}
     searcher.on_trial_complete("t0", {"loss": 1.0, "config": {}})
     assert not searcher._has_run_trials()
+
+
+def test_random_search_forgets_its_suggestions_only_when_it_is_reset():
+    from flaml import tune
+    from flaml.tune.searcher.blendsearch import RandomSearch
+
+    searcher = RandomSearch(metric="loss", mode="min", space={"x": tune.uniform(0, 1)})
+    searcher.suggest("t0")
+    restored = pickle.loads(pickle.dumps(searcher))
+    assert restored._has_run_trials()
+    # one saved by an earlier version doesn't know whether it has suggested a config
+    del restored._has_suggested
+    assert not restored._has_run_trials()
+    assert restored.suggest("t1") is not None
+    assert restored._has_run_trials()
+    # another metric restarts the search
+    searcher.set_search_properties("score", "max")
+    assert not searcher._has_run_trials()
+    assert searcher.suggest("t1") is not None
+    assert searcher._has_run_trials()
 
 
 def test_queued_evaluated_rewards_count_as_trials():

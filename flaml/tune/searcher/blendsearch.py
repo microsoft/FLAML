@@ -426,7 +426,7 @@ class BlendSearch(Searcher):
         # signatures whose entry in self._result is a placeholder for a config rejected by
         # config_constraints, not an evaluation; they go with the results they mark
         self._config_constraint_signatures = set()
-        self._proposed_random_trial = False
+        self._has_suggested = False  # only RandomSearch sets it
         self._cost_used = 0
         while self._evaluated_rewards:
             # go over the evaluated rewards
