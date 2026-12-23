@@ -1,9 +1,8 @@
-import platform
 import sys
 import unittest
 from datetime import datetime
 from test._artifact_paths import artifact_path
-from test.conftest import evaluate_cv_folds_with_underlying_model
+from test.conftest import available_estimators, evaluate_cv_folds_with_underlying_model
 
 import numpy as np
 import pandas as pd
@@ -41,10 +40,6 @@ class MyLargeLGBM(LGBMEstimator):
 
 
 class TestClassification(unittest.TestCase):
-    @pytest.mark.skipif(
-        sys.platform == "win32" and platform.machine() == "ARM64",
-        reason="catboost is not available on win-arm64 machine",
-    )
     def test_preprocess(self):
         automl = AutoML()
         X = pd.DataFrame(
@@ -107,7 +102,7 @@ class TestClassification(unittest.TestCase):
             "time_budget": 3,
             "task": "classification",
             "n_jobs": 1,
-            "estimator_list": ["xgboost", "catboost", "kneighbor"],
+            "estimator_list": available_estimators("xgboost", "catboost", "kneighbor"),
             "eval_method": "cv",
             "n_splits": 3,
             "metric": "accuracy",
@@ -123,7 +118,7 @@ class TestClassification(unittest.TestCase):
             "time_budget": 6,
             "task": "classification",
             "n_jobs": 1,
-            "estimator_list": ["catboost", "lrl2"],
+            "estimator_list": available_estimators("catboost", "lrl2"),
             "eval_method": "cv",
             "n_splits": 3,
             "metric": "accuracy",
@@ -164,7 +159,7 @@ class TestClassification(unittest.TestCase):
             "time_budget": 3,
             "task": "classification",
             "n_jobs": 1,
-            "estimator_list": ["lgbm", "catboost", "kneighbor"],
+            "estimator_list": available_estimators("lgbm", "catboost", "kneighbor"),
             "eval_method": "cv",
             "n_splits": 3,
             "metric": "accuracy",
@@ -472,8 +467,8 @@ def test_reproducibility_of_classification_models(estimator: str):
     In this test we take the best model which FLAML provided us, and then retrain and test it on the
     same folds, to verify that the result is reproducible.
     """
-    if estimator == "catboost" and sys.platform == "win32" and platform.machine() == "ARM64":
-        pytest.skip("catboost is not available on win-arm64 machine")
+    if estimator == "catboost":
+        pytest.importorskip("catboost")
     automl = AutoML()
     automl_settings = {
         "max_iter": 5,
@@ -541,8 +536,8 @@ def test_reproducibility_of_underlying_classification_models(estimator: str):
     In this test we take the best model which FLAML provided us, extract the underlying model,
      before retraining and testing it on the same folds - to verify that the result is reproducible.
     """
-    if estimator == "catboost" and sys.platform == "win32" and platform.machine() == "ARM64":
-        pytest.skip("catboost is not available on win-arm64 machine")
+    if estimator == "catboost":
+        pytest.importorskip("catboost")
     automl = AutoML()
     automl_settings = {
         "max_iter": 5,

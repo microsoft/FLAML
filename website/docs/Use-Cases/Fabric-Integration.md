@@ -11,8 +11,8 @@ You do not need a Fabric workspace to use AutoFE, pipeline export, or visualizat
   opt-in tunable feature engineering, exportable pipelines, expanded AutoML/Tune
   MLflow tracking, interactive plots and fANOVA hyperparameter importance, and
   improvements to distributed tuning, forecasting, and trial-failure handling.
-- [Python 3.14 and Spark 4.2/4.3 support](https://github.com/microsoft/FLAML/pull/1684),
-  including the compatible `joblibspark-fabric` backend on Python 3.14+.
+- FLAML 3.1.0 adds [Python 3.15 and PySpark 4.3 support](../Installation#distributed-tuning).
+  Python 3.14 retains [Spark 4.2/4.3 support](https://github.com/microsoft/FLAML/pull/1684).
 - [Early binary-target validation](https://github.com/microsoft/FLAML/pull/1685):
   explicit binary tasks reject targets without exactly two observed classes
   before starting search.
