@@ -323,9 +323,9 @@ def test_explicit_panel_partitions_keep_mixed_integer_group_keys_exact():
     pd.testing.assert_frame_equal(dataset.test_data, before_test)
 
 
-def test_panel_numeric_group_features_work_with_a_real_tree_estimator():
-    pytest.importorskip("lightgbm")
-    frame = pd.DataFrame(
+@pytest.fixture
+def numeric_panel():
+    return pd.DataFrame(
         {
             "date": list(pd.date_range("2026-01-01", periods=24)) * 2,
             "store": np.repeat([1, 2], 24),
@@ -333,6 +333,52 @@ def test_panel_numeric_group_features_work_with_a_real_tree_estimator():
             "target": np.arange(48.0),
         }
     )
+
+
+def test_missing_panel_default_explains_supported_alternatives(monkeypatch, numeric_panel):
+    import sys
+
+    automl = AutoML(max_iter=1, n_jobs=1, verbose=0, mlflow_logging=False)
+    monkeypatch.setitem(sys.modules, "pytorch_forecasting", None)
+    with pytest.raises(ImportError, match=r"3\.10 through 3\.14.*flaml\[forecast\]") as error:
+        automl.fit(
+            dataframe=numeric_panel,
+            label="target",
+            task="ts_forecast_panel",
+            period=2,
+            group_ids=["store"],
+            metric="mae",
+        )
+    message = str(error.value)
+    assert "single panel model, use TFT on Python 3.14" in message
+    assert "Python 3.15, install flaml[automl,ts_forecast]" in message
+    assert "separate ts_forecast model per series" in message
+
+
+def test_independent_forecasts_per_series():
+    dates = pd.date_range("2026-01-01", periods=42)
+    frame = pd.DataFrame(
+        {
+            "date": dates.repeat(2),
+            "store": np.tile(["a", "b"], len(dates)),
+            "target": np.repeat(np.arange(len(dates), dtype=float), 2) + np.tile([10, 110], len(dates)),
+        }
+    )
+    forecasts = {}
+    for store, group in frame.groupby("store"):
+        series = group[["date", "target"]].reset_index(drop=True)
+        model = AutoML(estimator_list=["holt-winters"], max_iter=1, n_jobs=1, verbose=0, mlflow_logging=False)
+        model.fit(dataframe=series.iloc[:-2], label="target", task="ts_forecast", period=2, metric="mae")
+        assert model.best_estimator == "holt-winters"
+        assert isinstance(model.model, HoltWinters) and model.model.estimator is not None
+        predictions = np.asarray(model.predict(series.iloc[-2:][["date"]]))
+        assert predictions.shape == (2,) and np.isfinite(predictions).all()
+        forecasts[store] = predictions
+    assert forecasts["a"].max() < forecasts["b"].min()
+
+
+def test_panel_numeric_group_features_work_with_a_real_tree_estimator(numeric_panel):
+    lightgbm = pytest.importorskip("lightgbm")
     automl = AutoML(
         estimator_list=["lgbm"],
         max_iter=2,
@@ -342,10 +388,16 @@ def test_panel_numeric_group_features_work_with_a_real_tree_estimator():
         retrain_full=False,
         starting_points={"lgbm": {"n_estimators": 4}},
     )
-    automl.fit(dataframe=frame, label="target", task="ts_forecast_panel", period=2, group_ids=["store"], metric="mae")
-    assert automl.model is not None
-    assert automl.model.X_train.train_data["store"].dtype == frame["store"].dtype
-    assert np.isfinite(automl.predict(automl.model.X_train.X_val)).all()
+    automl.fit(
+        dataframe=numeric_panel, label="target", task="ts_forecast_panel", period=2, group_ids=["store"], metric="mae"
+    )
+    assert automl.best_estimator == "lgbm"
+    models = automl.model.estimator.models
+    assert len(models) == 2 and all(isinstance(model.estimator, lightgbm.LGBMRegressor) for model in models)
+    assert automl.model.X_train.train_data["store"].dtype == numeric_panel["store"].dtype
+    validation = automl.model.X_train.X_val
+    predictions = automl.predict(validation)
+    assert len(predictions) == len(validation) > 0 and np.isfinite(predictions).all()
 
 
 @pytest.mark.parametrize(
