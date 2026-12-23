@@ -1,27 +1,11 @@
 """Offline classification-head compatibility using tiny locally created checkpoints."""
 
+from test.nlp.utils import create_local_checkpoint
+
 import pytest
 
 transformers = pytest.importorskip("transformers")
 torch = pytest.importorskip("torch")
-
-
-def _create_local_checkpoint(directory, num_labels):
-    from transformers import BertConfig, BertForSequenceClassification, BertTokenizerFast
-
-    vocabulary = ["[PAD]", "[UNK]", "[CLS]", "[SEP]", "[MASK]", "hello", "world", "good", "bad", "example"]
-    vocabulary.extend(f"unused{index}" for index in range(32 - len(vocabulary)))
-    (directory / "vocab.txt").write_text("\n".join(vocabulary) + "\n", encoding="utf-8")
-    BertTokenizerFast(vocab_file=str(directory / "vocab.txt")).save_pretrained(directory)
-    config = BertConfig(
-        vocab_size=32,
-        hidden_size=16,
-        num_hidden_layers=1,
-        num_attention_heads=2,
-        intermediate_size=32,
-        num_labels=num_labels,
-    )
-    BertForSequenceClassification(config).save_pretrained(directory)
 
 
 @pytest.mark.parametrize("source_labels", [1, 2, 3])
@@ -35,7 +19,7 @@ def test_switch_classification_head_with_local_checkpoint(tmp_path, source_label
     try:
         with torch.random.fork_rng(devices=[]):
             torch.manual_seed(0)
-            _create_local_checkpoint(tmp_path, source_labels)
+            create_local_checkpoint(tmp_path, source_labels)
             task = SEQREGRESSION if target_labels == 1 else SEQCLASSIFICATION
             model = load_model(str(tmp_path), task=task, num_labels=target_labels)
             labels = torch.tensor([0.1, 0.2]) if target_labels == 1 else torch.tensor([0, 1])
@@ -67,7 +51,7 @@ def test_offline_automl_fit_and_predict_with_local_checkpoint(tmp_path, task, nu
     try:
         checkpoint = tmp_path / "checkpoint"
         checkpoint.mkdir()
-        _create_local_checkpoint(checkpoint, 3)
+        create_local_checkpoint(checkpoint, 3)
         X = pd.DataFrame({"text": ["hello world", "good example", "bad example", "hello example"] * 3})
         y = np.array([0, 1, 0, 1] * 3) if num_labels == 2 else np.linspace(0.0, 1.0, len(X))
         automl = AutoML(
