@@ -1,6 +1,7 @@
 import copy
 import os
-from types import SimpleNamespace
+import sys
+from types import ModuleType, SimpleNamespace
 from unittest.mock import Mock, patch
 
 import numpy as np
@@ -157,6 +158,35 @@ def test_parent_artifact_matches_final_model_and_does_not_end_caller_run(trackin
             assert isinstance(restored.steps[-1][1], StackingClassifier)
         mlflow.log_metric("after_fit", 1.0)
     assert tracking.get_run(parent.info.run_id).data.metrics["after_fit"] == 1.0
+
+
+@pytest.mark.parametrize(
+    "metric, result, score, loss",
+    [
+        ("chrf", {"score": 80.0}, 0.8, 0.2),
+        ("rouge2", {"rouge1": 0.9, "rouge2": 0.6}, 0.6, 0.4),
+        ("matthews_correlation", {"matthews_correlation": 0.7}, 0.7, 0.3),
+        ("ter", {"score": 30.0}, 0.3, 0.3),
+    ],
+)
+def test_huggingface_metric_is_logged_as_its_score(tracking, monkeypatch, metric, result, score, loss):
+    monkeypatch.setitem(sys.modules, "datasets", ModuleType("datasets"))
+    evaluate = ModuleType("evaluate")
+    evaluate.load = Mock(return_value=Mock(compute=Mock(return_value=result)))
+    monkeypatch.setitem(sys.modules, "evaluate", evaluate)
+    automl = AutoML(
+        estimator_list=["rf"], max_iter=2, n_jobs=1, verbose=0, eval_method="holdout", retrain_full=False, metric=metric
+    )
+
+    with mlflow.start_run() as parent:
+        automl.fit(pd.DataFrame({"value": np.arange(60.0)}), np.tile([0, 1], 30))
+
+    assert automl.best_loss == pytest.approx(loss)
+    runs = tracking.search_runs([parent.info.experiment_id], f"tags.mlflow.parentRunId = '{parent.info.run_id}'")
+    assert runs
+    for run in runs:
+        assert run.data.metrics[metric] == pytest.approx(score)
+        assert run.data.metrics["validation_loss"] == pytest.approx(loss)
 
 
 def test_each_trial_artifact_retains_its_own_model_and_pruned_requirements(
