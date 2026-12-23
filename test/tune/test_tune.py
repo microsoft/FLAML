@@ -711,6 +711,28 @@ def test_search_does_not_start_from_failed_rewards(searcher, mode, rewards, cons
     assert search.suggest("t1") == (new_points or [{"x": 0.3}])[0]
 
 
+@pytest.mark.parametrize("mode", ["min", "max"])
+@pytest.mark.parametrize("failed", [math.nan, math.inf, -math.inf])
+@pytest.mark.parametrize("finite", [[], [0.5]], ids=["all_failed", "one_finite"])
+def test_global_search_does_not_get_failed_rewards(mode, failed, finite):
+    from flaml import BlendSearch, tune
+
+    # it only gets the rewards if the search space is set after the constructor, see define-by-run there
+    searcher = BlendSearch(
+        metric="loss",
+        mode=mode,
+        points_to_evaluate=[{"x": 0.2}, {"x": 0.8}][: 1 + len(finite)],
+        evaluated_rewards=[failed, *finite],
+    )
+    searcher.set_search_properties("loss", mode, {"x": tune.uniform(0, 1)})
+    trials = searcher._gs._ot_study.trials
+    assert [(trial.state.name, trial.params, trial.value) for trial in trials] == [
+        ("COMPLETE", {"x": 0.8}, reward) for reward in finite
+    ]
+    # the local search starts from the same point
+    assert [result["loss"] for result in searcher._result.values()] == finite
+
+
 def test_evaluated_reward_is_kept_when_the_metric_is_the_cost():
     from flaml import tune
 

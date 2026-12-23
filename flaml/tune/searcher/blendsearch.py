@@ -193,12 +193,13 @@ class BlendSearch(Searcher):
             assert mode, "mode must be specified when evaluted_rewards is provided."
             self._points_to_evaluate = []
             self._evaluated_rewards = []
-            n = len(evaluated_rewards)
-            self._evaluated_points = points_to_evaluate[:n]
-            new_points_to_evaluate = points_to_evaluate[n:]
+            new_points_to_evaluate = points_to_evaluate[len(evaluated_rewards) :]
             self._all_rewards = evaluated_rewards
-            # a point without a finite reward failed, so it is no start point, whatever the constraints say
-            evaluated = [(i, r) for i, r in enumerate(evaluated_rewards) if FLOW2._valid_objective(r)]
+            # a point without a finite reward failed, so it is no start point, whatever the constraints say. The
+            # global search doesn't get it either: Optuna rejects a NaN, and takes an infinite reward for a result
+            evaluated = [(p, r) for p, r in zip(points_to_evaluate, evaluated_rewards) if FLOW2._valid_objective(r)]
+            self._evaluated_points = [p for p, _ in evaluated]
+            evaluated_rewards = [r for _, r in evaluated]
             # how much each reward violates the constraints on the metric itself; it can't show the other ones
             violations = [
                 sum(max(v or 0, 0) for v in _metric_constraint_violations({metric: r}, metric_constraints or ()))
@@ -209,9 +210,8 @@ class BlendSearch(Searcher):
             candidates = [r for (_, r), violation in zip(evaluated, violations) if violation == smallest]
             best = (max if mode == "max" else min)(candidates, default=None)
             # only keep the best points as start points
-            for i, r in evaluated:
+            for p, r in evaluated:
                 if r == best:
-                    p = points_to_evaluate[i]
                     self._points_to_evaluate.append(p)
                     self._evaluated_rewards.append(r)
             self._points_to_evaluate.extend(new_points_to_evaluate)
