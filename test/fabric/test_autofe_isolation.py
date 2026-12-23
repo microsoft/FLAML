@@ -286,6 +286,23 @@ def test_autofe_rejects_singleton_classes_before_cross_validation():
         automl.fit(frame, np.array([0] * 20 + [1]))
 
 
+def test_autofe_replays_singleton_with_external_validation(tmp_path):
+    from flaml.automl.training_log import training_log_writer
+
+    frame = pd.DataFrame({"row_id": np.arange(21.0), "feature": np.arange(21.0) ** 2})
+    labels = np.array([0] * 20 + [1])
+    log = str(tmp_path / "external.log")
+    info = {"eval_method": "holdout", "split_type": "stratified", "explicit_validation": True, "auto_augment": False}
+    with training_log_writer(log) as writer:
+        writer.append(1, None, 0.1, 0.1, 0.2, {"n_estimators": 4, "fe.selection": "variance"}, "rf", 21, info)
+    replay = AutoML(mlflow_logging=False)
+    replay.retrain_from_log(log, X_train=frame, y_train=labels, task="classification", n_jobs=1)
+    assert replay.model.autofe is not None
+    assert replay.model.estimator.classes_.tolist() == [0, 1]
+    with pytest.raises(ValueError, match="AutoFE requires disjoint"):
+        replay.retrain_from_log(log, X_train=frame, y_train=labels, task="classification", split_ratio=0.2, n_jobs=1)
+
+
 def test_feature_off_preserves_legacy_singleton_augmentation():
     frame = pd.DataFrame({"feature": np.arange(21.0)})
     automl = AutoML(estimator_list=["rf"], max_iter=1, n_jobs=1, verbose=0, mlflow_logging=False, featurization="off")
