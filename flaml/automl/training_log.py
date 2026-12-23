@@ -3,13 +3,120 @@
  * Licensed under the MIT License.
 """
 
+import base64
 import json
 import logging
 import os
 from contextlib import contextmanager
 from typing import IO
 
+import numpy as np
+
 logger = logging.getLogger("flaml.automl")
+
+
+def _encode_record(record):
+    arrays = []
+    keys = []
+    tuples = []
+
+    def encode(value, path):
+        if isinstance(value, (np.integer, np.floating, np.bool_)) and path and path[0] in ("config", "hyperparameters"):
+            # Keep ordinary scalar values readable by existing JSON consumers.
+            raw = encode(np.asarray(value), path)
+            arrays[-1]["scalar"] = raw
+        if isinstance(value, np.ndarray):
+            if type(value) is not np.ndarray:
+                raise TypeError(f"Unsupported training log array subclass: {type(value).__name__}")
+            if (
+                value.dtype.hasobject
+                or value.dtype.fields is not None
+                or value.dtype.metadata is not None
+                or not value.itemsize
+                or np.dtype(value.dtype.str) != value.dtype
+            ):
+                raise TypeError(f"Unsupported training log array dtype: {value.dtype}")
+            arrays.append({"path": path, "dtype": value.dtype.str, "shape": value.shape})
+            return base64.b64encode(value.tobytes()).decode("ascii")
+        if isinstance(value, dict):
+            encoded = {}
+            for key, item in value.items():
+                if not isinstance(key, str):
+                    if isinstance(key, np.generic):
+                        key = key.item()
+                    if key is not None and not isinstance(key, (bool, int, float)):
+                        raise TypeError(f"Unsupported training log key type: {type(key).__name__}")
+                    name = json.dumps(key, allow_nan=False)
+                    keys.append([path, name, key])
+                else:
+                    name = key
+                if name in encoded:
+                    raise ValueError(f"Ambiguous training log key: {name!r}")
+                encoded[name] = encode(item, [*path, name])
+            return encoded
+        if isinstance(value, (list, tuple)):
+            if isinstance(value, tuple):
+                tuples.append(path)
+            return [encode(item, [*path, i]) for i, item in enumerate(value)]
+        if isinstance(value, np.bool_):
+            return bool(value)
+        if isinstance(value, np.integer):
+            return int(value)
+        if isinstance(value, np.floating):
+            return float(value)
+        return value
+
+    data = encode(record, [])
+    if arrays:
+        data["_flaml_arrays_v1"] = arrays
+    if keys:
+        data["_flaml_keys_v1"] = keys
+    if tuples:
+        data["_flaml_tuples_v1"] = tuples
+    return json.dumps(data)
+
+
+def _restore_record_types(data):
+    # Only paths listed by the writer denote arrays. User dictionaries have no reserved keys.
+    for array in data.pop("_flaml_arrays_v1", []):
+        path = array["path"]
+        parent = data
+        for key in path[:-1]:
+            parent = parent[key]
+        dtype = np.dtype(array["dtype"])
+        shape = array["shape"]
+        if dtype.hasobject or dtype.fields is not None or not dtype.itemsize or dtype.str != array["dtype"]:
+            raise ValueError("Invalid training log array dtype")
+        if not isinstance(shape, list) or any(type(dim) is not int or dim < 0 for dim in shape):
+            raise ValueError("Invalid training log array shape")
+        raw = base64.b64decode(array.get("scalar", parent[path[-1]]), validate=True)
+        value = np.frombuffer(raw, dtype=dtype).reshape(tuple(shape)).copy()
+        parent[path[-1]] = value[()] if "scalar" in array else value
+    for path in reversed(data.pop("_flaml_tuples_v1", [])):
+        parent = data
+        for part in path[:-1]:
+            parent = parent[part]
+        parent[path[-1]] = tuple(parent[path[-1]])
+    # Rebuild nested mappings before their parents, retaining the original key order.
+    mappings = {}
+    for path, name, key in data.pop("_flaml_keys_v1", []):
+        mappings.setdefault(tuple(path), {})[name] = key
+    for path in sorted(mappings, key=len, reverse=True):
+        parent = data
+        for part in path:
+            parent = parent[part]
+        names = mappings[path]
+        if not isinstance(parent, dict) or any(
+            name not in parent or key in parent or name != json.dumps(key, allow_nan=False)
+            for name, key in names.items()
+        ):
+            raise ValueError("Invalid training log key metadata")
+        restored = {names.get(name, name): item for name, item in parent.items()}
+        if len(restored) != len(parent):
+            raise ValueError("Ambiguous training log key metadata")
+        parent.clear()
+        parent.update(restored)
+    return data
 
 
 class TrainingLogRecord:
@@ -24,6 +131,7 @@ class TrainingLogRecord:
         config: dict,
         learner: str,
         sample_size: int,
+        training_info=None,
     ):
         self.record_id = record_id
         self.iter_per_learner = iter_per_learner
@@ -34,18 +142,28 @@ class TrainingLogRecord:
         self.config = config
         self.learner = learner
         self.sample_size = sample_size
+        if training_info is not None:
+            self.training_info = training_info
 
     def dump(self, fp: IO[str]):
-        d = vars(self)
-        return json.dump(d, fp)
+        fp.write(str(self))
+
+    def is_better_than(self, loss, sample_size):
+        return np.isfinite(self.validation_loss) and (
+            self.validation_loss < loss
+            or self.validation_loss == loss
+            and sample_size is not None
+            and self.sample_size is not None
+            and self.sample_size > sample_size
+        )
 
     @classmethod
     def load(cls, json_str: str):
-        d = json.loads(json_str)
+        d = _restore_record_types(json.loads(json_str))
         return cls(**d)
 
     def __str__(self):
-        return json.dumps(vars(self))
+        return _encode_record(vars(self))
 
 
 class TrainingLogCheckPoint(TrainingLogRecord):
@@ -100,6 +218,7 @@ class TrainingLogWriter:
         config,
         learner,
         sample_size,
+        training_info=None,
     ):
         if self.file is None:
             raise OSError("Call open() to open the output file first.")
@@ -114,21 +233,17 @@ class TrainingLogWriter:
             validation_loss,
             config,
             learner,
-            sample_size,
+            int(sample_size) if sample_size is not None else None,
+            training_info,
         )
-        if (
-            validation_loss < self.current_best_loss
-            or validation_loss == self.current_best_loss
-            and self.current_sample_size is not None
-            and sample_size > self.current_sample_size
-        ):
-            self.current_best_loss = validation_loss
-            self.current_sample_size = sample_size
+        is_best = record.is_better_than(self.current_best_loss, self.current_sample_size)
+        self.file.write(str(record) + "\n")
+        self.file.flush()
+        if is_best:
+            self.current_best_loss = record.validation_loss
+            self.current_sample_size = record.sample_size
             self.current_best_loss_record_id = self.current_record_id
         self.current_record_id += 1
-        record.dump(self.file)
-        self.file.write("\n")
-        self.file.flush()
 
     def checkpoint(self):
         if self.file is None:
@@ -161,7 +276,7 @@ class TrainingLogReader:
         if self.file is None:
             raise OSError("Call open() before reading log file.")
         for line in self.file:
-            data = json.loads(line)
+            data = _restore_record_types(json.loads(line))
             if len(data) == 1:
                 # Skip checkpoints.
                 continue

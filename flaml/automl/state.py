@@ -11,6 +11,93 @@ from flaml.automl.ml import compute_estimator, train_estimator
 from flaml.automl.spark import DataFrame, Series, psDataFrame, psSeries
 from flaml.automl.time_series.ts_data import TimeSeriesDataset
 
+try:
+    from flaml.fabric.autofe import parse_autofe_config
+except ImportError:
+    parse_autofe_config = None
+
+
+def _fixed_point_key(value):
+    # A learner can interpret 1 as a count and 1.0 as a fraction.
+    if isinstance(value, dict):
+        return type(value), frozenset((_fixed_point_key(k), _fixed_point_key(v)) for k, v in value.items())
+    if isinstance(value, (list, tuple)):
+        return type(value), tuple(_fixed_point_key(item) for item in value)
+    if type(value) is np.ndarray and not value.dtype.hasobject:
+        if value.dtype.kind == "f" and np.isnan(value).any():
+            value = value.copy()
+            value[np.isnan(value)] = np.nan
+        return np.ndarray, value.dtype, value.shape, value.tobytes()
+    if isinstance(value, (float, np.floating)) and np.isnan(value):
+        return (type(value),)
+    if isinstance(value, (str, bytes, int, float, np.integer, np.floating, np.bool_)) or value is None:
+        return type(value), value
+    return object()  # Do not collapse opaque or incomparable learner parameters.
+
+
+def _replace_grid_value(spec, path, value):
+    # Copy only the containers on the selected path, not every unused grid option.
+    if not path:
+        return value
+    result = spec.copy()
+    result[path[0]] = _replace_grid_value(spec[path[0]], path[1:], value)
+    return result
+
+
+def _fixed_grid_variants(spec):
+    from flaml.tune.searcher.variant_generator import parse_spec_vars
+
+    _, sampled, grids = parse_spec_vars(spec)
+    if sampled:
+        raise ValueError("Fixed Spark grids cannot contain sampled domains inside grid options or starting points.")
+    if not grids:
+        yield spec
+        return
+    if any(not grid.categories for _, grid in grids):
+        raise ValueError("Spark grid dimensions must contain at least one value.")
+    path, grid = grids[-1]
+    for value in grid.categories:
+        yield from _fixed_grid_variants(_replace_grid_value(spec, path, value))
+
+
+def _matches_grid_option(option, value):
+    """Match a concrete start without expanding a nested Cartesian product."""
+    from flaml.tune.searcher.variant_generator import _try_resolve
+
+    resolved, domain = _try_resolve(option)
+    if not resolved:
+        return domain.is_grid() and any(_matches_grid_option(item, value) for item in domain.categories)
+    if isinstance(option, dict):
+        return (
+            type(value) is type(option)
+            and value.keys() == option.keys()
+            and all(_matches_grid_option(item, value[key]) for key, item in option.items())
+        )
+    if isinstance(option, list):
+        return (
+            type(value) is type(option)
+            and len(value) == len(option)
+            and all(_matches_grid_option(item, actual) for item, actual in zip(option, value))
+        )
+    return _fixed_point_key(option) == _fixed_point_key(value)
+
+
+def _preferred_grid_point(candidate, grids, point):
+    preferred = candidate
+    for path, grid in grids:
+        name = path[0]
+        if name not in candidate or name not in point:
+            continue
+        value = point[name]
+        try:
+            for part in path[1:]:
+                value = value[part]
+        except (KeyError, IndexError, TypeError):
+            continue
+        if any(_matches_grid_option(option, value) for option in grid.categories):
+            preferred = _replace_grid_value(preferred, path, value)
+    return preferred
+
 
 class SearchState:
     @property
@@ -49,7 +136,7 @@ class SearchState:
 
     def valid_starting_point(self, starting_point, search_space):
         return all(
-            self.valid_starting_point_one_dim(value, search_space[name].get("domain"))
+            name in search_space and self.valid_starting_point_one_dim(value, search_space[name].get("domain"))
             for name, value in starting_point.items()
             if name != "FLAML_sample_size"
         )
@@ -64,7 +151,9 @@ class SearchState:
         custom_hp=None,
         max_iter=None,
         budget=None,
-        featurization="auto",
+        featurization="off",
+        estimator_name=None,
+        preserve_fixed_points=False,
     ):
         self.init_eci = learner_class.cost_relative2lgbm() if budget >= 0 else 1
         self._search_space_domain = {}
@@ -84,18 +173,88 @@ class SearchState:
             search_space = learner_class.search_space(data_size=data_size, task=task)
 
         self.data_size = data_size
+        feature_space = {}
+        if parse_autofe_config is not None:
+            feature_space = parse_autofe_config(featurization, data, task, learner_class, estimator_name=estimator_name)
+            search_space.update(feature_space)
+        elif featurization != "off":
+            raise ImportError("AutoFE is unavailable. Install flaml[autofe] to enable featurization.")
 
         if custom_hp is not None:
             search_space.update(custom_hp)
+        if not feature_space:
+            search_space = {name: space for name, space in search_space.items() if not name.startswith("fe.")}
+        elif featurization == "force":
+            for name, space in (custom_hp or {}).items():
+                if name.startswith("fe."):
+                    domain = space.get("domain")
+                    if isinstance(domain, dict) and set(domain) == {"grid_search"}:
+                        from flaml.tune.sample import Categorical
 
-        if isinstance(starting_point, dict):
-            starting_point = AutoMLState.sanitize(starting_point)
+                        domain = Categorical(domain["grid_search"]).grid()
+                        search_space[name] = dict(space, domain=domain)
+                    choices = getattr(domain, "categories", [domain])
+                    if any(value is None or value == "null" for value in choices):
+                        raise ValueError(f"AutoFE custom choices are incompatible with force mode: {name}")
+
+        def normalize_starting_point(point):
+            point = AutoMLState.sanitize(point)
+            disabled = [name for name in point if name.startswith("fe.") and name not in search_space]
+            if disabled:
+                logger.warning(
+                    "Ignoring unsupported AutoFE starting-point choices with featurization=%s.", featurization
+                )
+                point = {name: value for name, value in point.items() if name not in disabled}
+            if featurization == "force":
+                invalid = [
+                    name
+                    for name, value in point.items()
+                    if name.startswith("fe.")
+                    and name in search_space
+                    and not self.valid_starting_point_one_dim(value, search_space[name].get("domain"))
+                ]
+                if invalid:
+                    raise ValueError(f"AutoFE starting choices are incompatible with force mode: {invalid}")
+            return point
+
+        self.fixed_spark = False
+        if preserve_fixed_points:
+            from flaml.tune.searcher.variant_generator import parse_spec_vars
+
+            domains = {name: spec["domain"] for name, spec in search_space.items() if spec.get("domain") is not None}
+            _, sampled, grids = parse_spec_vars(domains)
+            self.fixed_spark = not sampled
+        if self.fixed_spark:
+            # Preserve complete candidates and finite grids, expanded lazily before dispatch.
+            points = [starting_point] if isinstance(starting_point, dict) else starting_point
+            defaults = {name: spec["init_value"] for name, spec in search_space.items() if "init_value" in spec}
+            self.fixed_spark_starts = []
+            seen_starts = set()
+            starting_point = []
+            for point in points or [{}]:
+                point = normalize_starting_point(point)
+                candidate = {**point, **domains}
+                # AutoML supplies these arguments separately to every learner constructor.
+                candidate.pop("task", None)
+                candidate.pop("n_jobs", None)
+                explicit = _preferred_grid_point(candidate, grids, point)
+                # Shared, unresolved axes are identical for every start and may be large.
+                key = _fixed_point_key({k: v for k, v in explicit.items() if k not in domains or v is not domains[k]})
+                if key in seen_starts:
+                    continue
+                seen_starts.add(key)
+                _, _, open_grids = parse_spec_vars(explicit)
+                initial = _preferred_grid_point(explicit, open_grids, defaults)
+                starting_point.append(initial)
+                self.fixed_spark_starts.append((initial, explicit, candidate))
+        elif isinstance(starting_point, dict):
+            starting_point = normalize_starting_point(starting_point)
             if max_iter > 1 and not self.valid_starting_point(starting_point, search_space):
                 # If the number of iterations is larger than 1, remove invalid point
                 logger.warning(f"Starting point {starting_point} removed because it is outside of the search space")
                 starting_point = None
         elif isinstance(starting_point, list):
-            starting_point = [AutoMLState.sanitize(x) for x in starting_point]
+            starting_point = [normalize_starting_point(x) for x in starting_point]
             if max_iter > len(starting_point):
                 # If the number of starting points is no smaller than max iter, avoid the checking
                 starting_point_len = len(starting_point)
@@ -134,6 +293,14 @@ class SearchState:
                 self.init_config[name] = space["init_value"]
 
         if isinstance(starting_point, list):
+            for point in starting_point:
+                for name, space in search_space.items():
+                    if (
+                        name.startswith("fe.")
+                        and "init_value" in space
+                        and self.valid_starting_point_one_dim(space["init_value"], space["domain"])
+                    ):
+                        point.setdefault(name, space["init_value"])
             self.init_config = starting_point
         else:
             self.init_config = [] if self.init_config is None else [self.init_config]
@@ -153,7 +320,7 @@ class SearchState:
         self.sample_size = None
         self.trial_time = 0
 
-    def update(self, result, time_used):
+    def update(self, result, time_used, *, retain_trial_model=False):
         if result:
             config = result["config"]
             if config and "FLAML_sample_size" in config:
@@ -178,6 +345,7 @@ class SearchState:
         else:
             obj, time2eval, trained_estimator = np.inf, 0.0, None
             metric_for_logging = config = None
+        self.trial_model = trained_estimator if retain_trial_model else None
         self.trial_time = time2eval
         self.total_time_used += time_used if self._budget >= 0 else 1
         self.total_iter += 1
@@ -201,7 +369,7 @@ class SearchState:
                 self.trained_estimator.cleanup()
             if trained_estimator:
                 self.trained_estimator = trained_estimator
-        elif trained_estimator:
+        elif trained_estimator and not retain_trial_model:
             trained_estimator.cleanup()
         self.metric_for_logging = metric_for_logging
         self.val_loss, self.config = obj, config
@@ -296,35 +464,46 @@ class AutoMLState:
             )
         )
 
-        (
-            trained_estimator,
-            val_loss,
-            metric_for_logging,
-            _,
-            pred_time,
-        ) = compute_estimator(
-            sampled_X_train,
-            sampled_y_train,
-            state.X_val,
-            state.y_val,
-            state.weight_val,
-            state.groups_val,
-            state.train_time_limit if budget is None else min(budget, state.train_time_limit or np.inf),
-            state.kf,
-            config,
-            state.task,
-            estimator,
-            state.eval_method,
-            state.metric,
-            state.best_loss,
-            state.n_jobs,
-            state.learner_classes.get(estimator),
-            state.cv_score_agg_func,
-            state.log_training_metric,
-            this_estimator_kwargs,
-            state.free_mem_ratio,
-        )
-        if state.retrain_final and not state.model_history:
+        try:
+            (
+                trained_estimator,
+                val_loss,
+                metric_for_logging,
+                _,
+                pred_time,
+            ) = compute_estimator(
+                sampled_X_train,
+                sampled_y_train,
+                state.X_val,
+                state.y_val,
+                state.weight_val,
+                state.groups_val,
+                state.train_time_limit if budget is None else min(budget, state.train_time_limit or np.inf),
+                state.kf,
+                config,
+                state.task,
+                estimator,
+                state.eval_method,
+                state.metric,
+                state.best_loss,
+                state.n_jobs,
+                state.learner_classes.get(estimator),
+                state.cv_score_agg_func,
+                state.log_training_metric,
+                this_estimator_kwargs,
+                state.free_mem_ratio,
+            )
+        except ValueError as exc:
+            if parse_autofe_config is None:
+                raise
+            from flaml.fabric.autofe import AutoFEIncompatibleDataError
+
+            if not isinstance(exc, AutoFEIncompatibleDataError):
+                raise
+            logger.warning("AutoFE candidate rejected for %s: %s", estimator, exc)
+            trained_estimator, val_loss, pred_time = None, np.inf, 0.0
+            metric_for_logging = {"val_loss": np.inf}
+        if trained_estimator is not None and state.retrain_final and not state.model_history:
             trained_estimator.cleanup()
 
         result = {
@@ -356,19 +535,26 @@ class AutoMLState:
         sample_size: Optional[int] = None,
         is_retrain: bool = False,
     ):
-        if not sample_size:
-            sample_size = config_w_resource.get("FLAML_sample_size", len(self.y_train_all))
+        if sample_size is None:
+            sample_size = config_w_resource.get("FLAML_sample_size", self.data_size_full)
         config = AutoMLState.sanitize(config_w_resource)
 
         this_estimator_kwargs = self.fit_kwargs_by_estimator.get(
             estimator
         ).copy()  # NOTE: _train_with_config is after kwargs is updated to fit_kwargs_by_estimator
+        sampling_state = self
+        if isinstance(self.X_train_all, TimeSeriesDataset) and sample_size > self.data_size[0]:
+            sampling_state = copy.copy(self)
+            sampling_state.X_train = self.X_train_all
         (
             sampled_X_train,
             sampled_y_train,
             sampled_weight,
             groups,
-        ) = self.task.prepare_sample_train_data(self, sample_size)
+        ) = self.task.prepare_sample_train_data(sampling_state, sample_size)
+        if isinstance(sampled_X_train, TimeSeriesDataset):
+            sampled_X_train = copy.copy(sampled_X_train)
+            sampled_X_train.test_data = sampled_X_train.train_data.iloc[:0].copy()
         if sampled_weight is not None:
             weight = this_estimator_kwargs[
                 "sample_weight"

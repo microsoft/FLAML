@@ -1,9 +1,8 @@
-import platform
-import sys
+from test._artifact_paths import TEST_DATA_HOME, artifact_path
+from test.conftest import available_estimators
 from urllib.error import URLError
 
 import pandas as pd
-import pytest
 from sklearn.datasets import fetch_california_housing, fetch_openml
 
 from flaml import AutoML
@@ -30,7 +29,7 @@ class TestScore:
             "time_budget": budget,  # total running time in seconds
             "metric": "mape",  # primary metric
             "task": "ts_forecast",  # task type
-            "log_file_name": "test/CO2_forecast.log",  # flaml log file
+            "log_file_name": artifact_path(__file__, "test/CO2_forecast.log"),  # flaml log file
             "eval_method": "holdout",
             "label": "y",
         }
@@ -45,8 +44,8 @@ class TestScore:
                 period=time_horizon,
             )
             automl.score(X_test, y_test)
-            automl.pickle("automl.pkl")
-            with open("automl.pkl", "rb") as f:
+            automl.pickle(artifact_path(__file__, "automl.pkl"))
+            with open(artifact_path(__file__, "automl.pkl"), "rb") as f:
                 pickle.load(f)  # v1.1 of prophet raises RecursionError
         except (ImportError, RecursionError):
             print("not using prophet due to ImportError or RecursionError (when unpickling in v1.1)")
@@ -57,14 +56,10 @@ class TestScore:
                 period=time_horizon,
             )
             automl.score(X_test, y_test)
-            automl.pickle("automl.pkl")
-            with open("automl.pkl", "rb") as f:
+            automl.pickle(artifact_path(__file__, "automl.pkl"))
+            with open(artifact_path(__file__, "automl.pkl"), "rb") as f:
                 pickle.load(f)
 
-    @pytest.mark.skipif(
-        sys.platform == "win32" and platform.machine() == "ARM64",
-        reason="catboost is not available on win-arm64 machine",
-    )
     def test_classification(self):
         X = pd.DataFrame(
             {
@@ -121,8 +116,8 @@ class TestScore:
         )
         y = pd.Series([0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 1, 1, 1])
 
-        automl = AutoML()
-        for each_estimator in [
+        assert AutoML().score(X, y) is None
+        for each_estimator in available_estimators(
             "catboost",
             "lrl2",
             "lrl1",
@@ -131,45 +126,44 @@ class TestScore:
             "extra_tree",
             "kneighbor",
             "xgboost",
-        ]:
+        ):
             automl_settings = {
-                "time_budget": 6,
+                "max_iter": 1,
                 "task": "classification",
                 "n_jobs": 1,
                 "estimator_list": [each_estimator],
                 "metric": "accuracy",
                 "log_training_metric": True,
             }
-        automl.score(X, y)  # for covering the case no estimator is trained
+            automl = AutoML()
+            automl.fit(X, y, **automl_settings)
+            assert automl.model is not None and automl.best_estimator == each_estimator
+            assert isinstance(automl.model.estimator, automl.model.estimator_class)
+            assert 0 <= automl.score(X, y) <= 1
+            assert 0 <= automl.score(X, y, metric="accuracy") <= 1
 
-        automl.fit(X, y, **automl_settings)
-        automl.score(X, y)
-        automl.score(X, y, **{"metric": "accuracy"})
+        automl.pickle(artifact_path(__file__, "automl.pkl"))
 
-        automl.pickle("automl.pkl")
-
-    @pytest.mark.skipif(
-        sys.platform == "win32" and platform.machine() == "ARM64",
-        reason="catboost is not available on win-arm64 machine",
-    )
     def test_regression(self):
         automl_experiment = AutoML()
 
-        X_train, y_train = fetch_california_housing(return_X_y=True, data_home="test")
+        X_train, y_train = fetch_california_housing(
+            return_X_y=True, data_home=TEST_DATA_HOME, download_if_missing=False
+        )
         n = int(len(y_train) * 9 // 10)
 
-        for each_estimator in [
+        for each_estimator in available_estimators(
             "lgbm",
             "xgboost",
             "rf",
             "extra_tree",
             "catboost",
             "kneighbor",
-        ]:
+        ):
             automl_settings = {
                 "time_budget": 2,
                 "task": "regression",
-                "log_file_name": "test/california.log",
+                "log_file_name": artifact_path(__file__, "test/california.log"),
                 "log_training_metric": True,
                 "estimator_list": [each_estimator],
                 "n_jobs": 1,
@@ -184,7 +178,7 @@ class TestScore:
             )
 
             automl_experiment.score(X_train[n:], y_train[n:], **{"metric": "mse"})
-            automl_experiment.pickle("automl.pkl")
+            automl_experiment.pickle(artifact_path(__file__, "automl.pkl"))
 
     def test_rank(self):
         from sklearn.externals._arff import ArffException
@@ -208,7 +202,7 @@ class TestScore:
             automl_settings = {
                 "time_budget": 2,
                 "task": "rank",
-                "log_file_name": f"test/{dataset}.log",
+                "log_file_name": artifact_path(__file__, f"test/{dataset}.log"),
                 "model_history": True,
                 "groups": np.array([0] * 200 + [1] * 200 + [2] * 100),  # group labels
                 "learner_selector": "roundrobin",
@@ -217,7 +211,7 @@ class TestScore:
             automl.fit(X[:n], y[:n], **automl_settings)
             try:
                 automl.score(X[n:], y[n:])
-                automl.pickle("automl.pkl")
+                automl.pickle(artifact_path(__file__, "automl.pkl"))
             except NotImplementedError:
                 pass
 
@@ -277,7 +271,7 @@ class TestScore:
         automl.fit(X, y, **automl_settings)
         assert automl._label_transformer is not None
         assert automl.score(X, y) > 0
-        automl.pickle("automl.pkl")
+        automl.pickle(artifact_path(__file__, "automl.pkl"))
 
 
 if __name__ == "__main__":

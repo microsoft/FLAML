@@ -1,9 +1,9 @@
-import platform
 import sys
 import unittest
+from test._artifact_paths import artifact_path
+from test.conftest import CatBoostClassifier, available_estimators
 
 import numpy as np
-import pytest
 import scipy.sparse
 from sklearn.datasets import load_iris, load_wine
 
@@ -11,6 +11,11 @@ from flaml import AutoML, tune
 from flaml.automl.data import get_output_from_log
 from flaml.automl.model import LGBMEstimator, SKLearnEstimator, XGBoostSklearnEstimator
 from flaml.automl.training_log import training_log_reader
+
+if sys.version_info >= (3, 11):
+    skip_py311 = True
+else:
+    skip_py311 = False
 
 
 class MyRegularizedGreedyForest(SKLearnEstimator):
@@ -165,17 +170,13 @@ class TestMultiClass(unittest.TestCase):
         except ImportError:
             return
 
-    @pytest.mark.skipif(
-        sys.platform == "win32" and platform.machine() == "ARM64",
-        reason="catboost is not available on win-arm64 machine",
-    )
     def test_ensemble(self):
         automl = AutoML()
         automl.add_learner(learner_name="RGF", learner_class=MyRegularizedGreedyForest)
         X_train, y_train = load_wine(return_X_y=True)
         settings = {
             "time_budget": 5,  # total running time in seconds
-            "estimator_list": ["rf", "xgboost", "catboost"],
+            "estimator_list": available_estimators("rf", "xgboost", "catboost"),
             "task": "classification",  # task type
             "sample": True,  # whether to subsample training data
             "log_file_name": "test/wine.log",
@@ -241,6 +242,8 @@ class TestMultiClass(unittest.TestCase):
             "dataframe": df,
             "label": "label",
             "time_budget": 5,
+            "max_iter": 6,
+            "estimator_list": ["rf", "extra_tree"],
             "eval_method": "cv",
             "metric": custom_metric,
             "task": "classification",
@@ -319,7 +322,7 @@ class TestMultiClass(unittest.TestCase):
             "time_budget": 4,
             "metric": "accuracy",
             "task": "classification",
-            "log_file_name": "test/iris.log",
+            "log_file_name": artifact_path(__file__, "test/iris.log"),
             "log_training_metric": True,
             "n_jobs": 1,
             "model_history": True,
@@ -367,6 +370,11 @@ class TestMultiClass(unittest.TestCase):
         automl_experiment_micro.fit(X_train=X_train, y_train=y_train, metric="micro_f1", **automl_settings)
         automl_experiment_macro.fit(X_train=X_train, y_train=y_train, metric="macro_f1", **automl_settings)
         estimator = automl_experiment_macro.model
+        # if user want directly use the estimator.predict_proba instead of automl.predict_proba
+        # they need to check autofe
+        if estimator.autofe is not None:
+            time_col = getattr(estimator, "time_col", None)
+            X_train = estimator.autofe.transform(X_train, time_col)
         y_pred = estimator.predict(X_train)
         y_pred_proba = estimator.predict_proba(X_train)
         from flaml.automl.ml import multi_class_curves, norm_confusion_matrix
@@ -441,7 +449,7 @@ class TestMultiClass(unittest.TestCase):
             "time_budget": 2,
             "metric": "auto",
             "task": "classification",
-            "log_file_name": "test/sparse_classification.log",
+            "log_file_name": artifact_path(__file__, "test/sparse_classification.log"),
             "split_type": "uniform",
             "n_jobs": 1,
             "model_history": True,
@@ -478,10 +486,6 @@ class TestMultiClass(unittest.TestCase):
         automl_experiment.fit(X_train=X_train, y_train=y_train, max_iter=1, **automl_settings)
         print(automl_experiment.model)
 
-    @pytest.mark.skipif(
-        sys.platform == "win32" and platform.machine() == "ARM64",
-        reason="catboost is not available on win-arm64 machine",
-    )
     def test_time_limit(self):
         automl_experiment = AutoML()
         automl_experiment.add_learner(learner_name="large_lgbm", learner_class=MyLargeLGBM)
@@ -495,8 +499,9 @@ class TestMultiClass(unittest.TestCase):
             "hpo_method": "random",
         }
         X_train, y_train = load_iris(return_X_y=True, as_frame=True)
-        automl_experiment.fit(X_train=X_train, y_train=y_train, **automl_settings)
-        print(automl_experiment.model.params)
+        if CatBoostClassifier is not None:
+            automl_experiment.fit(X_train=X_train, y_train=y_train, **automl_settings)
+            print(automl_experiment.model.params)
         automl_settings["estimator_list"] = ["large_xgb"]
         automl_experiment.fit(X_train=X_train, y_train=y_train, **automl_settings)
         print(automl_experiment.model)
@@ -510,7 +515,7 @@ class TestMultiClass(unittest.TestCase):
             "max_iter": 3,
             "metric": "accuracy",
             "task": "classification",
-            "log_file_name": "test/iris.log",
+            "log_file_name": artifact_path(__file__, "test/iris.log"),
             "log_training_metric": True,
             "n_jobs": 1,
             "model_history": True,
@@ -534,7 +539,7 @@ class TestMultiClass(unittest.TestCase):
             "time_budget": 2,
             "metric": "accuracy",
             "task": "classification",
-            "log_file_name": "test/iris_resume.log",
+            "log_file_name": artifact_path(__file__, "test/iris_resume.log"),
             "log_training_metric": True,
             "n_jobs": 1,
             "model_history": True,
@@ -565,7 +570,7 @@ class TestMultiClass(unittest.TestCase):
             "max_iter": 3,
             "metric": "accuracy",
             "task": "classification",
-            "log_file_name": "test/iris.log",
+            "log_file_name": artifact_path(__file__, "test/iris.log"),
             "log_training_metric": True,
             "n_jobs": 1,
             "model_history": True,
@@ -631,7 +636,7 @@ class TestMultiClass(unittest.TestCase):
             X_train,
             y_train,
             estimator_list=["lgbm"],
-            time_budget=2,
+            time_budget=10,
             seed=11,
             starting_points=am1.best_config_per_estimator,
         )

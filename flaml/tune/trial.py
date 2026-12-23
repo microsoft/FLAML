@@ -17,8 +17,36 @@
 # Copyright (c) Microsoft Corporation.
 import time
 import uuid
-from collections import deque
+from collections import Counter, OrderedDict, defaultdict, deque
 from numbers import Number
+
+import numpy as np
+
+
+def _copy_result(value, memo=None):
+    """Snapshot report containers without cloning opaque model or artifact payloads."""
+    container_type = type(value)
+    if container_type not in (dict, list, tuple, Counter, defaultdict, OrderedDict):
+        return value
+    if memo is None:
+        memo = {}
+    identity = id(value)
+    if identity in memo:
+        return memo[identity]
+    if isinstance(value, dict):
+        result = memo[identity] = (
+            defaultdict(value.default_factory) if container_type is defaultdict else container_type()
+        )
+        for key, item in value.items():
+            result[key] = _copy_result(item, memo)
+    elif isinstance(value, list):
+        result = memo[identity] = []
+        result.extend(_copy_result(item, memo) for item in value)
+    else:
+        items = [_copy_result(item, memo) for item in value]
+        if identity not in memo:
+            memo[identity] = tuple(items)
+    return memo[identity]
 
 
 def flatten_dict(dt, delimiter="/", prevent_delimiter=False):
@@ -101,33 +129,38 @@ class Trial:
 
         for metric, value in flatten_dict(result).items():
             if isinstance(value, Number):
+                # Accumulate in Python arithmetic so narrow NumPy scalars do not overflow before division.
+                # np.timedelta64 is an integer subclass, but its averages must retain the duration units.
+                sample = value
+                if isinstance(value, (np.integer, np.floating)) and not isinstance(value, np.timedelta64):
+                    sample = value.item()
                 if metric not in self.metric_analysis:
                     self.metric_analysis[metric] = {
                         "max": value,
                         "min": value,
-                        "avg": value,
+                        "avg": sample,
                         "last": value,
                     }
                     self.metric_n_steps[metric] = {}
                     self.metric_n_reports[metric] = 1
                     for n in self.n_steps:
                         key = f"last-{n:d}-avg"
-                        self.metric_analysis[metric][key] = value
+                        self.metric_analysis[metric][key] = sample
                         # Store n as string for correct restore.
-                        self.metric_n_steps[metric][str(n)] = deque([value], maxlen=n)
+                        self.metric_n_steps[metric][str(n)] = deque([sample], maxlen=n)
                 else:
                     self.metric_n_reports[metric] += 1
                     step = self.metric_n_reports[metric]
                     self.metric_analysis[metric]["max"] = max(value, self.metric_analysis[metric]["max"])
                     self.metric_analysis[metric]["min"] = min(value, self.metric_analysis[metric]["min"])
                     self.metric_analysis[metric]["avg"] = (
-                        1 / step * (value + (step - 1) * self.metric_analysis[metric]["avg"])
+                        1 / step * (sample + (step - 1) * self.metric_analysis[metric]["avg"])
                     )
                     self.metric_analysis[metric]["last"] = value
 
                     for n in self.n_steps:
                         key = f"last-{n:d}-avg"
-                        self.metric_n_steps[metric][str(n)].append(value)
+                        self.metric_n_steps[metric][str(n)].append(sample)
                         self.metric_analysis[metric][key] = sum(self.metric_n_steps[metric][str(n)]) / len(
                             self.metric_n_steps[metric][str(n)]
                         )

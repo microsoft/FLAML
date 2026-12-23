@@ -1,5 +1,7 @@
 import os
 import unittest
+from test._artifact_paths import artifact_path
+from test.conftest import CatBoostClassifier
 
 import numpy as np
 import pytest
@@ -46,27 +48,53 @@ class TestMultiClass(unittest.TestCase):
         "Please run pytest in the root directory of FLAML, i.e., the directory that contains the setup.py file",
     )
     def test_custom_learner(self):
-        automl = AutoML()
-        automl.add_learner(learner_name="RGF", learner_class=MyRegularizedGreedyForest)
-        X_train, y_train = load_wine(return_X_y=True)
-        settings = {
-            "time_budget": 8,  # total running time in seconds
-            "estimator_list": ["RGF", "lgbm", "rf", "xgboost"],
-            "task": "classification",  # task type
-            "sample": True,  # whether to subsample training data
-            "log_file_name": "test/wine.log",
-            "log_training_metric": True,  # whether to log training metric
-            "n_jobs": 1,
-            "n_concurrent_trials": 2,
-            "use_spark": True,
-            "verbose": 4,
-        }
-        automl.fit(X_train=X_train, y_train=y_train, **settings)
-        # print the best model found for RGF
-        print(automl.best_model_for_estimator("RGF"))
+        from unittest.mock import patch
 
-        MyRegularizedGreedyForest.search_space = lambda data_size, task: {}
-        automl.fit(X_train=X_train, y_train=y_train, **settings)
+        from rgf.sklearn import RGFClassifier
+
+        X_train, y_train = load_wine(return_X_y=True)
+
+        def fit_and_check():
+            automl = AutoML()
+            automl.add_learner(learner_name="RGF", learner_class=MyRegularizedGreedyForest)
+            automl.fit(
+                X_train=X_train,
+                y_train=y_train,
+                estimator_list=["RGF"],
+                task="classification",
+                max_iter=2,
+                n_jobs=1,
+                n_concurrent_trials=2,
+                use_spark=True,
+            )
+            self.assertEqual(automl.best_estimator, "RGF")
+            self.assertIsInstance(automl.model.estimator, RGFClassifier)
+            self.assertEqual(len(automl.predict(X_train[:3])), 3)
+
+        fit_and_check()
+        with patch.object(MyRegularizedGreedyForest, "search_space", staticmethod(lambda **kwargs: {})):
+            fit_and_check()
+
+        mixed = AutoML()
+        mixed.add_learner(learner_name="RGF", learner_class=MyRegularizedGreedyForest)
+        mixed.fit(
+            X_train=X_train,
+            y_train=y_train,
+            estimator_list=["RGF", "rf"],
+            starting_points={"RGF": {"max_leaf": 4}, "rf": {"n_estimators": 4}},
+            task="classification",
+            max_iter=2,
+            n_jobs=1,
+            n_concurrent_trials=2,
+            eval_method="holdout",
+            retrain_full=False,
+            model_history=True,
+            use_spark=True,
+        )
+        for learner in ("RGF", "rf"):
+            model = mixed.best_model_for_estimator(learner)
+            self.assertIsInstance(model.estimator, model.estimator_class)
+            self.assertEqual(len(model.predict(X_train[:3])), 3)
 
     @unittest.skipIf(
         skip_my_learner,
@@ -121,7 +149,7 @@ class TestMultiClass(unittest.TestCase):
             "time_budget": 4,
             "metric": "accuracy",
             "task": "classification",
-            "log_file_name": "test/iris.log",
+            "log_file_name": artifact_path(__file__, "test/iris.log"),
             "log_training_metric": True,
             "n_jobs": 1,
             "model_history": True,
@@ -168,6 +196,7 @@ class TestMultiClass(unittest.TestCase):
             "model_history": True,
             "n_concurrent_trials": 2,
             "use_spark": True,
+            "featurization": "off",  # for this test will use raw estimator to predict
         }
         X_train, y_train = load_iris(return_X_y=True)
         automl_experiment_micro.fit(X_train=X_train, y_train=y_train, metric="micro_f1", **automl_settings)
@@ -255,7 +284,7 @@ class TestMultiClass(unittest.TestCase):
             "time_budget": 2,
             "metric": "auto",
             "task": "classification",
-            "log_file_name": "test/sparse_classification.log",
+            "log_file_name": artifact_path(__file__, "test/sparse_classification.log"),
             "split_type": "uniform",
             "n_jobs": 1,
             "model_history": True,
@@ -319,8 +348,9 @@ class TestMultiClass(unittest.TestCase):
             "use_spark": True,
         }
         X_train, y_train = load_iris(return_X_y=True, as_frame=True)
-        automl_experiment.fit(X_train=X_train, y_train=y_train, **automl_settings)
-        print(automl_experiment.model.params)
+        if CatBoostClassifier is not None:
+            automl_experiment.fit(X_train=X_train, y_train=y_train, **automl_settings)
+            print(automl_experiment.model.params)
         automl_settings["estimator_list"] = ["large_xgb"]
         automl_experiment.fit(X_train=X_train, y_train=y_train, **automl_settings)
         print(automl_experiment.model)
@@ -334,7 +364,7 @@ class TestMultiClass(unittest.TestCase):
             "time_budget": 3,
             "metric": "accuracy",
             "task": "classification",
-            "log_file_name": "test/iris.log",
+            "log_file_name": artifact_path(__file__, "test/iris.log"),
             "log_training_metric": True,
             "n_jobs": 1,
             "model_history": True,
@@ -360,7 +390,7 @@ class TestMultiClass(unittest.TestCase):
             "time_budget": 2,
             "metric": "accuracy",
             "task": "classification",
-            "log_file_name": "test/iris_resume.log",
+            "log_file_name": artifact_path(__file__, "test/iris_resume.log"),
             "log_training_metric": True,
             "n_jobs": 1,
             "model_history": True,
@@ -384,7 +414,7 @@ class TestMultiClass(unittest.TestCase):
             "time_budget": 3,
             "metric": "accuracy",
             "task": "classification",
-            "log_file_name": "test/iris.log",
+            "log_file_name": artifact_path(__file__, "test/iris.log"),
             "log_training_metric": True,
             "n_jobs": 1,
             "model_history": True,

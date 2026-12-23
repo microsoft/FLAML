@@ -7,8 +7,9 @@ import numpy as np
 
 from flaml.automl.data import DataTransformer
 from flaml.automl.task.factory import task_factory
-from flaml.automl.task.generic_task import len_labels
 from flaml.automl.task.task import CLASSIFICATION, get_classification_objective
+from flaml.automl.training_log import _restore_record_types
+from flaml.automl.utils import len_labels
 from flaml.version import __version__
 
 try:
@@ -102,7 +103,7 @@ def suggest_config(
     logger.info(f"metafeature distance: {dist.item()}")
     ind = int(ind.item())
     choice = neighbors[ind]["choice"] if k is None else neighbors[ind]["choice"][:k]
-    configs = [deepcopy(predictor["portfolio"][x]) for x in choice]
+    configs = [_restore_record_types(deepcopy(predictor["portfolio"][x])) for x in choice]
     for config in configs:
         if "hyperparameters" in config:
             hyperparams = config["hyperparameters"]

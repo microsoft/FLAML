@@ -6,6 +6,7 @@ import inspect
 import logging
 import math
 import os
+import re
 import shutil
 import signal
 import sys
@@ -24,7 +25,11 @@ from sklearn.exceptions import ConvergenceWarning
 from sklearn.linear_model import ElasticNet, LassoLars, LogisticRegression, SGDClassifier, SGDRegressor
 from sklearn.preprocessing import Normalizer
 from sklearn.svm import LinearSVC
-from xgboost import __version__ as xgboost_version
+
+try:
+    from xgboost import __version__ as xgboost_version
+except ImportError:
+    xgboost_version = "0"
 
 try:
     from sklearn.utils._tags import ClassifierTags, RegressorTags
@@ -34,14 +39,24 @@ except ImportError:
     SKLEARN_TAGS_AVAILABLE = False
 
 from flaml import tune
+from flaml.automl._lightgbm_compat import patch_lightgbm_sklearn_validation
 from flaml.automl.data import group_counts
 from flaml.automl.spark import ERROR as SPARK_ERROR
-from flaml.automl.spark import DataFrame, Series, psDataFrame, psSeries, sparkDataFrame
+from flaml.automl.spark import DataFrame, Series, _spark_ansi_guard, psDataFrame, psSeries, sparkDataFrame
 from flaml.automl.spark.utils import len_labels, to_pandas_on_spark
 from flaml.automl.task.factory import task_factory
 from flaml.automl.task.task import NLG_TASKS, SEQCLASSIFICATION, SEQREGRESSION, SUMMARIZATION, TOKENCLASSIFICATION, Task
 
 SKLEARN_VERSION = sklearn.__version__
+
+
+def _release(version):
+    """Return the (major, minor) release of a version string such as "1.10.0rc1"."""
+    return tuple(int(part) for part in re.match(r"(\d+)\.(\d+)", version).groups())
+
+
+# Compare releases as numbers: as strings, "1.10" sorts before "1.8".
+_SKLEARN_RELEASE = _release(SKLEARN_VERSION)
 
 warnings.filterwarnings("ignore", category=ConvergenceWarning)
 
@@ -70,6 +85,8 @@ try:
     from lightgbm import LGBMClassifier, LGBMRanker, LGBMRegressor
 except ImportError:
     LGBMClassifier = LGBMRegressor = LGBMRanker = None
+else:
+    patch_lightgbm_sklearn_validation()
 
 xgb_callback = False
 try:
@@ -226,6 +243,8 @@ class BaseEstimator(sklearn.base.ClassifierMixin, sklearn.base.BaseEstimator):
             return self._model.feature_names_in_
         if hasattr(self._model, "feature_name_"):  # for lightgbm
             return self._model.feature_name_
+        if hasattr(self._model, "feature_names_"):  # for catboost
+            return self._model.feature_names_
         if hasattr(self._model, "feature_names"):  # for XGBoostEstimator
             return self._model.feature_names
         if hasattr(self._model, "get_booster"):
@@ -500,6 +519,7 @@ class SparkEstimator(BaseEstimator):
         self.df_train = None
         self.estimator_baseclass = "spark"
 
+    @_spark_ansi_guard
     def _preprocess(
         self,
         X_train: Union[psDataFrame, sparkDataFrame],
@@ -1543,10 +1563,11 @@ class LGBMEstimator(BaseEstimator):
 
     @classmethod
     def size(cls, config):
-        num_leaves = int(
-            round(config.get("num_leaves") or config.get("max_leaves") or 1 << config.get("max_depth", 16))
-        )
-        n_estimators = int(round(config["n_estimators"]))
+        depth = config.get("max_depth")
+        depth = depth if depth is not None and depth > 0 else 16
+        num_leaves = int(round(config.get("num_leaves") or config.get("max_leaves") or 1 << int(depth)))
+        iterations = config.get("n_estimators")
+        n_estimators = int(round(cls.DEFAULT_ITER if iterations is None else iterations))
         return (num_leaves * 3 + (num_leaves - 1) * 4 + 1.0) * n_estimators * 8
 
     def __init__(self, task="binary", **config):
@@ -1579,6 +1600,10 @@ class LGBMEstimator(BaseEstimator):
         return X
 
     def fit(self, X_train, y_train, budget=None, free_mem_ratio=0, **kwargs):
+        if self.estimator_class is None:
+            raise ImportError(
+                "The LightGBM learner requires lightgbm. Install flaml[automl] or select an installed learner."
+            )
         if "is_retrain" in kwargs:
             is_retrain = kwargs.pop("is_retrain")
         else:
@@ -1636,7 +1661,7 @@ class LGBMEstimator(BaseEstimator):
                     n_iter,
                     (
                         int((budget - time.time() + start_time - self._t1) / self._time_per_iter + 1)
-                        if budget is not None
+                        if budget is not None and self._time_per_iter
                         else n_iter
                     ),
                     (
@@ -1849,7 +1874,7 @@ class XGBoostEstimator(SKLearnEstimator):
 class XGBoostSklearnEstimator(SKLearnEstimator, LGBMEstimator):
     """The class for tuning XGBoost with unlimited depth, using sklearn API."""
 
-    DEFAULT_ITER = 10
+    DEFAULT_ITER = 100
 
     @classmethod
     def search_space(cls, data_size, **params):
@@ -1973,6 +1998,17 @@ class RandomForestEstimator(SKLearnEstimator, LGBMEstimator):
     def cost_relative2lgbm(cls):
         return 2
 
+    @classmethod
+    def size(cls, config):
+        leaves = config.get("max_leaf_nodes", config.get("max_leaves"))
+        rows = config.get("FLAML_sample_size")
+        if rows and not config.get("FLAML_resampling"):
+            leaves = min(leaves or rows, rows)
+        depth = config.get("max_depth")
+        if leaves and depth and 0 < depth < int(leaves).bit_length():
+            leaves = min(leaves, 1 << int(depth))
+        return super().size(dict(config, max_leaves=leaves))
+
     def config2params(self, config: dict) -> dict:
         params = super().config2params(config)
         if "max_leaves" in params:
@@ -2017,6 +2053,37 @@ class ExtraTreesEstimator(RandomForestEstimator):
             self.estimator_class = ExtraTreesClassifier
 
 
+def _logistic_regression_params(params, default_penalty):
+    if _SKLEARN_RELEASE < (1, 8):
+        params.setdefault("penalty", default_penalty)
+        return params
+
+    params.pop("n_jobs", None)
+    # scikit-learn 1.8 and 1.9 use "deprecated" for an unspecified penalty.
+    penalty = params.pop("penalty", "deprecated")
+    if penalty == "deprecated":
+        # None is the pre-1.8 unset value. Use the wrapper's own penalty.
+        if params.get("l1_ratio", 0.0) is None:
+            params["l1_ratio"] = 1.0 if default_penalty == "l1" else 0.0
+        elif default_penalty == "l1":
+            params.setdefault("l1_ratio", 1.0)
+    elif penalty in ("l1", "l2"):
+        params["l1_ratio"] = 1.0 if penalty == "l1" else 0.0
+    elif penalty == "elasticnet":
+        if params.get("l1_ratio") is None:
+            raise ValueError("l1_ratio must be specified when penalty is elasticnet.")
+    elif penalty is None:
+        params["l1_ratio"] = 0.0
+        if _SKLEARN_RELEASE >= (1, 10):
+            params.pop("C", None)
+            params["alpha"] = 0.0
+        else:
+            params["C"] = np.inf
+    else:
+        raise ValueError(f"Unsupported logistic regression penalty: {penalty!r}")
+    return params
+
+
 class LRL1Classifier(SKLearnEstimator):
     """The class for tuning Logistic Regression with L1 regularization."""
 
@@ -2037,12 +2104,7 @@ class LRL1Classifier(SKLearnEstimator):
         params = super().config2params(config)
         params["tol"] = params.get("tol", 0.0001)
         params["solver"] = params.get("solver", "saga")
-        if SKLEARN_VERSION >= "1.8":
-            params["l1_ratio"] = params.get("l1_ratio", 1.0)
-            params.pop("n_jobs", None)
-        else:
-            params["penalty"] = params.get("penalty", "l1")
-        return params
+        return _logistic_regression_params(params, "l1")
 
     def __init__(self, task="binary", **config):
         super().__init__(task, **config)
@@ -2070,11 +2132,7 @@ class LRL2Classifier(SKLearnEstimator):
         params = super().config2params(config)
         params["tol"] = params.get("tol", 0.0001)
         params["solver"] = params.get("solver", "lbfgs")
-        if SKLEARN_VERSION >= "1.8":
-            params.pop("n_jobs", None)
-        else:
-            params["penalty"] = params.get("penalty", "l2")
-        return params
+        return _logistic_regression_params(params, "l2")
 
     def __init__(self, task="binary", **config):
         super().__init__(task, **config)
@@ -2308,11 +2366,9 @@ class SVCEstimator(SKLearnEstimator):
 
     def __init__(self, task="binary", **config):
         super().__init__(task, **config)
-        self.params.update(
-            {
-                "random_state": config.get("random_seed", 10242048),
-            }
-        )
+        random_seed = self.params.pop("random_seed", config.get("random_seed", 10242048))
+        if "random_state" not in self.params:
+            self.params["random_state"] = random_seed
         assert self._task.is_classification(), "LinearSVC for classification task only"
         self.estimator_class = LinearSVC
 
@@ -2390,7 +2446,7 @@ class SGDEstimator(SKLearnEstimator):
     def search_space(cls, task, **params):
         if task.is_classification():
             loss_func_space = [
-                "log_loss" if SKLEARN_VERSION >= "1.1" else "log",
+                "log_loss" if _SKLEARN_RELEASE >= (1, 1) else "log",
                 "modified_huber",
             ]
             eps_init = 0.1
@@ -2444,7 +2500,7 @@ class SGDEstimator(SKLearnEstimator):
         params["loss"] = params.get("loss", None)
         if params["loss"] is None:
             if self._task.is_classification():
-                params["loss"] = "log_loss" if SKLEARN_VERSION >= "1.1" else "log"
+                params["loss"] = "log_loss" if _SKLEARN_RELEASE >= (1, 1) else "log"
             else:
                 params["loss"] = "squared_error"
         if not self._task.is_classification() and "n_jobs" in params:

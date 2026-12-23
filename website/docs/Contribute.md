@@ -62,10 +62,14 @@ There is currently no formal reviewer solicitation process. Current reviewers id
 
 ```bash
 git clone https://github.com/microsoft/FLAML.git
-pip install -e ".[notebook]"
+cd FLAML
+python -m pip install -e ".[automl,notebook]"
+python -m pip install pre-commit
 ```
 
-In case the `pip install` command fails, try escaping the brackets such as `pip install -e .\[notebook\]`.
+The `automl` extra installs the dependencies for developing AutoML estimators;
+`notebook` adds Jupyter for running the examples. For tuning-only development,
+you can install the base package with `python -m pip install -e .` instead.
 
 ### Docker
 
@@ -91,12 +95,36 @@ Run `pre-commit install` to install pre-commit into your git hooks. Before you c
 Any code you commit should not decrease coverage. To run all unit tests, install the [test] option under FLAML/:
 
 ```bash
-pip install -e."[test]"
+python -m pip install -e ".[test]"
 coverage run -m pytest test
+coverage combine
 ```
 
 Then you can see the coverage report by
 `coverage report -m` or `coverage html`.
+
+The notebook smoke tests use the existing 122 KB classification fixture in
+`test/pipeline_tuning_example/data/data.csv`, resolved relative to the test file.
+They still fit real models and verify predictions and model reloads without
+depending on a live data service. Keep small, redistributable fixtures in the
+repository rather than downloading them during ordinary CI.
+
+The Spark notebook and exception tests similarly use the existing 367 KB
+California housing cache, with downloads disabled. The Spark parallel-training
+smoke test reuses the classification fixture and requires a trained model;
+data errors or missing models no longer silently pass that test. The notebook keeps its
+original live-data default outside the test harness; `FLAML_TEST_DATA_HOME`
+explicitly selects the offline cache. Its models, logs, and published custom
+learner are isolated from the checkout. Spark CI retains executed notebooks
+and logs failures immediately so a later job timeout cannot hide an earlier
+test failure.
+
+To run the retained live OpenML integrations, set `FLAML_RUN_OPENML_LIVE=1`
+before test collection and select the `live_openml` pytest marker. These checks
+use the original OpenML dataset and task, including the Spark notebook and parallel-training test when
+Spark is available; TLS and response validation remain enabled.
+In this opt-in mode, the Spark notebook propagates OpenML loader errors rather
+than using its normal interactive California housing fallback.
 
 ### Documentation
 
