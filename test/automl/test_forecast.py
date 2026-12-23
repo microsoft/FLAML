@@ -3,6 +3,7 @@ import os
 import sys
 from importlib.metadata import PackageNotFoundError, version
 from test._artifact_paths import artifact_path
+from test.conftest import available_estimators
 from unittest.mock import Mock
 
 import numpy as np
@@ -115,7 +116,7 @@ def test_models(budget=3):
 
     task = TimeSeriesTask("ts_forecast")
 
-    for est in task.estimators.keys():
+    for est in available_estimators(*task.estimators):
         if est == "tft":
             continue  # TFT is covered by its own test
         automl = AutoML()
