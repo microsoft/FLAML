@@ -56,7 +56,6 @@ def _ignore_expected_statsmodels_warnings():
         "No frequency information was provided",
         "(Maximum Likelihood o|O)ptimization failed to converge",
         "Too few observations to estimate starting parameters",
-        "Non-(stationary|invertible) starting",
     ):
         warnings.filterwarnings("ignore", message=message)
 

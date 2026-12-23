@@ -28,6 +28,14 @@ def _can_import(module_name):
 # ---------------------------------------------------------------------------
 
 
+EXPECTED_STATSMODELS_WARNINGS = [
+    "No frequency information was provided, so inferred frequency D will be used.",
+    "Maximum Likelihood optimization failed to converge. Check mle_retvals",
+    "Optimization failed to converge. Check mle_retvals.",
+    "Too few observations to estimate starting parameters for ARMA.",
+]
+
+
 def _make_daily_df(n=60, n_targets=1, extra_float_col=False, extra_cat_col=False):
     """Return a DataFrame with a daily datetime column and target(s)."""
     dates = pd.date_range("2020-01-01", periods=n, freq="D")
@@ -470,13 +478,35 @@ class TestDataTransformerTS:
             warnings.simplefilter("always")
             estimator.fit(dataset, dataset.y_train)
             transformer.transform(pd.DataFrame({"date": dates[:1], "promo": ["maybe"]}))
-            # Raised as if by statsmodels: an expected message stays hidden, any other one is shown
-            for message in ("No frequency information was provided, so ...", "another diagnostic"):
+            for message in EXPECTED_STATSMODELS_WARNINGS:
                 warnings.warn_explicit(message, UserWarning, "model.py", 1, module="statsmodels.tsa.model")
+            other = {
+                "Non-stationary starting autoregressive parameters found.": "statsmodels.tsa.model",
+                "another library": "another_library",
+            }
+            for message, module in other.items():
+                warnings.warn_explicit(message, UserWarning, "model.py", 1, module=module)
         messages = [str(w.message) for w in caught]
         assert len([m for m in messages if "unseen at fit time" in m]) == 1
-        assert "another diagnostic" in messages
-        assert not [m for m in messages if "No frequency information" in m]
+        assert not set(EXPECTED_STATSMODELS_WARNINGS) & set(messages)
+        assert set(other) <= set(messages)
+
+    def test_tft_hides_only_expected_lightning_warnings(self):
+        from flaml.automl.time_series.tft import _ignore_expected_lightning_warnings
+
+        expected = [
+            "Attribute 'loss' is an instance of `nn.Module` and is already saved during checkpointing.",
+            "The 'val_dataloader' does not have many workers which may be a bottleneck.",
+            "The number of training batches (2) is smaller than the logging interval Trainer(log_every_n_steps=50).",
+            "`isinstance(treespec, LeafSpec)` is deprecated, use `isinstance(treespec, TreeSpec)`",
+        ]
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            _ignore_expected_lightning_warnings()
+            for message in expected + ["another diagnostic"]:
+                warnings.warn_explicit(message, UserWarning, "trainer.py", 1, module="lightning.pytorch.trainer")
+            warnings.warn_explicit("another library", UserWarning, "model.py", 1, module="another_library")
+        assert [str(w.message) for w in caught] == ["another diagnostic", "another library"]
 
     @pytest.mark.skipif(not _can_import("statsmodels"), reason="statsmodels not installed")
     def test_unseen_category_warns_after_overlapping_fits(self):
