@@ -938,8 +938,13 @@ class TS_SKLearn(TimeSeriesEstimator):
                 requested_dates = pd.DatetimeIndex(pd.to_datetime(X[self.time_col]))
             elif isinstance(X.index, pd.DatetimeIndex):
                 requested_dates = X.index
-            if requested_dates is not None and not requested_dates.is_monotonic_increasing:
-                order = requested_dates.argsort(kind="stable")
+            descending = self.frequency is not None and pd.tseries.frequencies.to_offset(self.frequency).n < 0
+            if requested_dates is not None and not (
+                requested_dates.is_monotonic_decreasing if descending else requested_dates.is_monotonic_increasing
+            ):
+                order = (
+                    pd.Series(requested_dates).sort_values(ascending=not descending, kind="mergesort").index.to_numpy()
+                )
                 X = X.iloc[order]
                 restore_order = order.argsort()
 

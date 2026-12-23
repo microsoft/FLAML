@@ -865,6 +865,24 @@ def test_predict_permuted_lgbm_datetime_index_restores_order():
     np.testing.assert_allclose(p_perm, p_ord[[2, 0, 1]])
 
 
+@pytest.mark.parametrize("order", [[0, 1, 2], [2, 0, 1], [2, 1, 0]])
+def test_sklearn_forecaster_pairs_steps_with_descending_dates(order):
+    from flaml.automl.time_series.ts_model import TS_SKLearn
+
+    training = pd.date_range("2028-01-24", periods=5, freq="-1D")
+    dates = pd.date_range("2028-01-19", periods=3, freq="-1D", name="ds")
+    estimator = TS_SKLearn(monthly_fourier_degree=0)
+    estimator.frequency = pd.infer_freq(training)
+    estimator.time_col = "ds"
+    estimator.regressors = []
+    estimator.target_names = ["y"]
+    estimator._model = SimpleNamespace(predict=lambda frame: pd.Series([10, 20, 30], index=frame.index))
+
+    expected = pd.Series([10, 20, 30], index=dates, name="y").iloc[order]
+    request = pd.DataFrame({"ds": expected.index}, index=expected.index)
+    pd.testing.assert_series_equal(estimator.predict(request), expected)
+
+
 @pytest.mark.parametrize("offsets", [[2, 0, 1], [1, 0, 1]])
 def test_sklearn_forecaster_restores_rows_and_index_after_sorting(offsets):
     from flaml.automl.time_series.ts_model import TS_SKLearn
