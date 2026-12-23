@@ -765,6 +765,26 @@ def test_numpy_float_is_compared_in_its_precision():
     assert satisfies_metric_constraints({"m": value}, [constraint]) == holds
 
 
+@pytest.mark.parametrize(
+    "value, sign, threshold",
+    [
+        (np.float32(2**60), ">=", np.int64(2**60 + 1)),
+        (np.float32(2**60), ">=", 2**60 + 1),
+        (np.uint64(2**60 + 1), "<=", np.float32(2**60)),
+        (np.float16(2048), ">=", 2049),
+    ],
+)
+def test_numpy_float_is_compared_exactly_with_an_integer(value, sign, threshold):
+    # NumPy would round the integer to the float, so that the constraint holds
+    from flaml.automl.state import satisfies_metric_constraints
+    from flaml.tune.searcher.blendsearch import CFO
+
+    constraint = ("m", sign, threshold)
+    searcher = CFO(metric="loss", mode="min", space={"x": tune.uniform(-5, 5)}, metric_constraints=[constraint])
+    assert searcher._constraint_violation(value, sign, threshold) == 1
+    assert not satisfies_metric_constraints({"m": value}, [constraint])
+
+
 def _penalized_losses(values):
     # the penalized losses of trials with a loss of 1 and these values of m, under the constraint m <= 0
     from flaml.tune.searcher.blendsearch import CFO

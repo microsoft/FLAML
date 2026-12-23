@@ -4,7 +4,7 @@ import math
 import sys
 from decimal import Decimal
 from fractions import Fraction
-from numbers import Number, Rational
+from numbers import Number, Rational, Real
 
 import numpy as np
 
@@ -84,6 +84,8 @@ def _to_exact(value):
             return Fraction(value)
         # float() raises for a signaling NaN
         return math.nan if value.is_nan() else float(value)
+    if isinstance(value, Real) and not isinstance(value, (float, Rational)):
+        return float(value)  # a number type of another library
     return value
 
 
@@ -94,12 +96,10 @@ def _compare(operation, left, right):
     so np.float32(0.9) >= 0.9 holds. A NaN compares as False, also with a Decimal, which would raise
     InvalidOperation. Values that can't be compared at all raise TypeError or ValueError.
     """
-    # NumPy would also round 1e300 to inf, so an infinite value is compared in Python
-    if any(isinstance(number, (np.float16, np.float32)) and np.isfinite(number) for number in (left, right)):
-        try:
+    for number, other in ((left, right), (right, left)):
+        # NumPy would also round an integer, and 1e300 to inf, so an infinite value is compared in Python
+        if isinstance(number, (np.float16, np.float32)) and type(other) is float and np.isfinite(number):
             return bool(operation(left, right))
-        except (ArithmeticError, TypeError):
-            pass  # e.g. for a Fraction or an int beyond the float range, which compare with a Python float
     try:
         return bool(operation(_to_python_number(left), _to_python_number(right)))
     except ArithmeticError:
@@ -115,12 +115,18 @@ def _minimized_objectives(result, objectives):
     }
 
 
-def _lexico_bound(best, metric, mode, objectives):
-    """The largest value of the minimized ``metric`` that still counts as good as ``best``.
+def _is_float(value):
+    """Whether a float holds the number ``value`` exactly, whatever its type."""
+    return isinstance(value, float) or value == _to_float(value)
 
-    For a float, it is computed with floats. For a score that can have more digits than a float, such as a
-    Decimal, it is exact: a rounded bound could exclude ``best`` itself, or include a worse score although
-    the tolerance is 0.
+
+def _lexico_bounds(best, metric, mode, objectives):
+    """The largest values of the minimized ``metric`` that still count as good as ``best``.
+
+    They depend on the number only, so 1, 1.0 and Decimal("1") have the same ones. The first is for a score
+    that a float holds. It is the sum of floats, where 0.4 is within 0.3 of 0.1. The second is for any other
+    score. It is exact, with 0.2 as 1/5, so that Decimal("1.2") is within 0.2 of 1. Both are exact if no
+    float holds ``best``, and for integers with an int tolerance, since a float would round a large sum.
     """
     tolerance = _to_exact(objectives["tolerances"][metric])
     relative = isinstance(tolerance, str)
@@ -128,13 +134,21 @@ def _lexico_bound(best, metric, mode, objectives):
         if not tolerance.endswith("%"):
             raise ValueError(f"String tolerance of {metric} should use % as the suffix.")
         tolerance = float(tolerance[:-1])
-    if isinstance(best, Fraction) or (isinstance(best, int) and abs(best) > 2**53):
-        # 0.3 counts as 3/10, not as the slightly smaller float, so that Decimal("0.4") is within 0.3 of 0.1
-        tolerance = Fraction(str(tolerance)) if _is_finite(tolerance) else tolerance
-    if relative:
-        tolerance = abs(best) * tolerance / 100 if _is_finite(best) else 0
     target = _to_exact(objectives["targets"][metric])
-    return max(best + tolerance if _is_finite(tolerance) else tolerance, -target if mode == "max" else target)
+    target = -target if mode == "max" else target
+    if not (_is_finite(best) and _is_finite(tolerance)):
+        return (max(best if _is_finite(tolerance) else tolerance, target),) * 2
+
+    def add_tolerance(best, tolerance):
+        return best + (abs(best) * tolerance / 100 if relative else tolerance)
+
+    exact = add_tolerance(Fraction(best), Fraction(tolerance if isinstance(tolerance, Rational) else str(tolerance)))
+    is_rounded = _is_float(best) and (isinstance(tolerance, float) or exact.denominator > 1)
+    return max(add_tolerance(float(best), _to_float(tolerance)) if is_rounded else exact, target), max(exact, target)
+
+
+def _is_within(value, bounds):
+    return value <= bounds[0] or (not _is_float(value) and value <= bounds[1])
 
 
 def _lexico_feasible(histories, objectives):
@@ -147,8 +161,8 @@ def _lexico_feasible(histories, objectives):
         values = [(index, histories[metric][index]) for index in feasible]
         # like np.min, a NaN if there is one
         best[metric] = min((value for _, value in values), key=lambda value: (value == value, value))
-        bound = _lexico_bound(best[metric], metric, mode, objectives)
-        feasible = [index for index, value in values if value <= bound]
+        bounds = _lexico_bounds(best[metric], metric, mode, objectives)
+        feasible = [index for index, value in values if _is_within(value, bounds)]
     return feasible, best
 
 
@@ -156,8 +170,8 @@ def _lexico_better(candidate, incumbent, objectives, best):
     for metric, mode in zip(objectives["metrics"], objectives["modes"]):
         if metric not in best:
             return False
-        bound = _lexico_bound(best[metric], metric, mode, objectives)
-        if candidate[metric] <= bound and incumbent[metric] <= bound:
+        bounds = _lexico_bounds(best[metric], metric, mode, objectives)
+        if _is_within(candidate[metric], bounds) and _is_within(incumbent[metric], bounds):
             continue
         return candidate[metric] < incumbent[metric]
     metrics = objectives["metrics"]

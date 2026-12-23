@@ -2,6 +2,7 @@
 
 from decimal import Decimal
 from fractions import Fraction
+from itertools import permutations
 
 import numpy as np
 import pytest
@@ -555,6 +556,27 @@ def test_lexicographic_tolerance_of_exact_scores(number, score, tolerance, tie):
     assert _lexicographic_best([number(score), number("0.1")], tolerance) == (0 if tie else 1)
 
 
+@pytest.mark.parametrize("mode", ["min", "max"])
+@pytest.mark.parametrize("tolerance", [0.2, "20%", Decimal("0.2")])
+@pytest.mark.parametrize(
+    "one", [1, 1.0, np.float32(1), np.longdouble(1), Fraction(1)], ids=lambda one: type(one).__name__
+)
+def test_lexicographic_best_does_not_depend_on_the_order_of_equal_scores(one, tolerance, mode):
+    from flaml.tune._objectives import _lexico_best_index
+
+    objectives = {
+        "metrics": ["score", "cost"],
+        "modes": [mode, "min"],
+        "tolerances": {"score": tolerance, "cost": 0},
+        "targets": {"score": -float("inf") if mode == "min" else float("inf"), "cost": -float("inf")},
+    }
+    # the last two are equal, and 1.2 is within the tolerance of both
+    scores = [(Decimal("1.2"), 0), (one, 1), (Decimal(1), 2)]
+    for order in permutations(scores):
+        results = [{"score": score if mode == "min" else -score, "cost": cost} for score, cost in order]
+        assert results[_lexico_best_index(results, objectives)]["cost"] == 0
+
+
 def test_lexicographic_tolerance_of_ints():
     # an int that a float can hold is one, so 1.1 is within 0.1 of 1, although it is slightly more than 11/10
     assert _lexicographic_best([1.1, 1], 0.1) == 0
@@ -562,6 +584,10 @@ def test_lexicographic_tolerance_of_ints():
     assert _lexicographic_best([10**400 + 1, 10**400], 1) == 0
     assert _lexicographic_best([10**400 + 2, 10**400], 1) == 1
     assert _lexicographic_best([10**400 + 2, 10**400], float("inf")) == 0
+    # a float holds these scores too, but it would round the sum of 2**60 and 200 up to 2**60 + 256
+    for number in (int, float, Decimal, Fraction):
+        assert _lexicographic_best([number(2**60 + 256), 2**60], 200) == 1
+        assert _lexicographic_best([number(2**60 + 256), 2**60], 256) == 0
 
 
 @pytest.mark.parametrize("nan", [float("nan"), Decimal("NaN"), Decimal("sNaN"), np.longdouble("nan")])
