@@ -1,9 +1,7 @@
-import functools
 import logging
 import math
 import os
 import time
-import warnings
 from datetime import datetime
 from typing import List, Optional, Union
 
@@ -45,18 +43,6 @@ from flaml.automl.time_series.ts_data import (
     enrich_dataset,
     normalize_ts_data,
 )
-
-
-def ignore_warnings_during(func):
-    """Ignore warnings while `func` runs, then restore the caller's warning filters."""
-
-    @functools.wraps(func)
-    def wrapper(*args, **kwargs):
-        with warnings.catch_warnings():
-            warnings.simplefilter("ignore")
-            return func(*args, **kwargs)
-
-    return wrapper
 
 
 class TimeSeriesEstimator(SKLearnEstimator):
@@ -540,11 +526,13 @@ class ARIMA(StatsModelsEstimator):
         train_df = train_df.drop(TS_TIMESTAMP_COL, axis=1)
         return train_df
 
-    @ignore_warnings_during
     def fit(self, X_train, y_train=None, budget=None, **kwargs):
+        import warnings
+
         super().fit(X_train, y_train, budget=budget, **kwargs)
         X_train = self.enrich(X_train, remove_constants=True)
 
+        warnings.filterwarnings("ignore", module="statsmodels")
         from statsmodels.tsa.arima.model import ARIMA as ARIMA_estimator
 
         current_time = time.time()
@@ -638,11 +626,13 @@ class SARIMAX(StatsModelsEstimator):
         }
         return space
 
-    @ignore_warnings_during
     def fit(self, X_train, y_train=None, budget=None, **kwargs):
+        import warnings
+
         super().fit(X_train, y_train, budget=budget, **kwargs)
         X_train = self.enrich(X_train)
 
+        warnings.filterwarnings("ignore", module="statsmodels")
         from statsmodels.tsa.statespace.sarimax import SARIMAX as SARIMAX_estimator
 
         current_time = time.time()
@@ -719,8 +709,10 @@ class HoltWinters(StatsModelsEstimator):
         }
         return space
 
-    @ignore_warnings_during
     def fit(self, X_train, y_train, budget=None, free_mem_ratio=0, **kwargs):
+        import warnings
+
+        warnings.filterwarnings("ignore", module="statsmodels")
         from statsmodels.tsa.holtwinters import (
             ExponentialSmoothing as HWExponentialSmoothing,
         )
@@ -813,8 +805,10 @@ class SimpleForecaster(StatsModelsEstimator):
         train_df = self._preprocess(train_df)
         return train_df, target_col
 
-    @ignore_warnings_during
     def fit(self, X_train, y_train=None, budget=None, **kwargs):
+        import warnings
+
+        warnings.filterwarnings("ignore", module="statsmodels")
         from statsmodels.tsa.holtwinters import SimpleExpSmoothing
 
         self.season = self.params.get("season", 1)
@@ -883,7 +877,6 @@ class Naive(SimpleForecaster):
 
 
 class SeasonalAverage(SimpleForecaster):
-    @ignore_warnings_during
     def fit(self, X_train, y_train=None, budget=None, **kwargs):
         from statsmodels.tsa.ar_model import AutoReg, ar_select_order
 
@@ -909,7 +902,6 @@ class Average(SimpleForecaster):
     def _search_space(cls, data: TimeSeriesDataset, task: Task, pred_horizon: int, **params):
         return {}
 
-    @ignore_warnings_during
     def fit(self, X_train, y_train=None, budget=None, **kwargs):
         from statsmodels.tsa.ar_model import AutoReg
 

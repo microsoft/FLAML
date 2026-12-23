@@ -6,6 +6,7 @@
 """
 
 import math
+import threading
 import warnings
 from unittest.mock import MagicMock, patch
 
@@ -468,6 +469,43 @@ class TestDataTransformerTS:
         with warnings.catch_warnings(record=True) as caught:
             warnings.simplefilter("always")
             estimator.fit(dataset, dataset.y_train)
+            transformer.transform(pd.DataFrame({"date": dates[:1], "promo": ["maybe"]}))
+        assert len([w for w in caught if "unseen at fit time" in str(w.message)]) == 1
+
+    @pytest.mark.skipif(not _can_import("statsmodels"), reason="statsmodels not installed")
+    def test_unseen_category_warns_after_overlapping_fits(self):
+        """Fit A starts, fit B starts, A returns, B returns: the warning must still be visible."""
+        from flaml.automl.time_series.ts_data import DataTransformerTS
+        from flaml.automl.time_series.ts_model import Naive
+
+        dates = pd.date_range("2020-01-01", periods=6, freq="D")
+        transformer = DataTransformerTS("date", "target")
+        transformer.fit(pd.DataFrame({"date": dates, "promo": ["no", "yes"] * 3}))
+        dataset = _make_ts_dataset(n=60, test_len=10)
+        fit_a, fit_b = Naive(task="ts_forecast"), Naive(task="ts_forecast")
+        b_started, a_returned = threading.Event(), threading.Event()
+        thread_b = threading.Thread(target=fit_b.fit, args=(dataset, dataset.y_train), daemon=True)
+        preprocess_a, preprocess_b = fit_a.joint_preprocess, fit_b.joint_preprocess
+
+        def start_b_inside_a(*args):
+            thread_b.start()
+            assert b_started.wait(30)
+            return preprocess_a(*args)
+
+        def hold_b_until_a_returns(*args):
+            b_started.set()
+            assert a_returned.wait(30)
+            return preprocess_b(*args)
+
+        fit_a.joint_preprocess, fit_b.joint_preprocess = start_b_inside_a, hold_b_until_a_returns
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            try:
+                fit_a.fit(dataset, dataset.y_train)
+            finally:
+                a_returned.set()
+            thread_b.join(30)
+            assert fit_b._model is not None
             transformer.transform(pd.DataFrame({"date": dates[:1], "promo": ["maybe"]}))
         assert len([w for w in caught if "unseen at fit time" in str(w.message)]) == 1
 
