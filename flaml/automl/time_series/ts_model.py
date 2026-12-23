@@ -109,6 +109,12 @@ class TimeSeriesEstimator(SKLearnEstimator):
         targets = getattr(self, "target_names", None) or ()
         return [self.time_col, *([targets] if isinstance(targets, str) else targets), *regressors]
 
+    def _training_regressors(self, X):
+        # the regressors given for training, without the calendar features that enrichment adds
+        targets = getattr(self, "target_names", None) or ()
+        others = {self.time_col, *([targets] if isinstance(targets, str) else targets)}
+        return [column for column in self._training_input_columns(X) or () if column not in others]
+
     def _trained_feature_columns(self):
         # the feature columns the fitted model takes, which enrichment must produce
         return [*(getattr(self, "regressors", None) or ()), *(getattr(self, "feature_cols", None) or ())]
@@ -454,7 +460,7 @@ class StatsModelsEstimator(TimeSeriesEstimator):
                         "Prediction timestamps must be unique, increasing, and aligned with the training frequency."
                     )
                 if exog is not None and len(forecast_dates) != len(requested_dates):
-                    if self.user_regressors:
+                    if self._training_regressors(X):
                         raise ValueError(
                             "Exogenous values are required for every period between the training data and requested predictions."
                         )

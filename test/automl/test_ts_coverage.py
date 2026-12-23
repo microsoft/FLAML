@@ -900,6 +900,45 @@ class TestSARIMAX:
         not _can_import("statsmodels"),
         reason="statsmodels not installed",
     )
+    @pytest.mark.parametrize("regressors", [[], ["price"]], ids=["calendar_only", "user_regressor"])
+    @pytest.mark.parametrize(
+        "fourier_time_features, missing",
+        [
+            (0, ()),
+            (0, ("_input_columns",)),
+            (0, ("_input_columns", "user_regressors")),
+            (1, ()),
+            (1, ("_input_columns", "user_regressors")),
+            # no earlier version generated raw calendar values, so this one can only be a Fourier model
+            (1, ("_input_columns", "user_regressors", "X_train")),
+        ],
+    )
+    def test_saved_model_forecasts_after_a_gap(self, fourier_time_features, regressors, missing):
+        # calendar features are generated for the days in between, but the user's regressor isn't known there
+        from flaml.automl.time_series.ts_data import TimeSeriesDataset
+        from flaml.automl.time_series.ts_model import ARIMA
+
+        rng = np.random.default_rng(0)
+        df = pd.DataFrame({"date": pd.date_range("2024-01-01", periods=70, freq="D"), "y": rng.normal(size=70)})
+        df = df.assign(**{column: rng.normal(size=70) for column in regressors})
+        params = dict(p=1, d=0, q=0, monthly_fourier_degree=0, fourier_time_features=fourier_time_features)
+        est = ARIMA(task="ts_forecast", **params)
+        est.fit(TimeSeriesDataset(df.iloc[:60], "date", "y"), budget=10)
+        assert set(est.regressors) > set(regressors)
+        for attribute in missing:
+            delattr(est, attribute)
+        future = df.iloc[60:].drop(columns="y")
+        expected = est.predict(future).to_numpy()
+        if regressors:
+            with pytest.raises(ValueError, match="Exogenous values are required for every period"):
+                est.predict(future.iloc[4:7])
+        else:
+            assert np.allclose(est.predict(future.iloc[4:7]), expected[4:7])
+
+    @pytest.mark.skipif(
+        not _can_import("statsmodels"),
+        reason="statsmodels not installed",
+    )
     def test_non_fourier_calendar_features_keep_an_intercept(self):
         # the cosines of whole turns used to be a constant regressor; the raw calendar values aren't
         from flaml.automl.time_series.ts_data import TimeSeriesDataset
