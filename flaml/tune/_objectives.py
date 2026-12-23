@@ -23,8 +23,10 @@ def _scalar(value):
     """``value``, or its ``.item()`` if it is a 0-d array."""
     if getattr(value, "shape", None) == () and hasattr(value, "item"):
         value = value.item()
-        # np.longdouble has no Python type, and can't be compared with a Decimal or a Fraction
-        return float(value) if isinstance(value, np.longdouble) else value
+        if isinstance(value, np.longdouble):
+            # it has no Python type and can't be compared with a Decimal or a Fraction, but on some
+            # platforms it has more digits than a float, which only a Fraction keeps
+            return Fraction(*value.as_integer_ratio()) if np.isfinite(value) else float(value)
     return value
 
 

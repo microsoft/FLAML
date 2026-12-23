@@ -197,17 +197,19 @@ class BlendSearch(Searcher):
             self._evaluated_points = points_to_evaluate[:n]
             new_points_to_evaluate = points_to_evaluate[n:]
             self._all_rewards = evaluated_rewards
+            # a point without a finite reward failed, so it is no start point, whatever the constraints say
+            evaluated = [(i, r) for i, r in enumerate(evaluated_rewards) if FLOW2._valid_objective(r)]
             # how much each reward violates the constraints on the metric itself; it can't show the other ones
             violations = [
                 sum(max(v or 0, 0) for v in _metric_constraint_violations({metric: r}, metric_constraints or ()))
-                for r in evaluated_rewards
+                for _, r in evaluated
             ]
             # the best reward that satisfies them, or that violates them the least if none does
-            smallest = min(violations)
-            candidates = [r for r, violation in zip(evaluated_rewards, violations) if violation == smallest]
-            best = max(candidates) if mode == "max" else min(candidates)
+            smallest = min(violations, default=None)
+            candidates = [r for (_, r), violation in zip(evaluated, violations) if violation == smallest]
+            best = (max if mode == "max" else min)(candidates, default=None)
             # only keep the best points as start points
-            for i, r in enumerate(evaluated_rewards):
+            for i, r in evaluated:
                 if r == best:
                     p = points_to_evaluate[i]
                     self._points_to_evaluate.append(p)

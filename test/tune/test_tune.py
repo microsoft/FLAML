@@ -647,6 +647,15 @@ def test_evaluated_reward_that_does_not_prove_the_metric_constraints(reward, con
         ("min", [0.8, 0.1], [("precision", ">=", 0.5)], 1),
         ("min", [0.8, 0.1, 0.6], [("loss", ">=", 0.5), ("precision", ">=", 0.5)], 2),
         ("min", [0.8, 0.1], None, 1),
+        # the reward of a failed trial satisfies the constraint, but its point is no start point
+        ("min", [0.1, math.inf], [("loss", ">=", 0.5)], 0),
+        ("max", [0.9, -math.inf], [("loss", "<=", 0.5)], 0),
+        ("min", [math.inf, 0.1, 0.4], [("loss", ">=", 0.5)], 2),
+        ("min", [math.nan, 0.8], [("loss", ">=", 0.5)], 1),
+        # nor when it is better than any finite reward
+        ("min", [0.4, -math.inf], [("loss", "<=", 0.5)], 0),
+        ("max", [math.inf, 0.6], None, 1),
+        ("min", [math.nan, 0.8, 0.1], None, 2),
     ],
 )
 def test_search_starts_from_the_best_feasible_reward(searcher, mode, rewards, constraints, start):
@@ -670,6 +679,36 @@ def test_search_starts_from_the_best_feasible_reward(searcher, mode, rewards, co
     violated = constraints is not None and not holds and len(constraints) == 1 and constraints[0][0] == "loss"
     # only the reward of a point that violates a constraint is penalized
     assert (search.metric_target == rewards[start]) == (not violated)
+
+
+@pytest.mark.parametrize("searcher", ["CFO", "BlendSearch"])
+@pytest.mark.parametrize("new_points", [[], [{"x": 0.6}]], ids=["evaluated_points", "new_point"])
+@pytest.mark.parametrize(
+    "mode, rewards, constraints",
+    [
+        ("min", [math.inf, math.inf], [("loss", ">=", 0.5)]),
+        ("max", [-math.inf, -math.inf], [("loss", "<=", 0.5)]),
+        ("min", [math.inf, math.nan], [("loss", "<=", 0.5)]),
+        ("min", [math.nan, math.inf], None),
+        ("max", [-math.inf], None),
+    ],
+)
+def test_search_does_not_start_from_failed_rewards(searcher, mode, rewards, constraints, new_points):
+    from flaml import BlendSearch, tune
+
+    search = {"CFO": CFO, "BlendSearch": BlendSearch}[searcher](
+        metric="loss",
+        mode=mode,
+        space={"x": tune.uniform(0, 1)},
+        low_cost_partial_config={"x": 0.3},
+        points_to_evaluate=[{"x": 0.2}, {"x": 0.8}][: len(rewards)] + new_points,
+        evaluated_rewards=rewards,
+        metric_constraints=constraints,
+    )
+    # no result or local search comes from the failed points
+    assert not search._result
+    assert len(search._search_thread_pool) == 1
+    assert search.suggest("t1") == (new_points or [{"x": 0.3}])[0]
 
 
 def test_evaluated_reward_is_kept_when_the_metric_is_the_cost():
@@ -752,6 +791,9 @@ def test_metric_constraint_violations_of_special_values():
     assert _metric_constraint_violations({"p": n}, [("p", "<=", -n)]) == [float("inf")]
     # NumPy's extended float has no Python type
     assert _metric_constraint_violations({"p": np.longdouble(1)}, [("p", "<=", Decimal("0.5"))]) == [0.5]
+    assert _metric_constraint_violations({"p": np.longdouble("inf")}, [("p", "<=", Fraction(1, 2))]) == [float("inf")]
+    assert _metric_constraint_violations({"p": np.longdouble("nan")}, [("p", "<=", 1)]) == [float("inf")]
+    assert _metric_constraint_violations({"p": 1}, [("p", "<=", np.longdouble("inf"))]) == [-float("inf")]
     # mixed Decimal and float
     assert _metric_constraint_violations({"p": Decimal("0")}, [("p", "<=", 0.5)]) == [-0.5]
     assert _metric_constraint_violations({"p": Decimal("1")}, [("p", "<=", 0.5)]) == [0.5]
@@ -772,6 +814,36 @@ def test_metric_constraint_violations_of_special_values():
     # a reported signaling NaN is infeasible, not an invalid constraint
     assert _metric_constraint_violations({"p": Decimal("sNaN")}, [("p", ">=", 0)]) == [float("inf")]
     assert _metric_constraint_violations({"p": 0}, [("p", "<=", huge)]) == [-float("inf")]
+
+
+@pytest.mark.skipif(
+    np.finfo(np.longdouble).nmant <= np.finfo(float).nmant, reason="np.longdouble is as precise as a float"
+)
+@pytest.mark.parametrize("bound", [1, 1.0, Decimal(1), Fraction(1), np.longdouble(1), np.array(np.longdouble(1))])
+def test_constraint_violation_keeps_the_digits_of_longdouble(bound):
+    from flaml import tune
+    from flaml.tune._objectives import _metric_constraint_violations
+
+    # as a float, it would be 1.0
+    above = np.longdouble(1) + np.longdouble(2) ** -60
+    for value, sign, threshold in ((above, "<=", bound), (bound, ">=", above)):
+        constraints = [("p", sign, threshold)]
+        assert _metric_constraint_violations({"p": value}, constraints) == [2.0**-60]
+        searcher = CFO(metric="loss", mode="min", space={"x": tune.uniform(0, 1)}, metric_constraints=constraints)
+        searcher.on_trial_complete("t0", {"loss": 0.5, "p": value, "config": searcher.suggest("t0")})
+        assert not searcher._metric_constraint_satisfied
+        # the infeasible trial has the better loss
+        results = iter([{"loss": 0.1, "p": value}, {"loss": 0.2, "p": 1 if sign == "<=" else 2}])
+        analysis = tune.run(
+            lambda config: next(results),
+            config={"x": tune.uniform(0, 1)},
+            metric="loss",
+            mode="min",
+            metric_constraints=constraints,
+            num_samples=2,
+            verbose=0,
+        )
+        assert analysis.best_result["loss"] == 0.2
 
 
 def test_large_constraint_violation_is_not_penalized_more_than_a_missing_value():
