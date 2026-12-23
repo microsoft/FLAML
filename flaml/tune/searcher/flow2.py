@@ -129,11 +129,13 @@ class FLOW2(Searcher):
         if self.lexico_objectives is not None:
             if "modes" not in self.lexico_objectives.keys():
                 self.lexico_objectives["modes"] = ["min"] * len(self.lexico_objectives["metrics"])
+            tolerances = self.lexico_objectives.setdefault("tolerances", {})
+            targets = self.lexico_objectives.setdefault("targets", {})
             for t_metric, t_mode in zip(self.lexico_objectives["metrics"], self.lexico_objectives["modes"]):
-                if t_metric not in self.lexico_objectives["tolerances"].keys():
-                    self.lexico_objectives["tolerances"][t_metric] = 0
-                if t_metric not in self.lexico_objectives["targets"].keys():
-                    self.lexico_objectives["targets"][t_metric] = -float("inf") if t_mode == "min" else float("inf")
+                if t_metric not in tolerances:
+                    tolerances[t_metric] = 0
+                if t_metric not in targets:
+                    targets[t_metric] = -float("inf") if t_mode == "min" else float("inf")
         self.resource_multiple_factor = resource_multiple_factor or SAMPLE_MULTIPLY_FACTOR
         self.cost_attr = cost_attr
         self.max_resource = max_resource
