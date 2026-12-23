@@ -1001,10 +1001,20 @@ class TS_SKLearn(TimeSeriesEstimator):
                 X = data.train_data
 
         if self._model is not None:
+            # The horizon models consume regressors in chronological order, including recursive forecasts.
+            dates = X.get(self.time_col)
+            order = None
+            if not self._task.is_ts_forecastpanel() and dates is not None and not dates.is_monotonic_increasing:
+                order = dates.array.argsort(kind="stable")
+                X = X.iloc[order]
+
             X = X[self.regressors]
             # X = self.transform_X(X)
             X = self._preprocess(X)
             forecast = self._model.predict(X)
+            if order is not None:
+                # Restore request positions even when the caller's index has duplicate labels.
+                forecast = forecast.iloc[order.argsort()]
             if isinstance(forecast, Series):
                 forecast.name = self.target_names[0]
 

@@ -607,6 +607,22 @@ def test_forecast_explicit_validation_normalizes_timestamp_strings(featurization
     np.testing.assert_allclose(predictions[0], predictions[1])
 
 
+def test_sklearn_forecast_preserves_request_order_across_horizons():
+    dates = pd.date_range("2026-01-01", periods=65)
+    train = pd.DataFrame({"date": dates[:60], "feature": np.arange(60.0), "target": np.arange(60.0)})
+    future = pd.DataFrame(
+        {"date": dates[60:], "feature": [2.0, 30.0, 10.0, 20.0, 50.0]},
+        index=pd.Index([8, 3, 8, 2, 1], name="date"),
+    )
+    automl = AutoML(estimator_list=["rf"], max_iter=1, n_jobs=1, verbose=0, mlflow_logging=False)
+    automl.fit(dataframe=train, label="target", task="ts_forecast", period=3)
+
+    ordered = automl.predict(future)
+    assert ordered.nunique() > 1
+    order = [4, 0, 3, 1, 2]
+    pd.testing.assert_series_equal(automl.predict(future.iloc[order]), ordered.iloc[order])
+
+
 @pytest.mark.parametrize("period", [0, -1])
 def test_nonpositive_forecast_period_is_rejected_before_splitting(period):
     frame = pd.DataFrame({"date": pd.date_range("2026-01-01", periods=12), "target": np.arange(12.0)})
