@@ -1,6 +1,25 @@
 import pandas as pd
 
 
+def create_local_checkpoint(directory, num_labels):
+    """Build a tiny BERT checkpoint without accessing the model hub."""
+    from transformers import BertConfig, BertForSequenceClassification, BertTokenizerFast
+
+    vocabulary = ["[PAD]", "[UNK]", "[CLS]", "[SEP]", "[MASK]", "hello", "world", "good", "bad", "example"]
+    vocabulary.extend(f"unused{index}" for index in range(32 - len(vocabulary)))
+    (directory / "vocab.txt").write_text("\n".join(vocabulary) + "\n", encoding="utf-8")
+    BertTokenizerFast(vocab_file=str(directory / "vocab.txt")).save_pretrained(directory)
+    config = BertConfig(
+        vocab_size=32,
+        hidden_size=16,
+        num_hidden_layers=1,
+        num_attention_heads=2,
+        intermediate_size=32,
+        num_labels=num_labels,
+    )
+    BertForSequenceClassification(config).save_pretrained(directory)
+
+
 def get_toy_data_seqclassification():
     train_data = {
         "sentence1": [
