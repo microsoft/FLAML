@@ -11,6 +11,7 @@ from sklearn import config_context
 from sklearn.base import BaseEstimator, clone
 from sklearn.datasets import fetch_california_housing, load_breast_cancer, load_iris
 from sklearn.ensemble import BaggingClassifier
+from sklearn.ensemble import RandomForestClassifier as BaseRandomForestClassifier
 from sklearn.model_selection import GridSearchCV, train_test_split
 from sklearn.tree import DecisionTreeClassifier
 
@@ -260,13 +261,16 @@ def test_flamlized_clone_drops_earlier_suggestions(estimator_name):
 
 
 @needs_clone_hook
+@pytest.mark.parametrize("fit_first", [True, False])
 # lightgbm itself ignores an attribute set after set_params
 @pytest.mark.parametrize("estimator_name", ["RandomForestClassifier", "ExtraTreesClassifier", "XGBClassifier"])
-def test_flamlized_clone_keeps_changes_made_after_fit(estimator_name):
+def test_flamlized_clone_keeps_attribute_edits(estimator_name, fit_first):
     import flaml.default
 
     X, y = load_iris(return_X_y=True, as_frame=True)
-    estimator = getattr(flaml.default, estimator_name)(n_jobs=1).fit(X, y)
+    estimator = getattr(flaml.default, estimator_name)(n_jobs=1)
+    if fit_first:
+        estimator.fit(X, y)
     estimator.n_estimators = 3
     for model in (clone(estimator), clone(deepcopy(estimator))):
         assert model._params == {"n_jobs": 1, "n_estimators": 3}
@@ -274,37 +278,63 @@ def test_flamlized_clone_keeps_changes_made_after_fit(estimator_name):
     assert estimator.fit(X, y).n_estimators == 3
 
 
-@needs_clone_hook
-@pytest.mark.parametrize("container", [list, np.array])
-def test_flamlized_clone_keeps_in_place_edits(container):
+def _fit_with_suggested(**suggested):
     from flaml.default import RandomForestClassifier
 
-    X, y = load_breast_cancer(return_X_y=True, as_frame=True)
-    constraints = container([0] * X.shape[1])
-
-    class WithSuggestedConstraints(RandomForestClassifier):
+    class WithSuggested(RandomForestClassifier):
         def suggest_hyperparams(self, X, y):
             hyperparams, *rest = super().suggest_hyperparams(X, y)
-            return {"class_weight": {0: 1, 1: 1}, "monotonic_cst": constraints, **hyperparams}, *rest
+            return {**suggested, **hyperparams}, *rest
 
-    estimator = WithSuggestedConstraints(n_jobs=1).fit(X, y)
+    estimator = WithSuggested(n_jobs=1).fit(*load_breast_cancer(return_X_y=True, as_frame=True))
     assert clone(estimator)._params == {"n_jobs": 1}
+    return estimator
 
-    estimator.monotonic_cst[0] = 1
+
+@needs_clone_hook
+def test_flamlized_clone_keeps_in_place_edits():
+    estimator = _fit_with_suggested(class_weight={0: 1, 1: 1})
     estimator.class_weight[0] = 5
+    assert clone(estimator).class_weight == {0: 5, 1: 1}
+
+
+@needs_clone_hook
+@pytest.mark.skipif(
+    "monotonic_cst" not in BaseRandomForestClassifier().get_params(), reason="requires scikit-learn >= 1.4"
+)
+@pytest.mark.parametrize("container", [list, np.array])
+def test_flamlized_clone_keeps_in_place_edits_of_arrays(container):
+    n_features = load_breast_cancer().data.shape[1]
+    estimator = _fit_with_suggested(monotonic_cst=container([0] * n_features))
+    estimator.monotonic_cst[0] = 1
+    assert list(clone(estimator).monotonic_cst) == [1] + [0] * (n_features - 1)
+
+
+@needs_clone_hook
+def test_flamlized_clone_keeps_nested_changes_made_after_fit():
+    class WithSuggestedTree(flamlize_estimator(BaggingClassifier, "rf", "classification")):
+        def suggest_hyperparams(self, X, y):
+            self._feature_transformer = self._label_transformer = None
+            return {"estimator": DecisionTreeClassifier(), **self._params}, "rf", X, y
+
+    X, y = load_iris(return_X_y=True)
+    estimator = WithSuggestedTree(n_estimators=2).fit(X, y).set_params(estimator__max_depth=2)
     cloned = clone(estimator)
-    assert list(cloned.monotonic_cst) == [1] + [0] * (X.shape[1] - 1)
-    assert cloned.class_weight == {0: 5, 1: 1}
+    assert cloned.estimator.max_depth == 2
+    assert cloned.fit(X, y).estimator.max_depth == 2
 
 
 @flamlized_classifiers
 def test_flamlized_refit_drops_earlier_suggestions(estimator_name):
     import flaml.default
 
-    iris, cancer = load_iris(return_X_y=True, as_frame=True), load_breast_cancer(return_X_y=True, as_frame=True)
+    # xgboost >= 3.5 refuses to refit a model on another number of classes, so both are binary
+    X, y = load_iris(return_X_y=True, as_frame=True)
+    iris, cancer = (X[y > 0], y[y > 0]), load_breast_cancer(return_X_y=True, as_frame=True)
     estimator_class = getattr(flaml.default, estimator_name)
-    refitted = estimator_class(n_jobs=1).fit(*iris).fit(*cancer)
-    assert refitted.get_params() == estimator_class(n_jobs=1).fit(*cancer).get_params()
+    for first, second in [(iris, cancer), (cancer, iris)]:
+        refitted = estimator_class(n_jobs=1).fit(*first).fit(*second)
+        assert refitted.get_params() == estimator_class(n_jobs=1).fit(*second).get_params()
 
 
 def test_flamlized_xgb_refit_with_another_portfolio():

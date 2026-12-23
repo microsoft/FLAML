@@ -66,7 +66,7 @@ def flamlize_estimator(super_class, name: str, task: str, alternatives=None):
     class EstimatorClass(super_class):
         """**Enhanced with flaml's data-dependent default hyperparameter settings.**"""
 
-        # the params before and after the last fit, to tell its changes from the ones made by the user
+        # the params before and after the last fit (or at init), to tell its changes from the ones made by the user
         _params_before_fit = {}
         _params_after_fit = None
 
@@ -78,6 +78,12 @@ def flamlize_estimator(super_class, name: str, task: str, alternatives=None):
                 self._default_location = None
             self._params = params
             super().__init__(**params)
+            # compare with the params at init until the first fit, to notice the attributes edited before it
+            try:
+                self._params_before_fit = self._read_params()
+            except AttributeError:  # a subclass sets its own params after calling this
+                return
+            self._params_after_fit = _snapshot(self._params_before_fit)
 
         @wraps(super_class.set_params)
         def set_params(self, **params):
@@ -87,7 +93,10 @@ def flamlize_estimator(super_class, name: str, task: str, alternatives=None):
             # a nested key like estimator__max_depth changes the nested estimator, not a param of this one
             self._params = {**self._params, **{k: v for k, v in params.items() if "__" not in k}}
             if self._params_after_fit is not None:
-                self._params_after_fit = {k: v for k, v in self._params_after_fit.items() if k not in params}
+                # forget the snapshot of every param set here, the nested estimator included,
+                # so that it counts as changed by the user
+                changed = {k.split("__", 1)[0] for k in params}
+                self._params_after_fit = {k: v for k, v in self._params_after_fit.items() if k not in changed}
             return self
 
         def _read_params(self):
