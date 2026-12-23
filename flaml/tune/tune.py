@@ -283,10 +283,7 @@ class ExperimentAnalysis(EA):
             for index, trial in enumerate(trials)
             if trial.last_result
             and getattr(trial, "status", None) != Trial.ERROR
-            and all(
-                _is_valid_score(trial.last_result.get(metric), finite=filter_nan_and_inf, float_finite=True)
-                for metric in metrics
-            )
+            and all(_is_valid_score(trial.last_result.get(metric), finite=filter_nan_and_inf) for metric in metrics)
         }
         if not results:
             return None

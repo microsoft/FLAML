@@ -44,7 +44,7 @@ def test_average_avoids_numpy_scalar_overflow(value):
         ([Decimal("NaN"), 1.0], np.nan),
         ([10**400, 10**400], np.inf),
         # each fits in a float, but their sum doesn't
-        ([10**308, 10**308], np.inf),
+        ([10**308, 1e308], np.inf),
         ([Fraction(1, 2), np.longdouble(1.5)], 1.0),
     ],
     ids=[
@@ -69,6 +69,49 @@ def test_average_of_values_that_do_not_mix_with_floats(values, average):
         assert (analysis.get_best_trial(metric="latency", mode="min", scope=scope) is trial) == np.isfinite(average)
     # the reported value itself is kept
     assert trial.last_result["latency"] is values[-1]
+
+
+def _report(*values):
+    from flaml.tune.trial_runner import SimpleTrial
+
+    trial = SimpleTrial({})
+    for value in values:
+        trial.update_last_result({"m": value})
+    trial.set_status("TERMINATED")
+    return trial
+
+
+@pytest.mark.parametrize("huge", [10**400, Fraction(10**400), Decimal("1e400")], ids=["int", "fraction", "decimal"])
+@pytest.mark.parametrize("scope", ["avg", "last-5-avg", "last-10-avg"])
+def test_average_beyond_float_is_not_a_finite_float(huge, scope):
+    from flaml.tune.analysis import ExperimentAnalysis
+
+    # the average of the first trial is 5e399, so the other one is better
+    trials = [_report(huge, 0), _report(1e308)]
+    assert trials[0].metric_analysis["m"]["avg"] == np.inf
+    assert trials[0].metric_analysis["m"]["max"] is huge
+    assert _report(0, -Fraction(huge)).metric_analysis["m"]["avg"] == -np.inf
+    analysis = ExperimentAnalysis.__new__(ExperimentAnalysis)
+    analysis.trials = trials
+    assert analysis.get_best_trial("m", "min", scope) is trials[1]
+    assert analysis.get_best_trial("m", "min", scope, filter_nan_and_inf=False) is trials[1]
+    assert analysis.get_best_trial("m", "max", scope, filter_nan_and_inf=False) is trials[0]
+
+
+def test_average_of_one_report_is_the_report():
+    # so that every scope ranks trials with one report each the same
+    for value in (Decimal("1.0000000000000000001"), Fraction(1, 3), 10**400, 2**60 + 1):
+        stats = _report(value).metric_analysis["m"]
+        assert all(stats[scope] == value for scope in ("avg", "last-5-avg", "last-10-avg", "last"))
+
+
+def test_average_of_large_ints_and_a_float():
+    # each of them fits in a float, but adding a float to the sum of the ints raises OverflowError
+    large = 7 * 10**307
+    stats = _report(large, large, large, 0.5).metric_analysis["m"]
+    assert stats["last-5-avg"] == stats["last-10-avg"] == np.inf
+    # without the float, the sum of the ints is exact
+    assert _report(large, large, large).metric_analysis["m"]["last-5-avg"] == 7e307
 
 
 @pytest.mark.parametrize(

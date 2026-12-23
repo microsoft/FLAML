@@ -56,7 +56,7 @@ from flaml.default import suggest_learner
 from flaml.fabric import is_fabric_runtime
 from flaml.fabric.logger import init_kusto_logger
 from flaml.fabric.telemetry import log_telemetry
-from flaml.tune._objectives import _is_valid_score, _to_float
+from flaml.tune._objectives import _constraint_value, _is_valid_score, _to_float
 from flaml.tune.searcher.suggestion import Searcher
 from flaml.tune.spark.utils import check_spark, get_broadcast_data
 from flaml.version import __version__ as flaml_version
@@ -3232,7 +3232,6 @@ class AutoML(BaseEstimator):
                 return
         metrics = result.get("metric_for_logging")
         for name, sign, threshold in self.metric_constraints:
-            value = result.get(name)
             if (
                 name == "pred_time"
                 and callable(self._state.metric)
@@ -3240,8 +3239,7 @@ class AutoML(BaseEstimator):
             ):
                 result["val_loss"] = np.inf
                 return
-            if name != "pred_time" and isinstance(metrics, dict):
-                value = metrics.get(name, value)
+            value = _constraint_value(result, name)
             if sign not in ("<=", ">=") or value is None:
                 raise ValueError(f"Invalid or missing metric constraint: {name} {sign} {threshold}")
             if not (value <= threshold if sign == "<=" else value >= threshold):

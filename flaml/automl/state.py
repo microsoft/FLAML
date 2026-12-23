@@ -11,7 +11,7 @@ from flaml.automl.logger import logger
 from flaml.automl.ml import compute_estimator, train_estimator
 from flaml.automl.spark import DataFrame, Series, psDataFrame, psSeries
 from flaml.automl.time_series.ts_data import TimeSeriesDataset
-from flaml.tune._objectives import _compare, _is_valid_score
+from flaml.tune._objectives import _compare, _constraint_value, _is_valid_score
 
 try:
     from flaml.fabric.autofe import parse_autofe_config
@@ -22,21 +22,14 @@ except ImportError:
 def satisfies_metric_constraints(result, metric_constraints) -> bool:
     """Whether a trial result satisfies every ``(metric, sign, threshold)`` constraint.
 
-    A metric is looked up in ``metric_for_logging``, where the metrics_to_log of a
-    custom metric function are, then in the result itself. ``pred_time`` is only read
-    from the result, which always has it. A missing or NaN value doesn't satisfy the
-    constraint.
+    The values are looked up like in the search, see ``_constraint_value``. A missing or
+    NaN value doesn't satisfy the constraint.
     """
-    logged = result.get("metric_for_logging")
     for name, sign, threshold in metric_constraints or ():
         if sign not in ("<=", ">="):
             raise ValueError(f"The sign of metric constraint {(name, sign, threshold)} must be '<=' or '>='.")
-        value = result.get(name)
-        if name != "pred_time" and isinstance(logged, dict):
-            # e.g. a custom metric can log the validation loss, and return another "val_loss" to minimize
-            value = logged.get(name, value)
         try:
-            if not _compare(operator.le if sign == "<=" else operator.ge, value, threshold):
+            if not _compare(operator.le if sign == "<=" else operator.ge, _constraint_value(result, name), threshold):
                 return False
         except (TypeError, ValueError):
             return False

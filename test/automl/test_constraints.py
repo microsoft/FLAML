@@ -375,6 +375,79 @@ def test_incomparable_constraint_value_is_a_violation(searcher):
         search.on_trial_complete(trial_id, {**result, "training_iteration": 2})
 
 
+# np.longdouble has more digits than a float on Linux for x86-64, for example, but not on Windows
+extended_precision = pytest.mark.skipif(
+    np.finfo(np.longdouble).nmant <= np.finfo(float).nmant, reason="np.longdouble is as precise as a float"
+)
+
+
+@pytest.mark.parametrize("flattened", [False, True], ids=["nested", "flattened"])
+@pytest.mark.parametrize(
+    "name, result, holds",
+    [
+        # a custom metric returns one val_loss to minimize and logs another, which the constraint is about
+        ("val_loss", {"val_loss": 5.0, "metric_for_logging": {"val_loss": 0.2}}, True),
+        ("val_loss", {"val_loss": 0.1, "metric_for_logging": {"val_loss": 0.9}}, False),
+        ("val_loss", {"val_loss": 0.1, "metric_for_logging": {"gap": 0.9}}, True),
+        ("val_loss", {"val_loss": 0.9}, False),
+        ("gap", {"val_loss": 0.5, "metric_for_logging": {"gap": 0.1}}, True),
+        ("gap", {"val_loss": 0.1, "metric_for_logging": {"gap": 0.9}}, False),
+        ("gap", {"val_loss": 0.1, "metric_for_logging": {"gap": float("nan")}}, False),
+        # AutoML measures pred_time itself, also if a custom metric logs its own
+        ("pred_time", {"val_loss": 0.5, "pred_time": 0.1, "metric_for_logging": {"pred_time": 0.9}}, True),
+        ("pred_time", {"val_loss": 0.1, "pred_time": 0.9, "metric_for_logging": {"pred_time": 0.1}}, False),
+    ],
+)
+def test_search_and_selection_check_the_same_value(name, result, holds, flattened):
+    from flaml.automl.state import satisfies_metric_constraints
+    from flaml.tune.searcher.blendsearch import CFO
+    from flaml.tune.trial import flatten_dict
+
+    constraint = (name, "<=", 0.2)
+    # Ray Tune flattens the results it passes to a searcher
+    result = flatten_dict(result) if flattened else result
+    searcher = CFO(metric="val_loss", mode="min", space={"x": tune.uniform(0, 1)}, metric_constraints=[constraint])
+    objective, satisfied = searcher._penalized_objective(result, update_penalty=False)
+    assert satisfied == holds
+    assert (objective == result["val_loss"]) == holds
+    assert satisfies_metric_constraints(result, [constraint]) == holds
+
+
+@pytest.mark.parametrize("name", ["val_loss", "n_trees"])
+def test_automl_search_learns_from_a_logged_constraint(name):
+    # more trees are better, but only the trials with at most 8 are feasible
+    def metric(X_val, y_val, estimator, *args):
+        n_trees = estimator.params["n_estimators"]
+        return -n_trees, {name: n_trees}
+
+    automl = _fit_with_metric(
+        metric, [(name, "<=", 8)], max_iter=12, keep_search_state=True, starting_points={"lgbm": {"n_estimators": 8}}
+    )
+    state = automl._search_states["lgbm"]
+    assert automl.best_config["n_estimators"] == 8
+    results = [result for result in state.search_alg.searcher._result.values() if result]
+    n_trees = [result["metric_for_logging"][name] for result in results]
+    assert min(n_trees) <= 8 < max(n_trees)
+    # the searcher tells the infeasible trials apart, although their val_loss is lower
+    for result, n in zip(results, n_trees):
+        assert (result["val_loss_lagrange"] > result["val_loss"]) == (n > 8)
+
+
+@extended_precision
+@pytest.mark.parametrize("bound", [1, 1.0, Decimal(1), Fraction(1), np.longdouble(1), np.float32(1)])
+def test_constraint_keeps_the_digits_of_longdouble(bound):
+    from flaml.automl.state import satisfies_metric_constraints
+    from flaml.tune.searcher.blendsearch import CFO
+
+    # as a float, it would be 1.0
+    above = np.longdouble(1) + np.longdouble(2) ** -60
+    for value, sign, threshold in ((above, "<=", bound), (bound, ">=", above)):
+        constraint = ("m", sign, threshold)
+        searcher = CFO(metric="loss", mode="min", space={"x": tune.uniform(0, 1)}, metric_constraints=[constraint])
+        assert searcher._constraint_violation(value, sign, threshold) == 2.0**-60
+        assert not satisfies_metric_constraints({"m": value}, [constraint])
+
+
 @pytest.mark.parametrize(
     "score, valid, searchable",
     [
@@ -663,6 +736,9 @@ def test_violation_is_exact():
         (np.uint64(2), ">=", Decimal("1.5"), None),
         # rounded to float16, the threshold would be infinite too, and hold
         (np.float16("inf"), "<=", 1e5, sys.float_info.max),
+        (np.longdouble("-inf"), ">=", Fraction(3, 2), sys.float_info.max),
+        # a NaN has no size, so its violation counts as the penalty
+        (np.longdouble("nan"), "<=", Decimal("1.5"), 1e10),
         # a duration keeps its unit, and isn't a number, so its violation counts as the penalty
         (np.timedelta64(2 * 10**9, "ns"), "<=", np.timedelta64(3, "s"), None),
         (np.timedelta64(4, "s"), "<=", np.timedelta64(3, "s"), 1e10),

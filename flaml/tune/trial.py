@@ -17,7 +17,6 @@
 # Copyright (c) Microsoft Corporation.
 import math
 import operator
-import sys
 import time
 import uuid
 from collections import Counter, OrderedDict, defaultdict, deque
@@ -27,7 +26,7 @@ from numbers import Number
 
 import numpy as np
 
-from ._objectives import _compare, _to_float
+from ._objectives import _compare
 
 
 def _copy_result(value, memo=None):
@@ -98,6 +97,22 @@ def unflatten_dict(dt, delimiter="/"):
     return out
 
 
+def _infinite_beyond_float(value):
+    """``value`` as a float, which is infinite if a finite ``value`` is beyond the float range."""
+    try:
+        return float(value)
+    except OverflowError:
+        return math.inf if value > 0 else -math.inf
+
+
+def _average(formula, values):
+    """``formula(values)``, computed with floats if the values don't mix, like a Decimal and a float, or overflow."""
+    try:
+        return formula(values)
+    except (ArithmeticError, TypeError):
+        return formula([_infinite_beyond_float(value) for value in values])
+
+
 class Trial:
     """A trial object holds the state for one model training run.
     Trials are themselves managed by the TrialRunner class, which implements
@@ -144,12 +159,6 @@ class Trial:
                 sample = value
                 if isinstance(value, (np.integer, np.floating)) and not isinstance(value, np.timedelta64):
                     sample = value.item()
-                elif isinstance(value, (Decimal, Fraction)) or (
-                    isinstance(value, int) and abs(value) > sys.float_info.max / 2
-                ):
-                    # the averages are floats, which a Decimal, or a Fraction and np.longdouble, don't mix with,
-                    # and which such an int, or the sum of two of them, doesn't fit in
-                    sample = _to_float(value)
                 if metric not in self.metric_analysis:
                     self.metric_analysis[metric] = {
                         "max": value,
@@ -171,17 +180,17 @@ class Trial:
                     for scope, is_better in (("max", operator.gt), ("min", operator.lt)):
                         if not _compare(is_better, self.metric_analysis[metric][scope], value):
                             self.metric_analysis[metric][scope] = value
-                    self.metric_analysis[metric]["avg"] = (
-                        1 / step * (sample + (step - 1) * self.metric_analysis[metric]["avg"])
+                    self.metric_analysis[metric]["avg"] = _average(
+                        lambda values: 1 / step * (values[0] + (step - 1) * values[1]),
+                        (sample, self.metric_analysis[metric]["avg"]),
                     )
                     self.metric_analysis[metric]["last"] = value
 
                     for n in self.n_steps:
                         key = f"last-{n:d}-avg"
-                        self.metric_n_steps[metric][str(n)].append(sample)
-                        self.metric_analysis[metric][key] = sum(self.metric_n_steps[metric][str(n)]) / len(
-                            self.metric_n_steps[metric][str(n)]
-                        )
+                        window = self.metric_n_steps[metric][str(n)]
+                        window.append(sample)
+                        self.metric_analysis[metric][key] = _average(lambda values: sum(values) / len(values), window)
 
     def set_status(self, status):
         """Sets the status of the trial."""

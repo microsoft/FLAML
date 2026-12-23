@@ -27,7 +27,14 @@ except (ImportError, AssertionError):
 import logging
 
 from .. import INCUMBENT_RESULT
-from .._objectives import _compare, _is_valid_score, _lexico_best_index, _to_float, _to_python_number
+from .._objectives import (
+    _compare,
+    _constraint_value,
+    _is_valid_score,
+    _lexico_best_index,
+    _to_float,
+    _to_python_number,
+)
 from ..result import TIME_TOTAL_S
 from ..space import add_cost_to_space, define_by_run_func, indexof, normalize
 from ..trial import flatten_dict, unflatten_dict
@@ -554,7 +561,7 @@ class BlendSearch(Searcher):
         objective = float(result[self._metric])
         satisfied = True
         for i, (metric_constraint, sign, threshold) in enumerate(self._metric_constraints):
-            value = result.get(metric_constraint)
+            value = _constraint_value(result, metric_constraint)
             if value is None:
                 continue
             violation = self._constraint_violation(value, sign, threshold)
