@@ -2,6 +2,7 @@ import logging
 import math
 import os
 import time
+import warnings
 from datetime import datetime
 from typing import List, Optional, Union
 
@@ -43,6 +44,21 @@ from flaml.automl.time_series.ts_data import (
     enrich_dataset,
     normalize_ts_data,
 )
+
+
+def _ignore_expected_statsmodels_warnings():
+    """Hide the statsmodels warnings that are expected while many configurations are tried.
+
+    The filters stay active for the rest of the process, so they only match these messages. Call this after
+    importing the statsmodels model, because that import puts its own "always" filters in front.
+    """
+    for message in (
+        "No frequency information was provided",
+        "(Maximum Likelihood o|O)ptimization failed to converge",
+        "Too few observations to estimate starting parameters",
+        "Non-(stationary|invertible) starting",
+    ):
+        warnings.filterwarnings("ignore", message=message)
 
 
 class TimeSeriesEstimator(SKLearnEstimator):
@@ -527,14 +543,12 @@ class ARIMA(StatsModelsEstimator):
         return train_df
 
     def fit(self, X_train, y_train=None, budget=None, **kwargs):
-        import warnings
-
         super().fit(X_train, y_train, budget=budget, **kwargs)
         X_train = self.enrich(X_train, remove_constants=True)
 
-        warnings.filterwarnings("ignore", module="statsmodels")
         from statsmodels.tsa.arima.model import ARIMA as ARIMA_estimator
 
+        _ignore_expected_statsmodels_warnings()
         current_time = time.time()
 
         if isinstance(X_train, TimeSeriesDataset):
@@ -627,14 +641,12 @@ class SARIMAX(StatsModelsEstimator):
         return space
 
     def fit(self, X_train, y_train=None, budget=None, **kwargs):
-        import warnings
-
         super().fit(X_train, y_train, budget=budget, **kwargs)
         X_train = self.enrich(X_train)
 
-        warnings.filterwarnings("ignore", module="statsmodels")
         from statsmodels.tsa.statespace.sarimax import SARIMAX as SARIMAX_estimator
 
+        _ignore_expected_statsmodels_warnings()
         current_time = time.time()
 
         if isinstance(X_train, TimeSeriesDataset):
@@ -710,13 +722,11 @@ class HoltWinters(StatsModelsEstimator):
         return space
 
     def fit(self, X_train, y_train, budget=None, free_mem_ratio=0, **kwargs):
-        import warnings
-
-        warnings.filterwarnings("ignore", module="statsmodels")
         from statsmodels.tsa.holtwinters import (
             ExponentialSmoothing as HWExponentialSmoothing,
         )
 
+        _ignore_expected_statsmodels_warnings()
         current_time = time.time()
         super().fit(X_train, y_train, budget=budget, **kwargs)
         X_train = self.enrich(X_train)
@@ -806,11 +816,9 @@ class SimpleForecaster(StatsModelsEstimator):
         return train_df, target_col
 
     def fit(self, X_train, y_train=None, budget=None, **kwargs):
-        import warnings
-
-        warnings.filterwarnings("ignore", module="statsmodels")
         from statsmodels.tsa.holtwinters import SimpleExpSmoothing
 
+        _ignore_expected_statsmodels_warnings()
         self.season = self.params.get("season", 1)
         current_time = time.time()
         train_df, target_col = self.joint_preprocess(X_train, y_train)

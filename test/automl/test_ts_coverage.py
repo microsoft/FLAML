@@ -470,7 +470,13 @@ class TestDataTransformerTS:
             warnings.simplefilter("always")
             estimator.fit(dataset, dataset.y_train)
             transformer.transform(pd.DataFrame({"date": dates[:1], "promo": ["maybe"]}))
-        assert len([w for w in caught if "unseen at fit time" in str(w.message)]) == 1
+            # Raised as if by statsmodels: an expected message stays hidden, any other one is shown
+            for message in ("No frequency information was provided, so ...", "another diagnostic"):
+                warnings.warn_explicit(message, UserWarning, "model.py", 1, module="statsmodels.tsa.model")
+        messages = [str(w.message) for w in caught]
+        assert len([m for m in messages if "unseen at fit time" in m]) == 1
+        assert "another diagnostic" in messages
+        assert not [m for m in messages if "No frequency information" in m]
 
     @pytest.mark.skipif(not _can_import("statsmodels"), reason="statsmodels not installed")
     def test_unseen_category_warns_after_overlapping_fits(self):

@@ -141,7 +141,14 @@ class TemporalFusionTransformerEstimator(TimeSeriesEstimator):
 
         TemporalFusionTransformer.log_prediction = log_prediction
 
-        warnings.filterwarnings("ignore", module="(pytorch_)?lightning")
+        # These stay active after the fit, so they only match warnings that every TFT fit is expected to raise
+        for message in (
+            r"Attribute '.*' is an instance of `nn\.Module`",
+            r"The '.*' does not have many workers",
+            r"The number of training batches .* is smaller than the logging interval",
+            r"`isinstance\(treespec, LeafSpec\)` is deprecated",
+        ):
+            warnings.filterwarnings("ignore", message=message)
         current_time = time.time()
         super().fit(X_train, **kwargs)
         training, train_dataloader, val_dataloader = self.transform_ds(X_train, y_train, **kwargs)
