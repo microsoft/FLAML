@@ -1236,15 +1236,16 @@ class RandomSearch(CFO):
 
     def suggest(self, trial_id: str) -> Optional[Dict]:
         if self._points_to_evaluate:
-            return super().suggest(trial_id)
-        config, _ = self._ls.complete_config({})
-        # random samples bypass _trial_proposed_by and _result, see _has_run_trials
-        self._proposed_random_trial = True
+            config = super().suggest(trial_id)
+        else:
+            config, _ = self._ls.complete_config({})
+        if config is not None:
+            self._has_suggested = True
         return config
 
     def _has_run_trials(self):
-        # also after a random trial failed, because on_trial_complete does nothing
-        return getattr(self, "_proposed_random_trial", False) or super()._has_run_trials()
+        # it keeps no results, so every suggested config counts: also an empty one, and one whose trial failed
+        return getattr(self, "_has_suggested", False) or super()._has_run_trials()
 
     def on_trial_complete(self, trial_id: str, result: Optional[Dict] = None, error: bool = False):
         return

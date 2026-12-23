@@ -622,37 +622,75 @@ def test_rejected_config_markers_do_not_hide_completed_trials():
 
 
 @pytest.mark.parametrize("searcher, counts", [("CFO", False), ("RandomSearch", True)])
-def test_failed_trial_counts_as_run_only_for_random_search(searcher, counts):
+@pytest.mark.parametrize("change", ["objectives", "metric", None])
+def test_failed_trial_counts_as_run_only_for_random_search(searcher, counts, change):
     import flaml
     from flaml import tune
+
+    objectives = {
+        "metrics": ["loss", "score"],
+        "modes": ["min", "max"],
+        "tolerances": {"loss": 0, "score": 0},
+        "targets": {"loss": 0, "score": 1},
+    }
 
     def fail(config):
         raise RuntimeError("no result")
 
-    def run():
-        return tune.run(
-            lambda config: {"score": config["x"]},
-            search_alg=search_alg,
-            lexico_objectives={
-                "metrics": ["score"],
-                "modes": ["max"],
-                "tolerances": {"score": 0},
-                "targets": {"score": 1},
-            },
-            num_samples=2,
-            use_ray=False,
-        )
-
-    search_alg = getattr(flaml, searcher)(metric="loss", mode="min", space={"x": tune.uniform(0, 1)})
+    # the searcher has the objectives from the start, unless the second call adds them
+    configured = {} if change == "objectives" else {"lexico_objectives": objectives}
+    search_alg = getattr(flaml, searcher)(metric="loss", mode="min", space={"x": tune.uniform(0, 1)}, **configured)
     with pytest.raises(RuntimeError, match="no result"):
         tune.run(fail, search_alg=search_alg, num_samples=1, use_ray=False)
     assert search_alg._has_run_trials() == counts
-    if counts:
-        # it ignores that the trial is complete, so its metric can't change any more
+
+    def run():
+        kwargs = {"objectives": {"lexico_objectives": objectives}, "metric": {"metric": "score"}}.get(change, {})
+        return tune.run(
+            lambda config: {"loss": 0.5, "score": config["x"]},
+            search_alg=search_alg,
+            num_samples=2,
+            use_ray=False,
+            **kwargs,
+        )
+
+    if counts and change:
+        # it ignores that the trial is complete, so its objectives and metric can't change any more
         with pytest.raises(ValueError, match="already run trials"):
             run()
+        assert (search_alg.metric, search_alg.mode) == ("loss", "min")
     else:
         assert len(run().trials) == 2
+        assert (search_alg.metric, search_alg.mode) == (("score", "max") if change == "metric" else ("loss", "min"))
+
+
+def test_random_search_counts_every_suggested_config():
+    from flaml import tune
+    from flaml.tune.searcher.blendsearch import RandomSearch
+
+    def create(searcher, **kwargs):
+        searcher = searcher(metric="loss", mode="min", space={"x": tune.uniform(0, 1)}, **kwargs)
+        assert not searcher._has_run_trials()
+        return searcher
+
+    empty = {"points_to_evaluate": [{}], "allow_empty_config": True}
+    for kwargs in ({}, {"points_to_evaluate": [{"x": 0.5}]}, empty):
+        searcher = create(RandomSearch, **kwargs)
+        assert searcher.suggest("t0") is not None
+        assert searcher._has_run_trials()
+        searcher.on_trial_complete("t0", error=True)
+        assert searcher._has_run_trials()
+    # a queued point that violates a config constraint isn't suggested
+    searcher = create(
+        RandomSearch, points_to_evaluate=[{"x": 0.2}], config_constraints=[(lambda config: config["x"], ">=", 0.5)]
+    )
+    assert searcher.suggest("t0") is None
+    assert not searcher._has_run_trials()
+    # the other searchers keep no result of an empty config, so it doesn't count
+    searcher = create(CFO, **empty)
+    assert searcher.suggest("t0") == {}
+    searcher.on_trial_complete("t0", {"loss": 1.0, "config": {}})
+    assert not searcher._has_run_trials()
 
 
 def test_queued_evaluated_rewards_count_as_trials():
