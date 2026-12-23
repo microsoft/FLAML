@@ -441,6 +441,36 @@ class TestDataTransformerTS:
             out = transformer.transform(future.iloc[[0, 2]])
         assert out["promo"].tolist() == ["yes", "__NAN__"]
 
+    @pytest.mark.skipif(not _can_import("statsmodels"), reason="statsmodels not installed")
+    @pytest.mark.parametrize(
+        "name, params",
+        [
+            ("ARIMA", {"p": 1, "d": 0, "q": 1}),
+            ("SARIMAX", {"p": 1, "d": 0, "q": 0, "P": 0, "D": 0, "Q": 0, "s": 7}),
+            (
+                "HoltWinters",
+                {"damped_trend": False, "trend": "add", "seasonal": None, "use_boxcox": False, "seasonal_periods": 7},
+            ),
+            ("Naive", {}),
+        ],
+    )
+    def test_unseen_category_warns_after_fitting_a_forecaster(self, name, params):
+        """Fitting must not leave a warning filter behind that hides the unseen-category warning."""
+        from flaml.automl.time_series import ts_model
+        from flaml.automl.time_series.ts_data import DataTransformerTS
+
+        dates = pd.date_range("2020-01-01", periods=6, freq="D")
+        transformer = DataTransformerTS("date", "target")
+        transformer.fit(pd.DataFrame({"date": dates, "promo": ["no", "yes"] * 3}))
+        estimator = getattr(ts_model, name)(task="ts_forecast", **params)
+        dataset = _make_ts_dataset(n=60, test_len=10)
+
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            estimator.fit(dataset, dataset.y_train)
+            transformer.transform(pd.DataFrame({"date": dates[:1], "promo": ["maybe"]}))
+        assert len([w for w in caught if "unseen at fit time" in str(w.message)]) == 1
+
     def test_autofe_transform_keeps_unseen_apart_from_missing(self):
         """AutoFE's encoder gives unseen and missing values different codes, so both must reach it."""
         from flaml.automl.time_series.ts_data import DataTransformerTS

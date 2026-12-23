@@ -18,7 +18,7 @@ except ImportError:
 
 from flaml import tune
 from flaml.automl.time_series.ts_data import TimeSeriesDataset, _concat_panel_frames
-from flaml.automl.time_series.ts_model import TimeSeriesEstimator
+from flaml.automl.time_series.ts_model import TimeSeriesEstimator, ignore_warnings_during
 
 
 class TemporalFusionTransformerEstimator(TimeSeriesEstimator):
@@ -109,9 +109,8 @@ class TemporalFusionTransformerEstimator(TimeSeriesEstimator):
 
         return training, train_dataloader, val_dataloader
 
+    @ignore_warnings_during
     def fit(self, X_train, y_train, budget=None, **kwargs):
-        import warnings
-
         try:
             from pytorch_forecasting import TemporalFusionTransformer
         except ModuleNotFoundError as exc:
@@ -141,7 +140,6 @@ class TemporalFusionTransformerEstimator(TimeSeriesEstimator):
 
         TemporalFusionTransformer.log_prediction = log_prediction
 
-        warnings.filterwarnings("ignore")
         current_time = time.time()
         super().fit(X_train, **kwargs)
         training, train_dataloader, val_dataloader = self.transform_ds(X_train, y_train, **kwargs)
