@@ -77,6 +77,10 @@ class SearchThread:
         self.priority = self.speed = 0
         self._init_config = True
         self.running = 0  # the number of running trials from the thread
+        # trials whose proposal of the underlying search algorithm is still outstanding (not completed or retired)
+        self._proposed = set()
+        # trials whose proposal was retired while the trial runs another configuration
+        self._replaced = set()
         self.cost_attr = cost_attr
         if search_alg:
             self.space = self._space = search_alg.space  # unflattened space
@@ -86,6 +90,29 @@ class SearchThread:
 
     def __setstate__(self, state):
         self.__dict__.update(state)
+        # checkpoints written before proposals were tracked have no such sets: their proposals are not tracked
+        # and complete as before, except where the ownership of outstanding trials is ambiguous (see below)
+        legacy = not hasattr(self, "_proposed")
+        for name in ("_proposed", "_replaced"):
+            if not hasattr(self, name):
+                setattr(self, name, set())
+        search_alg = getattr(self, "_search_alg", None)
+        if (
+            legacy
+            and search_alg is not None
+            and not isinstance(search_alg, FLOW2)
+            and not hasattr(search_alg, "_ot_trials")
+            and self._init_config
+            and self.running > 1
+        ):
+            # the initial configuration and a proposal of this search algorithm are outstanding, and the checkpoint
+            # does not say which trial is which: completing either one could hand the algorithm a trial it never
+            # proposed, and completing none leaves its proposal outstanding for good
+            raise ValueError(
+                "Cannot restore a search checkpoint written by an older FLAML version: %d outstanding trials "
+                "may include a proposal of the global search algorithm that cannot be told from the initial trial. "
+                "Restore it with the FLAML version that wrote it and let these trials finish first." % self.running
+            )
         for name in ("obj_best1", "obj_best2"):
             if not FLOW2._valid_objective(getattr(self, name, None)):
                 setattr(self, name, np.inf)
@@ -110,7 +137,30 @@ class SearchThread:
                 config = None
         if config is not None:
             self.running += 1
+            if not isinstance(self._search_alg, FLOW2):
+                self._proposed.add(trial_id)
         return config
+
+    def retire_proposal(self, trial_id: str, replaced: bool = False) -> bool:
+        """Drop the proposal of the underlying search algorithm for the trial without recording a result:
+        the algorithm is told the trial failed (so that it can propose again) and the running slot is released.
+
+        Set `replaced` when the trial goes on with another configuration: its later result and completion are
+        then not reported to the algorithm, which never proposed that configuration.
+        """
+        if replaced:
+            # also when the proposal was completed already (e.g. by _should_skip): the backend has had its say
+            self._replaced.add(trial_id)
+        if trial_id not in self._proposed:
+            return False
+        self._proposed.discard(trial_id)
+        search_alg = self._search_alg
+        ot_trials = getattr(search_alg, "_ot_trials", None)
+        # an Optuna backend only knows the trials it asked for; any other Searcher is told through the protocol
+        if ot_trials is None or trial_id in ot_trials:
+            search_alg.on_trial_complete(trial_id, None, error=True)
+        self.running -= 1
+        return True
 
     def update_priority(self, eci: Optional[float] = 0):
         # optimistic projection
@@ -139,9 +189,16 @@ class SearchThread:
         """Update the statistics of the thread."""
         if not self._search_alg:
             return
+        proposed = trial_id in self._proposed
+        self._proposed.discard(trial_id)
+        replaced = trial_id in self._replaced
+        self._replaced.discard(trial_id)
         optuna_trials = getattr(self._search_alg, "_ot_trials", None)
-        if optuna_trials is None or trial_id in optuna_trials:
-            if self._is_ls or not self._init_config or optuna_trials is not None:
+        if replaced:
+            # the proposal of the search algorithm for this trial was retired
+            pass
+        elif optuna_trials is None or trial_id in optuna_trials:
+            if self._is_ls or not self._init_config or optuna_trials is not None or proposed:
                 callback_result, callback_error = result, error
                 if optuna_trials is not None and result and not error:
                     metrics = self._search_alg.metric
@@ -194,7 +251,9 @@ class SearchThread:
         # TODO update the statistics of the thread with partial result?
         if not self._search_alg:
             return
-        if not hasattr(self._search_alg, "_ot_trials") or (trial_id in self._search_alg._ot_trials):
+        if trial_id in self._replaced:
+            pass
+        elif not hasattr(self._search_alg, "_ot_trials") or (trial_id in self._search_alg._ot_trials):
             valid = True
             if hasattr(self._search_alg, "_ot_trials"):
                 metric = self._search_alg.metric
