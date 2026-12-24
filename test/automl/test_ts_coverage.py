@@ -114,6 +114,17 @@ class TestTimeSeriesDataset:
         assert train_feats.shape[0] == len(ds.train_data)
         assert test_feats.shape[0] == len(ds.test_data)
 
+    def test_known_features_to_floats_numeric_only(self):
+        ds = _make_ts_dataset(60, extra_float_col=True, test_len=10)
+        for train, frame in [(True, ds.train_data), (False, ds.test_data)]:
+            features = ds.known_features_to_floats(train=train)
+            np.testing.assert_array_equal(features, frame[["extra_float"]].to_numpy())
+
+    def test_known_features_to_floats_without_regressors(self):
+        ds = _make_ts_dataset(60, test_len=10)
+        assert ds.known_features_to_floats(train=True).shape == (50, 0)
+        assert ds.known_features_to_floats(train=False).shape == (10, 0)
+
     def test_add_test_data(self):
         ds = _make_ts_dataset(60, test_len=10)
         new_test = ds.test_data.copy()
