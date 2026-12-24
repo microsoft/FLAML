@@ -86,7 +86,7 @@ huggingface_metric_to_mode = {
     "bleu": "max",
     "bleurt": "max",
     "cer": "min",
-    "chrf": "min",
+    "chrf": "max",
     "code_eval": "max",
     "comet": "max",
     "competition_math": "max",
@@ -109,6 +109,8 @@ huggingface_metric_to_mode = {
     "wer": "min",
 }
 huggingface_submetric_to_metric = {"rouge1": "rouge", "rouge2": "rouge"}
+# these are reported as percentages, under the "score" key
+huggingface_percentage_metrics = {"chrf", "sacrebleu", "ter"}
 spark_metric_name_dict = {
     "Regression": ["r2", "rmse", "mse", "mae", "var"],
     "Binary Classification": ["pr_auc", "roc_auc"],
@@ -169,8 +171,13 @@ def metric_loss_score(
                     y_processed_true.to_list() if isinstance(y_processed_true, Series) else list(y_processed_true)
                 )
             score_dict = metric.compute(predictions=y_processed_predict, references=y_processed_true)
-            if "rouge" in metric_name:
-                score = score_dict[metric_name]
+            if not isinstance(score_dict, dict):
+                # e.g. wer and cer return the score itself
+                score = score_dict
+            elif metric_name in huggingface_percentage_metrics:
+                score = score_dict["score"] / 100
+            elif "rouge" in metric_name:
+                score = score_dict["rouge1" if metric_name == "rouge" else metric_name]
                 # evaluate returns a scalar; older datasets metrics return AggregateScore.
                 if hasattr(score, "mid"):
                     score = score.mid.fmeasure
@@ -208,6 +215,12 @@ def metric_loss_score(
 
 def is_in_sklearn_metric_name_set(metric_name: str):
     return metric_name.startswith("ndcg") or metric_name in sklearn_metric_name_set
+
+
+def is_max_huggingface_metric(metric_name: str) -> bool:
+    """Whether metric_loss_score returns 1 - score for this Hugging Face metric, e.g. "chrf" or "seqeval:overall_f1"."""
+    name = huggingface_submetric_to_metric.get(metric_name, metric_name.split(":")[0])
+    return huggingface_metric_to_mode.get(name) == "max"
 
 
 def is_min_metric(metric_name: str):
@@ -646,13 +659,11 @@ def norm_confusion_matrix(y_true: Union[np.array, Series], y_pred: Union[np.arra
         y_pred: A numpy array or a pandas series of predicted labels.
 
     Returns:
-        A normalized confusion matrix.
+        A row-normalized confusion matrix. Classes absent from y_true have zero rows.
     """
     from sklearn.metrics import confusion_matrix
 
-    conf_mat = confusion_matrix(y_true, y_pred)
-    norm_conf_mat = conf_mat.astype("float") / conf_mat.sum(axis=1)[:, np.newaxis]
-    return norm_conf_mat
+    return confusion_matrix(y_true, y_pred, normalize="true")
 
 
 def multi_class_curves(

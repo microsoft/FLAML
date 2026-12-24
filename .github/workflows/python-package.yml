@@ -44,7 +44,7 @@ jobs:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, windows-latest]
-        python-version: ["3.10", "3.13", "3.14"]
+        python-version: ["3.10", "3.13", "3.14", "3.15"]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
@@ -78,6 +78,14 @@ jobs:
                   check=True, cwd=environment,
               )
 
+      - name: Resolve Python 3.15 optional dependency profiles
+        if: matrix.python-version == '3.15' && matrix.os == 'ubuntu-latest'
+        shell: bash
+        run: |
+          for extra in test spark,test synapse fabric_python forecast; do
+            python -m pip install --dry-run --ignore-installed ".[$extra]"
+          done
+
   build:
 
     runs-on: ${{ matrix.os }}
@@ -88,7 +96,7 @@ jobs:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, windows-latest, windows-11-arm]
-        python-version: ["3.10", "3.11", "3.12", "3.13", "3.14"]
+        python-version: ["3.10", "3.11", "3.12", "3.13", "3.14", "3.15"]
         test-type: [notspark]
         exclude:
           - os: windows-11-arm
@@ -139,12 +147,104 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python -c "import importlib.util,pathlib,platform,struct; assert platform.machine() == 'ARM64'; spec=importlib.util.find_spec('xgboost'); data=(pathlib.Path(spec.origin).parent/'lib'/'xgboost.dll').read_bytes(); offset=struct.unpack_from('<I',data,0x3c)[0]; assert struct.unpack_from('<H',data,offset+4)[0] == 0xaa64; import numpy as np,xgboost; X=np.arange(16).reshape(8,2); model=xgboost.train({'objective':'binary:logistic','nthread':1},xgboost.DMatrix(X,label=np.tile([0,1],4)),num_boost_round=2); assert len(model.predict(xgboost.DMatrix(X[:2]))) == 2; print('Native ARM64 XGBoost',xgboost.__version__,'fit/predict passed')"
       - name: Install packages and dependencies
+        if: matrix.python-version != '3.15'
         run: |
           python -m pip install --upgrade pip wheel "setuptools<82"
           pip install -e .
           python -c "import flaml"
           pip install -e .[test]
           pip install coverage
+      # CatBoost and torchvision do not yet ship Python 3.15 wheels.
+      - name: Install Python 3.15 test dependencies
+        if: matrix.python-version == '3.15'
+        run: python -m pip install -e ".[autozero]" pytest pyyaml coverage "joblib>=1.6.0"
+      - name: Install Python 3.15 AutoML and per-series forecasting dependencies
+        if: matrix.python-version == '3.15' && matrix.os == 'ubuntu-latest'
+        run: python -m pip install -e ".[automl,blendsearch,ts_forecast]"
+      - name: Require Python 3.15 estimator and Spark guard cases
+        if: matrix.python-version == '3.15'
+        shell: bash
+        run: |
+          runner=(python)
+          required=()
+          for feature in string category datetime; do
+            for estimator in RandomForestClassifier ExtraTreesClassifier; do
+              required+=("test/default/test_defaults.py::test_forest_classifier_predict_transforms_features_once[$feature-$estimator]")
+            done
+          done
+          for outcome in passed skipped missing missing_case deselected teardown_skip retry retry_skip; do
+            required+=("test/test_spark_setup.py::test_required_spark_tests_reject_incomplete_selection[$outcome]")
+          done
+          required+=(
+            test/tune/test_spark_backend.py::test_spark_grid_resolves_before_memory_check
+            test/tune/test_spark_backend.py::test_fixed_spark_dispatches_before_filtering_the_rest_of_a_grid
+            "test/tune/test_spark_backend.py::test_fixed_spark_partial_grid_starts[False]"
+            "test/tune/test_spark_backend.py::test_fixed_spark_partial_grid_starts[True]"
+            test/tune/test_spark_backend.py::test_fixed_spark_nested_grids
+            test/tune/test_spark_backend.py::test_fixed_spark_nested_start_replay
+            test/tune/test_spark_backend.py::test_fixed_spark_duplicate_partial_starts
+            test/tune/test_spark_backend.py::test_fixed_spark_group_cv_replay
+            test/tune/test_spark_backend.py::test_fixed_spark_array_starting_points
+            test/automl/test_training_log_append.py::test_training_log_validates_before_writing_or_advancing_ids
+            test/automl/test_training_log_append.py::test_training_log_preserves_array_types_without_converting_lists
+            test/automl/test_training_log_append.py::test_training_log_rejects_masked_arrays_without_advancing_checkpoint
+            test/automl/test_training_log_append.py::test_training_log_checkpoint_matches_replay_on_ties
+          )
+          if [ "${{ matrix.os }}" = "ubuntu-latest" ]; then
+            runner=(coverage run)
+            for case_id in {False,True}-{False,True}-{auto,cfo,random,optuna}-{False,True}; do
+              required+=("test/tune/test_spark_backend.py::test_spark_automl_keeps_single_learner_with_empty_search_space[$case_id]")
+            done
+            for case_id in dict list duplicate; do
+              required+=("test/tune/test_spark_backend.py::test_fixed_spark_starts_below_budget[$case_id]")
+            done
+            required+=(
+              test/tune/test_spark_backend.py::test_spark_trial_limit_stops_before_filling_unused_worker_slots
+              test/tune/test_spark_backend.py::test_fixed_spark_point_preparation_respects_deadline_and_nan
+              "test/tune/test_spark_backend.py::test_fixed_spark_warm_start_excludes_validation_rows[group]"
+              "test/tune/test_spark_backend.py::test_fixed_spark_warm_start_excludes_validation_rows[stratified]"
+              "test/tune/test_spark_backend.py::test_fixed_spark_oversampling_does_not_cap_forest_leaves[1]"
+              "test/tune/test_spark_backend.py::test_fixed_spark_oversampling_does_not_cap_forest_leaves[2]"
+              test/tune/test_spark_backend.py::test_fixed_spark_tree_memory_defaults
+              test/tune/test_spark_backend.py::test_spark_releases_trials_when_logging_reserve_exhausts_budget
+              "test/tune/test_spark_backend.py::test_fixed_spark_direct_forest[RandomForestEstimator]"
+              "test/tune/test_spark_backend.py::test_fixed_spark_direct_forest[ExtraTreesEstimator]"
+              test/tune/test_spark_backend.py::test_fixed_spark_effective_points_and_reuse
+              test/tune/test_spark_backend.py::test_fixed_spark_rechecks_fitted_refit_size
+              "test/tune/test_spark_backend.py::test_fixed_spark_selection_honors_reported_limit[pred_time]"
+              "test/tune/test_spark_backend.py::test_fixed_spark_selection_honors_reported_limit[val_loss]"
+              "test/tune/test_spark_backend.py::test_fixed_spark_selection_honors_reported_limit[precision]"
+              "test/tune/test_spark_backend.py::test_fixed_spark_memory_limit_includes_refit[False-0]"
+              "test/tune/test_spark_backend.py::test_fixed_spark_memory_limit_includes_refit[False-1]"
+              "test/tune/test_spark_backend.py::test_fixed_spark_memory_limit_includes_refit[False-2]"
+              "test/tune/test_spark_backend.py::test_fixed_spark_memory_limit_includes_refit[True-0]"
+              "test/tune/test_spark_backend.py::test_fixed_spark_memory_limit_includes_refit[True-1]"
+              "test/tune/test_spark_backend.py::test_fixed_spark_memory_limit_includes_refit[True-2]"
+              test/tune/test_spark_backend.py::test_fixed_spark_distinguishes_integer_and_fraction
+              "test/tune/test_spark_backend.py::test_fixed_spark_memory_limit_preserves_valid_point[False]"
+              "test/tune/test_spark_backend.py::test_fixed_spark_memory_limit_preserves_valid_point[True]"
+              test/automl/test_automl_coverage.py::TestAutoMLSizeFunction::test_size_function_with_ml_key
+              "test/tune/test_spark_backend.py::test_fixed_spark_starting_points_with_validation[False]"
+              "test/tune/test_spark_backend.py::test_fixed_spark_starting_points_with_validation[True]"
+              test/automl/test_model.py::test_prep
+              test/automl/test_split.py::test_groups_for_classification_task
+              test/fabric/test_autofe_isolation.py::test_autofe_replays_singleton_with_external_validation
+              test/automl/test_forecast_contracts.py::test_missing_panel_default_explains_supported_alternatives
+              test/automl/test_forecast_contracts.py::test_independent_forecasts_per_series
+              test/automl/test_forecast_contracts.py::test_panel_numeric_group_features_work_with_a_real_tree_estimator
+              test/automl/test_score.py::TestScore::test_classification
+            )
+          fi
+          "${runner[@]}" -m pytest -v "${required[@]}" --junitxml=required.xml
+          python - "${required[@]}" <<'PY'
+          import sys
+          import xml.etree.ElementTree as ET
+          cases = ET.parse("required.xml").findall(".//testcase")
+          expected = {selector.replace(".py::", "::").replace("/", ".").replace("::", ".") for selector in sys.argv[1:]}
+          executed = {f"{case.attrib['classname']}.{case.attrib['name']}" for case in cases}
+          assert not expected - executed, f"Missing required tests: {expected - executed}"
+          assert all(case.find("skipped") is None for case in cases), "Required test skipped"
+          PY
       # When pytest-xdist spawns worker subprocesses, they don't inherit
       # `coverage run`'s instrumentation. The canonical fix is a .pth file
       # in site-packages that calls coverage.process_startup() on every
@@ -164,7 +264,7 @@ jobs:
       #   run: |
       #     pip install "ray[tune]<2.5.0"
       - name: Install prophet when on linux
-        if: matrix.os == 'ubuntu-latest'
+        if: matrix.os == 'ubuntu-latest' && matrix.python-version != '3.15'
         run: |
           pip install -e .[forecast]
       # TODO: support vw for python 3.10+
@@ -212,6 +312,24 @@ jobs:
           if [ "${{ matrix.os }}" = "ubuntu-latest" ]; then
             runner=(coverage run)
           fi
+          if [ "${{ matrix.python-version }}" = "3.15" ]; then
+            focused=(
+              test/test_package_metadata.py
+              test/tune/test_sample.py test/tune/test_singleton_integer.py
+              test/tune/test_unit_quantization.py test/tune/test_zero_metric.py
+            )
+            "${runner[@]}" -m pytest -v "${focused[@]}" --junitxml=focused.xml
+            python - "${focused[@]}" <<'PY'
+          import sys
+          import xml.etree.ElementTree as ET
+
+          cases = ET.parse("focused.xml").findall(".//testcase")
+          expected = {path.split("::")[0].removesuffix(".py").replace("/", ".") for path in sys.argv[1:]}
+          passed = {case.attrib["classname"] for case in cases if case.find("skipped") is None}
+          assert not expected - passed, f"Missing Python 3.15 test modules: {expected - passed}"
+          PY
+            exit 0
+          fi
           "${runner[@]}" -m pytest test/ \
             -n 2 --dist=loadfile \
             -vv --durations=20 -o "faulthandler_timeout=$PYTEST_FAULTHANDLER_TIMEOUT" \
@@ -221,7 +339,7 @@ jobs:
             --reruns 2 --reruns-delay 10 \
             -m "not spark"
       - name: Test offline NLP utilities and classification heads
-        if: matrix.os != 'windows-11-arm' && matrix.test-type == 'notspark'
+        if: matrix.os != 'windows-11-arm' && matrix.python-version != '3.15' && matrix.test-type == 'notspark'
         timeout-minutes: 30
         shell: bash
         env:
@@ -392,6 +510,9 @@ jobs:
           - python-version: "3.14"
             spark-version: "4.3.0"
             runtime-id: py314-spark43
+          - python-version: "3.15"
+            spark-version: "4.3.0"
+            runtime-id: py315-spark43
     env:
       COMPOSE_FILE: test/spark/containers/compose.yml
       COMPOSE_PROJECT_NAME: flaml-spark-${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.runtime-id }}
@@ -544,7 +665,7 @@ jobs:
       # `pytest-xml-coverage-path`; no pytest text-summary file is produced.
       - name: Post coverage comment to PR
         if: hashFiles('coverage.xml') != '' && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
-        uses: MishaKav/pytest-coverage-comment@062c68db83579e1486659063342ff0e25c13388f
+        uses: MishaKav/pytest-coverage-comment@38c3e0798b1109df8cfeac8eabd2d492c5485f46
         with:
           pytest-xml-coverage-path: ./coverage.xml
           title: Coverage Report
