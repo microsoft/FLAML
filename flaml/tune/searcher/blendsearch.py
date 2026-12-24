@@ -196,6 +196,12 @@ class BlendSearch(Searcher):
             )
         if evaluated_rewards:
             assert mode, "mode must be specified when evaluted_rewards is provided."
+            num_points = len(points_to_evaluate or ())
+            if len(evaluated_rewards) > num_points:
+                raise ValueError(
+                    f"evaluated_rewards has more rewards ({len(evaluated_rewards)}) "
+                    f"than points_to_evaluate has points ({num_points})."
+                )
             self._points_to_evaluate = []
             self._evaluated_rewards = []
             new_points_to_evaluate = points_to_evaluate[len(evaluated_rewards) :]

@@ -734,6 +734,48 @@ def test_global_search_does_not_get_failed_rewards(mode, failed, finite):
     assert [result["loss"] for result in searcher._result.values()] == finite
 
 
+@pytest.mark.parametrize("mode", ["min", "max"])
+@pytest.mark.parametrize("new_points", [[], [{"x": 0.6}]], ids=["evaluated_points", "new_point"])
+def test_global_search_gets_each_finite_reward_with_its_point(mode, new_points):
+    from flaml import BlendSearch, tune
+
+    searcher = BlendSearch(
+        metric="loss",
+        mode=mode,
+        points_to_evaluate=[{"x": 0.2}, {"x": 0.8}, {"x": 0.4}] + new_points,
+        evaluated_rewards=[0.7, math.nan, 0.1],
+    )
+    searcher.set_search_properties("loss", mode, {"x": tune.uniform(0, 1)})
+    trials = searcher._gs._ot_study.trials
+    assert [(trial.params, trial.value) for trial in trials] == [({"x": 0.2}, 0.7), ({"x": 0.4}, 0.1)]
+    # a point without a reward is still to be evaluated
+    assert searcher._points_to_evaluate == new_points
+    if new_points:
+        assert searcher.suggest("t1") == new_points[0]
+
+
+@pytest.mark.parametrize("searcher", ["CFO", "BlendSearch"])
+@pytest.mark.parametrize(
+    "points, rewards",
+    [
+        ([{"x": 0.2}], [0.8, 0.1]),
+        ([{"x": 0.2}], [0.1, 0.8]),
+        # also if only one of the rewards is finite
+        ([{"x": 0.2}], [0.8, math.nan]),
+        ([{"x": 0.2}], [math.nan, 0.8]),
+        ([], [0.8]),
+        (None, [0.8]),
+    ],
+)
+def test_more_evaluated_rewards_than_points_are_rejected(searcher, points, rewards):
+    from flaml import BlendSearch
+
+    with pytest.raises(ValueError, match=rf"more rewards \({len(rewards)}\) than .* \({len(points or [])}\)"):
+        {"CFO": CFO, "BlendSearch": BlendSearch}[searcher](
+            metric="loss", mode="min", points_to_evaluate=points, evaluated_rewards=rewards
+        )
+
+
 def test_evaluated_reward_is_kept_when_the_metric_is_the_cost():
     from flaml import tune
 
