@@ -482,6 +482,7 @@ class TestDataTransformerTS:
                 warnings.warn_explicit(message, UserWarning, "model.py", 1, module="statsmodels.tsa.model")
             other = {
                 "Non-stationary starting autoregressive parameters found.": "statsmodels.tsa.model",
+                "Non-invertible starting MA parameters found.": "statsmodels.tsa.model",
                 "another library": "another_library",
             }
             for message, module in other.items():
