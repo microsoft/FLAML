@@ -710,7 +710,11 @@ def create_forward_frame(
         offset = pd.tseries.frequencies.to_offset(frequency)
     except ValueError as e:
         raise ValueError(f"Invalid frequency {frequency!r}; expected a pandas offset alias.") from e
-    start_date = last_timestamp + offset
+    if isinstance(offset, pd.offsets.Day) and pd.Timestamp(last_timestamp).tz is not None:
+        # A calendar day may not be 24 elapsed hours across a DST transition.
+        start_date = pd.date_range(start=last_timestamp, periods=2, freq=offset)[1]
+    else:
+        start_date = last_timestamp + offset
     times = pd.date_range(
         start=start_date,
         periods=steps,
