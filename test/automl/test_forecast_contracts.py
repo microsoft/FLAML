@@ -622,6 +622,10 @@ def test_sklearn_forecast_preserves_request_order_across_horizons():
     order = [4, 0, 3, 1, 2]
     pd.testing.assert_series_equal(automl.predict(future.iloc[order]), ordered.iloc[order])
 
+    # The dates are shuffled but the request index is a regular daily range.
+    dated = future.iloc[order].set_axis(pd.date_range("2024-01-01", periods=5))
+    assert automl.predict(dated).index.freq == dated.index.freq
+
 
 @pytest.mark.parametrize("period", [0, -1])
 def test_nonpositive_forecast_period_is_rejected_before_splitting(period):

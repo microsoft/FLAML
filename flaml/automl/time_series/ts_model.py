@@ -1006,6 +1006,7 @@ class TS_SKLearn(TimeSeriesEstimator):
             order = None
             if not self._task.is_ts_forecastpanel() and dates is not None and not dates.is_monotonic_increasing:
                 order = dates.array.argsort(kind="stable")
+                request_index = X.index
                 X = X.iloc[order]
 
             X = X[self.regressors]
@@ -1015,6 +1016,7 @@ class TS_SKLearn(TimeSeriesEstimator):
             if order is not None:
                 # Restore request positions even when the caller's index has duplicate labels.
                 forecast = forecast.iloc[order.argsort()]
+                forecast.index = request_index
             if isinstance(forecast, Series):
                 forecast.name = self.target_names[0]
 
