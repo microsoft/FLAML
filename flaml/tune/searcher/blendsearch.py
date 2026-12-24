@@ -396,7 +396,8 @@ class BlendSearch(Searcher):
                     self.cost_attr = self._ls.cost_attr = TIME_TOTAL_S
             if "metric_target" in spec:
                 self._metric_target = spec.get("metric_target")
-                self._metric_target_unverified = False
+                # a bare target, like the best loss of AutoML, doesn't tell whether it satisfies the constraints
+                self._metric_target_unverified = bool(self._metric_constraints)
             num_samples = spec.get("num_samples")
             if num_samples is not None:
                 self._num_samples = (
