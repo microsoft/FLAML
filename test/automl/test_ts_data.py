@@ -393,6 +393,19 @@ def test_prettify_prediction_generates_timestamps_without_test_data():
         assert prediction["y"].tolist() == [5.0, 6.0]
 
 
+def test_prettify_prediction_preserves_timezone_across_dst():
+    # A New York closing price forecast over the spring DST weekend.
+    times = pd.bdate_range("2024-03-01", "2024-03-08", tz="America/New_York") + pd.Timedelta(hours=16)
+    train = pd.DataFrame({"ds": times, "price": np.arange(len(times), dtype=float)})
+    dataset = TimeSeriesDataset(train, time_col="ds", target_names="price")
+    forecast = pd.DataFrame({"price": [6.0, 7.0]}, index=[10, 11])
+
+    result = dataset.prettify_prediction(forecast)
+
+    expected = pd.date_range("2024-03-11 16:00", periods=2, freq="B", tz="America/New_York")
+    pd.testing.assert_series_equal(result["ds"], pd.Series(expected, index=[10, 11], name="ds"))
+
+
 def test_prettify_prediction_generates_monthly_timestamps_without_test_data():
     train_data = pd.DataFrame(
         {
