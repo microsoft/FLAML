@@ -1,5 +1,6 @@
 import inspect
 import time
+import warnings
 
 import numpy as np
 
@@ -19,6 +20,20 @@ except ImportError:
 from flaml import tune
 from flaml.automl.time_series.ts_data import TimeSeriesDataset, _concat_panel_frames
 from flaml.automl.time_series.ts_model import TimeSeriesEstimator
+
+
+def _ignore_expected_lightning_warnings():
+    """Hide the Lightning warnings that every TFT fit is expected to raise.
+
+    The filters stay active for the rest of the process, so they only match these messages.
+    """
+    for message in (
+        r"Attribute '.*' is an instance of `nn\.Module`",
+        r"The '.*' does not have many workers",
+        r"The number of training batches .* is smaller than the logging interval",
+        r"`isinstance\(treespec, LeafSpec\)` is deprecated",
+    ):
+        warnings.filterwarnings("ignore", message=message)
 
 
 class TemporalFusionTransformerEstimator(TimeSeriesEstimator):
@@ -110,8 +125,6 @@ class TemporalFusionTransformerEstimator(TimeSeriesEstimator):
         return training, train_dataloader, val_dataloader
 
     def fit(self, X_train, y_train, budget=None, **kwargs):
-        import warnings
-
         try:
             from pytorch_forecasting import TemporalFusionTransformer
         except ModuleNotFoundError as exc:
@@ -141,7 +154,7 @@ class TemporalFusionTransformerEstimator(TimeSeriesEstimator):
 
         TemporalFusionTransformer.log_prediction = log_prediction
 
-        warnings.filterwarnings("ignore")
+        _ignore_expected_lightning_warnings()
         current_time = time.time()
         super().fit(X_train, **kwargs)
         training, train_dataloader, val_dataloader = self.transform_ds(X_train, y_train, **kwargs)
