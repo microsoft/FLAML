@@ -292,7 +292,8 @@ class TimeSeriesDataset:
                 y_pred = pd.DataFrame({self.target_names[0]: y_pred})
             if self.time_col not in y_pred.columns:
                 forward_frame = create_forward_frame(self.frequency, len(y_pred), self.end_date, self.time_col)
-                y_pred[self.time_col] = forward_frame[self.time_col].values
+                # Assign by position without converting timezone-aware timestamps to naive UTC.
+                y_pred[self.time_col] = forward_frame[self.time_col].array
 
         assert isinstance(y_pred, pd.DataFrame)
         assert self.time_col in y_pred.columns
