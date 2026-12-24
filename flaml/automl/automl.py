@@ -1334,11 +1334,10 @@ class AutoML(BaseEstimator):
                         estimators ignore it. A custom learner that overrides `fit` receives it
                         unchanged and must pass it on to `BaseEstimator.fit` or configure the GPU
                         itself; overriding only `BaseEstimator.gpu_params` has no effect unless
-                        `BaseEstimator.fit` runs. With Ray, a request that no GPU node can host (more
-                        GPUs than any node has) is dropped with a warning and the trials run on CPU.
-                        With no GPU at all the same happens on a local cluster, but a cluster that is
-                        only connected to (possibly remote, or autoscaling from zero) keeps the
-                        request, with a warning. The `ensemble` stage keeps the request.
+                        `BaseEstimator.fit` runs. With Ray, a request that no GPU node can host is
+                        dropped with a warning on this machine or a local cluster, and the trials run
+                        on CPU. A cluster that is only connected to (possibly remote or autoscaling)
+                        keeps the request, with a warning. The `ensemble` stage keeps the request.
                     group_ids: list of strings of column names identifying a time series, only
                         used by TemporalFusionTransformerEstimator, required for
                         'ts_forecast_panel' task. `group_ids` is a parameter for TimeSeriesDataSet object
@@ -2527,11 +2526,10 @@ class AutoML(BaseEstimator):
                         estimators ignore it. A custom learner that overrides `fit` receives it
                         unchanged and must pass it on to `BaseEstimator.fit` or configure the GPU
                         itself; overriding only `BaseEstimator.gpu_params` has no effect unless
-                        `BaseEstimator.fit` runs. With Ray, a request that no GPU node can host (more
-                        GPUs than any node has) is dropped with a warning and the trials run on CPU.
-                        With no GPU at all the same happens on a local cluster, but a cluster that is
-                        only connected to (possibly remote, or autoscaling from zero) keeps the
-                        request, with a warning. The `ensemble` stage keeps the request.
+                        `BaseEstimator.fit` runs. With Ray, a request that no GPU node can host is
+                        dropped with a warning on this machine or a local cluster, and the trials run
+                        on CPU. A cluster that is only connected to (possibly remote or autoscaling)
+                        keeps the request, with a warning. The `ensemble` stage keeps the request.
                     group_ids: list of strings of column names identifying a time series, only
                         used by TemporalFusionTransformerEstimator, required for
                         'ts_forecast_panel' task. `group_ids` is a parameter for TimeSeriesDataSet object
@@ -2720,7 +2718,7 @@ class AutoML(BaseEstimator):
             # every trial gets the same Ray reservation, so a per-estimator request cannot exceed it
             fit_kwargs_by_estimator = dict(fit_kwargs_by_estimator)
             for name, values in fit_kwargs_by_estimator.items():
-                requested = values.get("gpu_per_trial")
+                requested = (values or {}).get("gpu_per_trial")
                 if requested and (requested > gpu_per_trial or (requested < 0 and gpu_per_trial >= 0)):
                     logger.warning(
                         f"gpu_per_trial={requested} for {name} exceeds the {gpu_per_trial} GPU(s) reserved per Ray "
@@ -3948,7 +3946,7 @@ class AutoML(BaseEstimator):
                 # sklearn's stacking clones its members and fits them without fit kwargs: carry each one's own
                 # GPU request along (fit_kwargs_by_estimator wins over the global setting, as in the search)
                 def gpu_request(name):
-                    kwargs = self._state.fit_kwargs_by_estimator.get(name, self._state.fit_kwargs)
+                    kwargs = self._state.fit_kwargs_by_estimator.get(name) or self._state.fit_kwargs
                     return kwargs.get("gpu_per_trial")
 
                 estimators = [(name, with_gpu_request(est, gpu_request(name))) for name, est in estimators]

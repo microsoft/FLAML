@@ -281,37 +281,44 @@ def _gpu_capacity(ray):
 def effective_gpu_reservation(gpu_per_trial, ray=None):
     """The ``gpu_per_trial`` to reserve for trials, so that a CPU fallback can actually run.
 
-    A trial needs all of its GPUs on one node. If the request is larger than what any single GPU node offers,
-    Ray would wait for it forever (more nodes of the same kind do not help) and the estimators' CPU fallback
-    would never start. The request is then dropped, with a warning that says why, and the trials run on CPUs.
+    A trial needs all of its GPUs on one node. On this machine or on a local Ray cluster that this process
+    started, a request larger than that can never be satisfied: Ray would wait forever and the estimators' CPU
+    fallback would never start. The request is then dropped, with a warning, and the trials run on CPUs.
     Valid requests, including fractional ones such as 0.5, are returned unchanged.
 
-    When there is **no GPU at all** the answer depends on whether the cluster can grow. On this machine or on a
-    local Ray cluster that this process started it cannot, so the request is dropped. On a cluster that this
-    process only connected to it might: a remote cluster, or one that autoscales its GPU workers from zero. The
-    request is then kept, because dropping it would silently force CPU training where Ray could still provide
-    GPUs, and a warning explains what to do if the cluster cannot.
+    On a cluster that this process only connected to, the live nodes are not necessarily its limit: an
+    autoscaler may add GPU nodes, or bigger ones. The request is then kept, with a warning that says what to do
+    if the cluster cannot provide it.
 
     Args:
         gpu_per_trial: The requested number of GPUs per trial.
         ray: The ``ray`` module when Ray runs the trials. Ray that is already initialized is judged by its live
             nodes; otherwise this machine decides, because Ray will start a local cluster, unless ``RAY_ADDRESS``
             points at a cluster we cannot see yet (the request is kept). A local cluster started separately with
-            ``ray start`` and found automatically is not detected, and neither are bigger GPU node types that
-            an autoscaler could add next to smaller ones that are already running.
+            ``ray start`` and found automatically is not detected.
     """
     if not gpu_per_trial:
         return gpu_per_trial
     capacity, certain, where = _gpu_capacity(ray)
+    if gpu_per_trial == -1:
+        if capacity is not None and capacity > 0:
+            return int(capacity) if capacity == int(capacity) else capacity
+        if capacity is None or not certain:
+            _warn_once(
+                ("all", where),
+                "gpu_per_trial=-1 (all GPUs) cannot be counted on %s yet; reserving 1 GPU per trial.",
+                where,
+            )
+        gpu_per_trial = 1
     if capacity is None:
         return gpu_per_trial
     if capacity > 0 and gpu_per_trial <= capacity:
         return gpu_per_trial
-    if capacity <= 0 and not certain:
+    if not certain:
         _warn_once(
             ("kept", gpu_per_trial),
-            "gpu_per_trial=%s cannot be satisfied by %s right now (it has no GPU). The request is kept in case the "
-            "cluster can provision GPU nodes (for example by autoscaling from zero); if it cannot, the trials wait "
+            "gpu_per_trial=%s cannot be satisfied by %s right now. The request is kept in case the "
+            "cluster can provision suitable GPU nodes (for example by autoscaling); if it cannot, the trials wait "
             "forever (set gpu_per_trial=0 to train on CPU).",
             f"{gpu_per_trial:g}",
             where,

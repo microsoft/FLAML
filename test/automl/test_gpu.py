@@ -3,6 +3,7 @@
 import logging
 import os
 import sys
+import time
 import types
 
 import numpy as np
@@ -804,7 +805,7 @@ def test_a_dropped_reservation_warns_once(flaml_log):
         (2, 2.0, 2),
         (0.5, 1.0, 0.5),  # valid fractional requests are preserved
         (0.25, 1.0, 0.25),
-        (-1, 2.0, -1),  # "all GPUs" style requests are left to the estimator when there are GPUs
+        (-1, 2.0, 2),  # "all GPUs" style requests are left to the estimator when there are GPUs
         (-1, None, 0),
     ],
 )
@@ -957,8 +958,8 @@ def test_the_driver_decides_and_sees_the_current_mask(monkeypatch):
     "request_, cluster_gpus, local, expected",
     [
         (2, 1.0, True, 0),  # a request no GPU node can host is dropped, however the cluster came to be
-        (2, 1.0, False, 0),  # review finding: more nodes of the same kind would not help
-        (3, 2.0, False, 0),
+        (2, 1.0, False, 2),  # a connected cluster may autoscale bigger GPU nodes
+        (3, 2.0, False, 3),
         (1, None, True, 0),  # no GPU at all on a cluster this process started: it cannot grow
         (1, None, False, 1),  # no GPU at all on a cluster we only connected to: it may autoscale GPU workers from zero
         (4, 0.0, False, 4),
@@ -974,16 +975,16 @@ def test_ray_demand_is_only_kept_when_the_cluster_may_still_grow_gpus(request_, 
 def test_a_kept_request_warns_and_says_what_to_do(flaml_log):
     assert gpu.effective_gpu_reservation(1, _fake_ray(True, None, local=False)) == 1
     assert [r.getMessage() for r in flaml_log] == [
-        "gpu_per_trial=1 cannot be satisfied by a single node of the Ray cluster right now (it has no GPU). "
-        "The request is kept in case the cluster can provision GPU nodes (for example by autoscaling from zero); "
+        "gpu_per_trial=1 cannot be satisfied by a single node of the Ray cluster right now. "
+        "The request is kept in case the cluster can provision suitable GPU nodes (for example by autoscaling); "
         "if it cannot, the trials wait forever (set gpu_per_trial=0 to train on CPU)."
     ]
 
 
-def test_two_small_nodes_do_not_make_a_big_request_possible_on_a_connected_cluster():
+def test_a_request_bigger_than_the_live_nodes_is_kept_on_a_connected_cluster():
     ray = _fake_ray(True, gpus=2.0, local=False)
     ray.nodes = lambda: [_node(1.0), _node(1.0)]
-    assert gpu.effective_gpu_reservation(2, ray) == 0
+    assert gpu.effective_gpu_reservation(2, ray) == 2
     assert gpu.effective_gpu_reservation(1, ray) == 1
 
 
@@ -1316,3 +1317,74 @@ def test_ensemble_members_keep_their_own_gpu_request(data):
     members = dict(automl.model.estimators)
     assert members["xgboost"]._gpu_per_trial_default == 1
     assert members["lgbm"]._gpu_per_trial_default is None
+
+
+@pytest.mark.parametrize(
+    "cluster_gpus, local, expected",
+    [(2, True, 2), (1.0, False, 1), (0, True, 0), (0, False, 1)],
+)
+def test_all_gpus_sentinel_is_never_passed_to_ray(monkeypatch, cluster_gpus, local, expected):
+    monkeypatch.setattr(gpu, "_gpu_capacity", lambda ray: (cluster_gpus, local, "the Ray cluster"))
+    assert gpu.effective_gpu_reservation(-1, object()) == expected
+
+
+def test_all_gpus_sentinel_with_unknown_capacity_reserves_one(monkeypatch):
+    monkeypatch.setattr(gpu, "_gpu_capacity", lambda ray: (None, False, "the Ray cluster"))
+    assert gpu.effective_gpu_reservation(-1, object()) == 1
+
+
+def test_gpu_id_minus_one_means_cpu(monkeypatch):
+    monkeypatch.setattr(flaml_model, "cuda_available", lambda: True)
+    estimator = XGBoostSklearnEstimator(task="binary", n_estimators=4, gpu_id=-1)
+    estimator._apply_gpu_params({"gpu_per_trial": 1})
+    assert estimator.params["device"] == "cpu"
+
+
+def test_clone_before_the_gpu_request_keeps_defaults_replaceable(monkeypatch):
+    monkeypatch.setattr(flaml_model, "xgboost_version", "1.7.6")
+    monkeypatch.setattr(flaml_model, "cuda_available", lambda: True)
+    estimator = clone(XGBoostSklearnEstimator(task="binary", n_estimators=4))._with_gpu_request(1)
+    estimator._apply_gpu_params({"gpu_per_trial": 1})
+    assert estimator.params["tree_method"] == "gpu_hist"
+
+
+def test_passthrough_learner_receives_the_remembered_request():
+    seen = []
+
+    class Passthrough(flaml_model.BaseEstimator):
+        __module__ = "flaml.test_only"  # wrapped like the built-in learners
+
+        GPU_PER_TRIAL_PASSTHROUGH = True
+
+        def fit(self, X_train, y_train, budget=None, **kwargs):
+            seen.append(kwargs.get("gpu_per_trial"))
+            return 0.0
+
+    Passthrough(task="binary")._with_gpu_request(1).fit(None, None)
+    assert seen == [1]
+
+
+def test_cpu_retry_gets_the_remaining_budget(monkeypatch):
+    monkeypatch.setattr(flaml_model, "cuda_available", lambda: True)
+    budgets = []
+
+    class Flaky(flaml_model.BaseEstimator):
+        __module__ = "flaml.test_only"  # wrapped like the built-in learners
+
+        @classmethod
+        def gpu_params(cls, gpu_per_trial):
+            return {"use_gpu": True}
+
+        def _recover_from_gpu_failure(self, exc):
+            return True
+
+        def fit(self, X_train, y_train, budget=None, **kwargs):
+            budgets.append(budget)
+            if len(budgets) == 1:
+                time.sleep(0.2)
+                raise RuntimeError("gpu")
+            return 1.0
+
+    train_time = Flaky(task="binary").fit(None, None, budget=10, gpu_per_trial=1)
+    assert budgets[1] <= 9.8
+    assert train_time >= 1.2

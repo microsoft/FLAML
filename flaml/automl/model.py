@@ -161,16 +161,19 @@ def _consume_gpu_per_trial(fit):
 
     @wraps(fit)
     def wrapper(self, *args, **kwargs):
-        if self.__dict__.get("_gpu_fit_active") or type(self).GPU_PER_TRIAL_PASSTHROUGH:
+        if self.__dict__.get("_gpu_fit_active"):
             return fit(self, *args, **kwargs)
         self._gpu_fit_active = True
         try:
             default = getattr(self, "_gpu_per_trial_default", None)
             if "gpu_per_trial" not in kwargs and default is not None:
                 kwargs["gpu_per_trial"] = default
+            if type(self).GPU_PER_TRIAL_PASSTHROUGH:
+                return fit(self, *args, **kwargs)  # these read gpu_per_trial themselves
             params = getattr(self, "params", None)
             before = dict(params) if isinstance(params, dict) else None
             self._apply_gpu_params(kwargs)
+            start = time.time()
             try:
                 return fit(self, *args, **kwargs)
             except Exception as exc:
@@ -179,7 +182,17 @@ def _consume_gpu_per_trial(fit):
             self._restore_gpu_params()
             self.params.clear()
             self.params.update(before)
-            return fit(self, *args, **kwargs)
+            # the failed attempt counts: retry with what is left of the budget and report the total time
+            spent = time.time() - start
+            budget = args[2] if len(args) > 2 else kwargs.get("budget")
+            if budget is not None:
+                remaining = max(budget - spent, 0.001)  # not 0, which some learners read as "no limit"
+                if len(args) > 2:
+                    args = (*args[:2], remaining, *args[3:])
+                else:
+                    kwargs["budget"] = remaining
+            train_time = fit(self, *args, **kwargs)
+            return train_time + spent if isinstance(train_time, (int, float)) else train_time
         finally:
             self._restore_gpu_params()
             self._gpu_fit_active = False
@@ -249,7 +262,9 @@ class BaseEstimator(sklearn.base.ClassifierMixin, sklearn.base.BaseEstimator):
         params["task"] = self._task
         if getattr(self, "_gpu_per_trial_default", None) is not None:
             params["gpu_per_trial"] = self._gpu_per_trial_default
-            # the same object, not a copy: sklearn.clone checks identity
+        if self._GPU_REPLACEABLE and hasattr(self, "_explicit_params"):
+            # also without a GPU request: a clone may get one later.
+            # The same object, not a copy: sklearn.clone checks identity
             params["_explicit_params"] = self._explicit_params
         if hasattr(self, "_estimator_type"):
             params["_estimator_type"] = self._estimator_type
@@ -1920,12 +1935,16 @@ def _xgboost_gpu_params(gpu_per_trial) -> dict:
 def _xgboost_params_for_fit(self, gpu_per_trial) -> dict:
     gpu_params = self.gpu_params(gpu_per_trial)  # not the module helper: subclasses may override this
     gpu_id = self.params.get("gpu_id")
+    if str(gpu_id) == "-1" and gpu_params.get("tree_method") == "gpu_hist":
+        return {}  # xgboost < 2: the user asked for the CPU
     if gpu_params.get("device") == "cuda" and gpu_id is not None and self.params.get("device") is None:
         # xgboost >= 2.1 rejects ``gpu_id`` together with ``device``: use the legacy ordinal as the device
         try:
-            return {**gpu_params, "device": f"cuda:{int(gpu_id)}", "gpu_id": _DROP_PARAM}
+            ordinal = int(gpu_id)
         except (TypeError, ValueError):
             return gpu_params
+        device = "cpu" if ordinal < 0 else f"cuda:{ordinal}"
+        return {**gpu_params, "device": device, "gpu_id": _DROP_PARAM}
     return gpu_params
 
 
