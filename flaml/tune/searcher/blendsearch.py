@@ -395,9 +395,13 @@ class BlendSearch(Searcher):
                 if self._input_cost_attr == "auto" and self._time_budget_s:
                     self.cost_attr = self._ls.cost_attr = TIME_TOTAL_S
             if "metric_target" in spec:
-                self._metric_target = spec.get("metric_target")
-                # a bare target, like the best loss of AutoML, doesn't tell whether it satisfies the constraints
-                self._metric_target_unverified = bool(self._metric_constraints)
+                metric_target = spec.get("metric_target")
+                # a bare target, like the best loss of AutoML, doesn't tell whether it satisfies the constraints,
+                # unless it is the one that a result has already set and verified
+                verified = getattr(self, "_metric_target_unverified", None) is False
+                if not verified or metric_target != self._metric_target:
+                    self._metric_target_unverified = bool(self._metric_constraints)
+                self._metric_target = metric_target
             num_samples = spec.get("num_samples")
             if num_samples is not None:
                 self._num_samples = (

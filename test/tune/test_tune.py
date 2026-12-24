@@ -997,6 +997,20 @@ def test_feasible_result_replaces_a_supplied_metric_target(mode, sign):
 
 
 @pytest.mark.parametrize("mode, sign", [("min", 1), ("max", -1)])
+def test_supplying_the_verified_metric_target_again_keeps_it(mode, sign):
+    # AutoML passes its best loss to the searcher before each trial
+    searcher = _cost_constrained_cfo(mode)
+    _complete(searcher, "feasible", 0.5 * sign, 0.5)
+    searcher.set_search_properties(metric=None, mode=None, metric_target=0.5 * sign)
+    _complete(searcher, "violating", 0.0, 1.25)
+    assert searcher._metric_target == 0.5 * sign
+    # another target can come from a violating trial of another learner
+    searcher.set_search_properties(metric=None, mode=None, metric_target=0.4 * sign)
+    _complete(searcher, "feasible again", 0.45 * sign, 0.5)
+    assert searcher._metric_target == 0.45 * sign
+
+
+@pytest.mark.parametrize("mode, sign", [("min", 1), ("max", -1)])
 def test_violating_result_sets_the_metric_target_until_a_feasible_one(mode, sign):
     searcher = _cost_constrained_cfo(mode)
     first = _complete(searcher, "violating", 5.0 * sign, 2.0)
