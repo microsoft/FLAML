@@ -40,6 +40,21 @@ def _make_daily_df(n=60, n_targets=1, extra_float_col=False, extra_cat_col=False
     return pd.DataFrame(data), target_names
 
 
+def _use_earlier_calendar_features(monkeypatch):
+    """Generate the non-Fourier calendar features as earlier versions did: the sin and cos of the raw values."""
+    from flaml.automl.time_series import ts_data
+
+    raw_features = ts_data.date_feature_dict
+
+    def date_feature_dict(timestamps):
+        features = {}
+        for name, values in raw_features(timestamps).items():
+            features.update(ts_data.fourier_series(values, name))
+        return features
+
+    monkeypatch.setattr(ts_data, "date_feature_dict", date_feature_dict)
+
+
 def _make_ts_dataset(n=60, n_targets=1, test_len=10, extra_float_col=False, extra_cat_col=False):
     from flaml.automl.time_series.ts_data import TimeSeriesDataset
 
@@ -910,7 +925,7 @@ class TestSARIMAX:
             ("_input_columns", "user_regressors", "X_train"),
         ],
     )
-    def test_column_only_in_the_prediction_data_is_ignored(self, fourier_time_features, column, missing):
+    def test_column_only_in_the_prediction_data_is_ignored(self, fourier_time_features, column, missing, monkeypatch):
         # it doesn't stand in for the calendar feature of that name, which the model was trained on
         from flaml.automl.time_series.ts_data import TimeSeriesDataset
         from flaml.automl.time_series.ts_model import SARIMAX
@@ -918,7 +933,11 @@ class TestSARIMAX:
         ds = _make_ts_dataset(80, test_len=10)
         params = dict(p=1, d=0, q=0, P=0, D=0, Q=0, s=7, monthly_fourier_degree=0)
         est = SARIMAX(task="ts_forecast", fourier_time_features=fourier_time_features, **params)
-        est.fit(ds, budget=10)
+        with monkeypatch.context() as earlier:
+            if not fourier_time_features and "X_train" in missing:
+                _use_earlier_calendar_features(earlier)
+                column = "date_month_sin"
+            est.fit(ds, budget=10)
         assert column in est.regressors
         for attribute in missing:
             delattr(est, attribute)
@@ -950,7 +969,7 @@ class TestSARIMAX:
             (1, ("_input_columns", "user_regressors", "X_train")),
         ],
     )
-    def test_saved_model_forecasts_after_a_gap(self, fourier_time_features, regressors, missing, target):
+    def test_saved_model_forecasts_after_a_gap(self, fourier_time_features, regressors, missing, target, monkeypatch):
         # calendar features are generated for the days in between, but the user's regressor isn't known there
         from flaml.automl.time_series.ts_data import TimeSeriesDataset
         from flaml.automl.time_series.ts_model import ARIMA
@@ -960,10 +979,13 @@ class TestSARIMAX:
         df = df.assign(**{column: rng.normal(size=70) for column in regressors})
         params = dict(p=1, d=0, q=0, monthly_fourier_degree=0, fourier_time_features=fourier_time_features)
         est = ARIMA(task="ts_forecast", **params)
-        est.fit(TimeSeriesDataset(df.iloc[:60], "date", target), budget=10)
+        with monkeypatch.context() as earlier:
+            if not fourier_time_features and "X_train" in missing:
+                _use_earlier_calendar_features(earlier)
+            est.fit(TimeSeriesDataset(df.iloc[:60], "date", target), budget=10)
+            future = df.iloc[60:].drop(columns=target)
+            expected = est.predict(future).to_numpy()
         assert set(est.regressors) > set(regressors)
-        future = df.iloc[60:].drop(columns=target)
-        expected = est.predict(future).to_numpy()
         for attribute in missing:
             delattr(est, attribute)
         assert np.allclose(est.predict(future), expected)
@@ -972,6 +994,34 @@ class TestSARIMAX:
                 est.predict(future.iloc[4:7])
         else:
             assert np.allclose(est.predict(future.iloc[4:7]), expected[4:7])
+
+    @pytest.mark.skipif(
+        not _can_import("statsmodels"),
+        reason="statsmodels not installed",
+    )
+    @pytest.mark.parametrize("estimator", ["ARIMA", "SARIMAX"])
+    def test_saved_model_keeps_an_input_with_calendar_values(self, estimator, monkeypatch):
+        # earlier versions never generated date_month, so it was given, even if it is the calendar month
+        from flaml.automl.time_series import ts_model
+        from flaml.automl.time_series.ts_data import TimeSeriesDataset
+
+        dates = pd.date_range("2024-01-01", periods=70, freq="D")
+        df = pd.DataFrame({"date": dates, "y": np.random.default_rng(0).normal(size=70), "date_month": dates.month})
+        params = dict(p=1, d=0, q=0, monthly_fourier_degree=0, fourier_time_features=0)
+        if estimator == "SARIMAX":
+            params.update(P=0, D=0, Q=0, s=7)
+        est = getattr(ts_model, estimator)(task="ts_forecast", **params)
+        future = df.iloc[60:].drop(columns="y").assign(date_month=np.arange(10.0))
+        with monkeypatch.context() as earlier:
+            _use_earlier_calendar_features(earlier)
+            est.fit(TimeSeriesDataset(df.iloc[:60], "date", "y"), budget=10)
+            expected = est.predict(future).to_numpy()
+        assert {"date_month", "date_dayofweek_sin"} <= set(est.regressors)
+        for attribute in ("_input_columns", "user_regressors", "X_train"):
+            delattr(est, attribute)
+        assert np.allclose(est.predict(future), expected)
+        with pytest.raises(ValueError, match="Exogenous values are required for every period"):
+            est.predict(future.iloc[4:7])
 
     @pytest.mark.skipif(
         not _can_import("statsmodels"),

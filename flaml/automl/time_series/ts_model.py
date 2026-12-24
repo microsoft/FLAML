@@ -420,14 +420,17 @@ class StatsModelsEstimator(TimeSeriesEstimator):
         if regressors is None and self.regressors and exog is not None:
             # A name doesn't tell whether a regressor was given: ARIMA drops constant calendar features, so an
             # input can have the name of one. But the fitted model keeps the training values of its regressors,
-            # and those of a calendar feature follow from the dates
+            # and those of a calendar feature follow from the dates. Raw calendar names such as date_month weren't
+            # generated then, so a regressor of that name was given, also if its values are the calendar months
+            fourier_degree = self.params.get("monthly_fourier_degree", 4)
             calendar = enrich_dataframe(
                 pd.DataFrame({self.time_col: exog.index}),
-                self.params.get("monthly_fourier_degree", 4),
+                fourier_degree,
                 fourier_time=self.params.get("fourier_time_features"),
                 required_columns=self.regressors,
             )
-            regressors = [c for c in self.regressors if c not in calendar or not np.allclose(calendar[c], exog[c])]
+            generated = _legacy_generated_columns(self.time_col, fourier_degree).intersection(calendar)
+            regressors = [c for c in self.regressors if c not in generated or not np.allclose(calendar[c], exog[c])]
         return regressors
 
     def predict(self, X, **kwargs) -> pd.Series:
