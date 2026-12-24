@@ -24,8 +24,6 @@
 
 :fire: Heads-up: [AutoGen](https://microsoft.github.io/autogen/) has moved to a dedicated [GitHub repository](https://github.com/microsoft/autogen). FLAML still ships `flaml.autogen` for compatibility, but it is deprecated. Use AutoGen directly for new projects.
 
-💬 **Join our community**: come chat with FLAML users and maintainers on [Discord](https://discord.gg/Cppx2vSPVP).
-
 ## What is FLAML
 
 FLAML is a lightweight Python library for efficient automation of machine

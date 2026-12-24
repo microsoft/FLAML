@@ -24,8 +24,6 @@
 
 :fire: **重要提醒**：[AutoGen](https://microsoft.github.io/autogen/) 已迁移至专属的[独立 GitHub 仓库](https://github.com/microsoft/autogen)。为保持兼容性，FLAML 仍包含已弃用的 `flaml.autogen` 模块。新项目请直接使用 AutoGen 独立包。
 
-💬 **社区交流**：欢迎加入 [Discord](https://discord.gg/Cppx2vSPVP) 社区，与 FLAML 维护者和其他用户一起交流。
-
 ## 什么是 FLAML
 
 FLAML 是一个轻量级 Python 算法库，专注于机器学习（ML）与人工智能操作（AI Operations）的高效自动化。它能够自动化编排基于大语言模型、经典机器学习模型等工作流，并极致优化其性能表现。
