@@ -577,6 +577,55 @@ def test_lexicographic_best_does_not_depend_on_the_order_of_equal_scores(one, to
         assert results[_lexico_best_index(results, objectives)]["cost"] == 0
 
 
+@pytest.mark.parametrize("number", [Decimal, Fraction])
+@pytest.mark.parametrize(
+    "mode, tolerance, best, score", [("max", 0.95, 1.0, "0.05"), ("max", "95%", 1, "0.05"), ("min", 0.7, 2.5, "3.2")]
+)
+def test_lexicographic_winner_is_not_dominated(mode, tolerance, best, score, number):
+    from flaml import tune
+    from flaml.tune._objectives import _lexico_best_index
+    from flaml.tune.searcher.flow2 import FLOW2
+
+    objectives = {
+        "metrics": ["score", "cost"],
+        "modes": [mode, "min"],
+        "tolerances": {"score": tolerance, "cost": 0},
+        "targets": {"score": -float("inf") if mode == "min" else float("inf"), "cost": -float("inf")},
+    }
+    # the float is slightly better than the exact score, and costs less
+    assert float(score) > number(score) if mode == "max" else float(score) >= number(score)
+    for scores in ([(best, 5), (float(score), 0)], [(best, 5), (float(score), 0), (number(score), 1)]):
+        for order in permutations(scores):
+            results = [{"score": value, "cost": cost} for value, cost in order]
+            assert results[_lexico_best_index(results, objectives)]["cost"] == 0
+            # the search has the same incumbent
+            searcher = FLOW2(
+                {"x": 0.5}, metric="score", mode=mode, space={"x": tune.uniform(0, 1)}, lexico_objectives=objectives
+            )
+            for index, result in enumerate(results):
+                searcher.suggest(str(index))
+                searcher.on_trial_complete(str(index), result)
+            assert searcher.best_obj["cost"] == 0
+
+
+@pytest.mark.parametrize("mode", ["min", "max"])
+@pytest.mark.parametrize("one", [1, 1.0, Decimal(1), Fraction(1)], ids=lambda one: type(one).__name__)
+def test_lexicographic_tolerance_has_one_bound_for_all_types(one, mode):
+    def best(scores):
+        return _lexicographic_best([score if mode == "min" else -score for score in scores], 0.1, mode)
+
+    # 1.1 is within 0.1 of 1, whatever its type, although a float of 1.1 is slightly more
+    for score in (1.1, Decimal("1.1"), Fraction("1.1"), Fraction(1.1)):
+        assert best([score, one]) == 0
+    # and nothing beyond it, not even by less than a float can tell
+    beyond = Decimal("1.10000000000000001")
+    for score in (np.nextafter(1.1, 2), beyond, Fraction(beyond)):
+        assert best([score, one]) == 1
+    # but what is better than a score within the tolerance is within it too
+    assert beyond < 1.1
+    assert best([beyond, 1.1, one]) == best([beyond, one, 1.1]) == 0
+
+
 def test_lexicographic_tolerance_of_ints():
     # an int that a float can hold is one, so 1.1 is within 0.1 of 1, although it is slightly more than 11/10
     assert _lexicographic_best([1.1, 1], 0.1) == 0
@@ -584,10 +633,14 @@ def test_lexicographic_tolerance_of_ints():
     assert _lexicographic_best([10**400 + 1, 10**400], 1) == 0
     assert _lexicographic_best([10**400 + 2, 10**400], 1) == 1
     assert _lexicographic_best([10**400 + 2, 10**400], float("inf")) == 0
-    # a float holds these scores too, but it would round the sum of 2**60 and 200 up to 2**60 + 256
-    for number in (int, float, Decimal, Fraction):
-        assert _lexicographic_best([number(2**60 + 256), 2**60], 200) == 1
-        assert _lexicographic_best([number(2**60 + 256), 2**60], 256) == 0
+    # a float would round the sum of 2**60 and 200 up to 2**60 + 256
+    for tolerance in (200, 200.0, Decimal(200)):
+        for number in (int, Decimal, Fraction):
+            assert _lexicographic_best([number(2**60 + 200), 2**60], tolerance) == 0
+            assert _lexicographic_best([number(2**60 + 201), 2**60], tolerance) == 1
+        for number in (int, float, Decimal, Fraction):
+            assert _lexicographic_best([number(2**60 + 256), 2**60], tolerance) == 1
+            assert _lexicographic_best([number(2**60 + 256), 2**60], tolerance + 56) == 0
 
 
 @pytest.mark.parametrize("nan", [float("nan"), Decimal("NaN"), Decimal("sNaN"), np.longdouble("nan")])

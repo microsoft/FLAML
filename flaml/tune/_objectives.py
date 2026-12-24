@@ -136,14 +136,24 @@ def _is_float(value):
     return isinstance(value, float) or value == _to_float(value)
 
 
-def _lexico_bounds(best, metric, mode, objectives):
-    """The largest values of the minimized ``metric`` that still count as good as ``best``.
+def _as_printed(value):
+    """The number ``value`` as a Fraction. If a float holds it, that is the decimal it prints as: 1/10 for 0.1."""
+    if not _is_finite(value):
+        return value
+    exact = Fraction(value)
+    # a large float doesn't print all of its digits, but it is a whole number
+    return Fraction(repr(_to_float(value))) if exact.denominator > 1 and _is_float(value) else exact
 
-    They depend on the number only, so 1, 1.0 and Decimal("1") have the same ones. The first is for a score
-    that a float holds. It is the sum of floats, where 0.4 is within 0.3 of 0.1. The second is for any other
-    score. It is exact, with 0.2 as 1/5, so that Decimal("1.2") is within 0.2 of 1. Both are exact if no
-    float holds ``best``, and for integers with an int tolerance, since a float would round a large sum.
+
+def _lexico_bound(values, metric, mode, objectives):
+    """The largest of the minimized ``values`` of ``metric`` that counts as good as the best one.
+
+    The sum of the best value and the tolerance is exact, with every number read as the decimal it prints
+    as: 0.4 is within 0.3 of 0.1. A single bound for values of all types makes sure that whatever is better
+    than a value within the tolerance is within it too.
     """
+    # like np.min, a NaN if there is one
+    best = min(values, key=lambda value: (value == value, value))
     tolerance = _to_exact(objectives["tolerances"][metric])
     relative = isinstance(tolerance, str)
     if relative:
@@ -151,46 +161,41 @@ def _lexico_bounds(best, metric, mode, objectives):
             raise ValueError(f"String tolerance of {metric} should use % as the suffix.")
         tolerance = float(tolerance[:-1])
     target = _to_exact(objectives["targets"][metric])
-    target = -target if mode == "max" else target
-    if not (_is_finite(best) and _is_finite(tolerance)):
-        return (max(best if _is_finite(tolerance) else tolerance, target),) * 2
-
-    def add_tolerance(best, tolerance):
-        return best + (abs(best) * tolerance / 100 if relative else tolerance)
-
-    exact = add_tolerance(Fraction(best), Fraction(tolerance if isinstance(tolerance, Rational) else str(tolerance)))
-    is_rounded = _is_float(best) and (isinstance(tolerance, float) or exact.denominator > 1)
-    return max(add_tolerance(float(best), _to_float(tolerance)) if is_rounded else exact, target), max(exact, target)
-
-
-def _is_within(value, bounds):
-    return value <= bounds[0] or (not _is_float(value) and value <= bounds[1])
+    if _is_finite(best) and _is_finite(tolerance):
+        best, tolerance = _as_printed(best), _as_printed(tolerance)
+        limit = best + (abs(best) * tolerance / 100 if relative else tolerance)
+    else:
+        limit = best if _is_finite(tolerance) else tolerance
+    limit = max(limit, _as_printed(-target if mode == "max" else target))
+    # the largest float that prints as a number up to the limit
+    float_limit = _to_float(limit)
+    if _as_printed(float_limit) > limit:
+        float_limit = math.nextafter(float_limit, -math.inf)
+    return max((value for value in values if value <= (float_limit if _is_float(value) else limit)), default=limit)
 
 
 def _lexico_feasible(histories, objectives):
+    """The indices of the results as good as the best ones, and the bound of each objective for that."""
     feasible = range(len(histories[objectives["metrics"][0]]))
-    best = {}
+    bounds = {}
     for metric, mode in zip(objectives["metrics"], objectives["modes"]):
         if not feasible:
             break
         # not as a NumPy array, which would round large integers to floats if there is a float among them
-        values = [(index, histories[metric][index]) for index in feasible]
-        # like np.min, a NaN if there is one
-        best[metric] = min((value for _, value in values), key=lambda value: (value == value, value))
-        bounds = _lexico_bounds(best[metric], metric, mode, objectives)
-        feasible = [index for index, value in values if _is_within(value, bounds)]
-    return feasible, best
+        values = [histories[metric][index] for index in feasible]
+        bounds[metric] = _lexico_bound(values, metric, mode, objectives)
+        feasible = [index for index, value in zip(feasible, values) if value <= bounds[metric]]
+    return feasible, bounds
 
 
-def _lexico_better(candidate, incumbent, objectives, best):
-    for metric, mode in zip(objectives["metrics"], objectives["modes"]):
-        if metric not in best:
+def _lexico_better(candidate, incumbent, objectives, bounds):
+    metrics = objectives["metrics"]
+    for metric in metrics:
+        if metric not in bounds:
             return False
-        bounds = _lexico_bounds(best[metric], metric, mode, objectives)
-        if _is_within(candidate[metric], bounds) and _is_within(incumbent[metric], bounds):
+        if candidate[metric] <= bounds[metric] and incumbent[metric] <= bounds[metric]:
             continue
         return candidate[metric] < incumbent[metric]
-    metrics = objectives["metrics"]
     return tuple(candidate[key] for key in metrics) < tuple(incumbent[key] for key in metrics)
 
 
