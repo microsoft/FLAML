@@ -1027,6 +1027,56 @@ class TestSARIMAX:
         not _can_import("statsmodels"),
         reason="statsmodels not installed",
     )
+    @pytest.mark.parametrize("fourier_time_features", [0, 1])
+    def test_saved_arima_keeps_an_input_named_like_a_dropped_feature(self, fourier_time_features, monkeypatch):
+        # ARIMA drops date_hour_sin, which is 0 for daily data, so it was given, even if it is almost 0
+        from flaml.automl.time_series.ts_data import TimeSeriesDataset
+        from flaml.automl.time_series.ts_model import ARIMA
+
+        rng = np.random.default_rng(0)
+        df = pd.DataFrame({"date": pd.date_range("2024-01-01", periods=70, freq="D"), "y": rng.normal(size=70)})
+        df["date_hour_sin"] = 1e-10 * rng.normal(size=70)
+        params = dict(p=1, d=0, q=0, monthly_fourier_degree=0, fourier_time_features=fourier_time_features)
+        est = ARIMA(task="ts_forecast", **params)
+        future = df.iloc[60:].drop(columns="y")
+        with monkeypatch.context() as earlier:
+            if not fourier_time_features:
+                _use_earlier_calendar_features(earlier)
+            est.fit(TimeSeriesDataset(df.iloc[:60], "date", "y"), budget=10)
+            expected = est.predict(future).to_numpy()
+        assert {"date_hour_sin", "date_dayofweek_sin"} <= set(est.regressors)
+        for attribute in ("_input_columns", "user_regressors", "X_train"):
+            delattr(est, attribute)
+        assert np.allclose(est.predict(future), expected)
+        with pytest.raises(ValueError, match="Exogenous values are required for every period"):
+            est.predict(future.iloc[4:7])
+
+    @pytest.mark.skipif(
+        not _can_import("statsmodels"),
+        reason="statsmodels not installed",
+    )
+    def test_saved_arima_generates_constant_monthly_features(self):
+        # ARIMA keeps them, unlike the other calendar features: they are constant for month starts
+        from flaml.automl.time_series.ts_data import TimeSeriesDataset
+        from flaml.automl.time_series.ts_model import ARIMA
+
+        dates = pd.date_range("2019-01-01", periods=70, freq="MS")
+        df = pd.DataFrame({"date": dates, "y": np.random.default_rng(0).normal(size=70)})
+        est = ARIMA(task="ts_forecast", p=1, d=0, q=0, monthly_fourier_degree=1, fourier_time_features=1)
+        est.fit(TimeSeriesDataset(df.iloc[:60], "date", "y"), budget=10)
+        exog = est._model.model.data.orig_exog
+        assert any(exog[column].nunique() == 1 for column in exog)
+        future = df.iloc[60:].drop(columns="y")
+        expected = est.predict(future).to_numpy()
+        for attribute in ("_input_columns", "user_regressors", "X_train"):
+            delattr(est, attribute)
+        assert np.allclose(est.predict(future), expected)
+        assert np.allclose(est.predict(future.iloc[4:7]), expected[4:7])
+
+    @pytest.mark.skipif(
+        not _can_import("statsmodels"),
+        reason="statsmodels not installed",
+    )
     def test_non_fourier_calendar_features_keep_an_intercept(self):
         # the cosines of whole turns used to be a constant regressor; the raw calendar values aren't
         from flaml.automl.time_series.ts_data import TimeSeriesDataset

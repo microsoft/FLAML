@@ -396,6 +396,9 @@ class Prophet(TimeSeriesEstimator):
 
 
 class StatsModelsEstimator(TimeSeriesEstimator):
+    # whether fit drops the calendar features that are constant in the training data
+    _drops_constant_features = False
+
     def _target_name(self) -> str:
         # ``self.target_names`` is set either as a string (e.g., ARIMA.fit
         # at line 447) or as a list (the TimeSeriesEstimator default), so
@@ -421,11 +424,13 @@ class StatsModelsEstimator(TimeSeriesEstimator):
             # A name doesn't tell whether a regressor was given: ARIMA drops constant calendar features, so an
             # input can have the name of one. But the fitted model keeps the training values of its regressors,
             # and those of a calendar feature follow from the dates. Raw calendar names such as date_month weren't
-            # generated then, so a regressor of that name was given, also if its values are the calendar months
+            # generated then, so a regressor of that name was given, also if its values are the calendar months.
+            # So was one with the name of a feature that ARIMA dropped, however close its values are
             fourier_degree = self.params.get("monthly_fourier_degree", 4)
             calendar = enrich_dataframe(
                 pd.DataFrame({self.time_col: exog.index}),
                 fourier_degree,
+                remove_constants=self._drops_constant_features,
                 fourier_time=self.params.get("fourier_time_features"),
                 required_columns=self.regressors,
             )
@@ -567,6 +572,8 @@ class StatsModelsEstimator(TimeSeriesEstimator):
 class ARIMA(StatsModelsEstimator):
     """The class for tuning ARIMA."""
 
+    _drops_constant_features = True
+
     def __init__(self, **kwargs):
         super().__init__(**kwargs)
         if not all([p in self.params for p in ["p", "d", "q"]]):
@@ -612,7 +619,7 @@ class ARIMA(StatsModelsEstimator):
         import warnings
 
         super().fit(X_train, y_train, budget=budget, **kwargs)
-        X_train = self.enrich(X_train, remove_constants=True)
+        X_train = self.enrich(X_train, remove_constants=self._drops_constant_features)
 
         warnings.filterwarnings("ignore")
         from statsmodels.tsa.arima.model import ARIMA as ARIMA_estimator

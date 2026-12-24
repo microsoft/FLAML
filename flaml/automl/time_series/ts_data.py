@@ -425,15 +425,13 @@ def enrich_dataframe(
             new_cols.append(extras)
             date_feat = date_feature_dict_fourier(df[col]) if fourier_time else date_feature_dict(df[col])
             date_feat = {k: v for k, v in date_feat.items() if k not in taken}
+            if not fourier_time:
+                legacy = _legacy_date_feature_dict(df[col])
+                date_feat.update({k: legacy[k] for k in required_columns if k in legacy and k not in taken})
             if remove_constants:
                 re_date_feat = {k: v for k, v in date_feat.items() if v.nunique(dropna=False) >= 2}
             else:
                 re_date_feat = date_feat
-            if not fourier_time:
-                legacy = _legacy_date_feature_dict(df[col])
-                re_date_feat.update(
-                    {k: legacy[k] for k in required_columns if k in legacy and k not in taken and k not in re_date_feat}
-                )
             taken.update(re_date_feat)
 
             date_feat = pd.DataFrame(re_date_feat, index=df.index)
