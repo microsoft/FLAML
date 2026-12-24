@@ -1332,8 +1332,9 @@ class AutoML(BaseEstimator):
                         TemporalFusionTransformerEstimator read it directly (the latter rounds a
                         fractional request up to whole devices; 0 selects the CPU). Other FLAML
                         estimators ignore it. A custom learner that overrides `fit` receives it
-                        unchanged; one that relies on `BaseEstimator.fit` can opt in by overriding
-                        `BaseEstimator.gpu_params`. With Ray, a request that no GPU node can host (more
+                        unchanged and must pass it on to `BaseEstimator.fit` or configure the GPU
+                        itself; overriding only `BaseEstimator.gpu_params` has no effect unless
+                        `BaseEstimator.fit` runs. With Ray, a request that no GPU node can host (more
                         GPUs than any node has) is dropped with a warning and the trials run on CPU.
                         With no GPU at all the same happens on a local cluster, but a cluster that is
                         only connected to (possibly remote, or autoscaling from zero) keeps the
@@ -2524,8 +2525,9 @@ class AutoML(BaseEstimator):
                         TemporalFusionTransformerEstimator read it directly (the latter rounds a
                         fractional request up to whole devices; 0 selects the CPU). Other FLAML
                         estimators ignore it. A custom learner that overrides `fit` receives it
-                        unchanged; one that relies on `BaseEstimator.fit` can opt in by overriding
-                        `BaseEstimator.gpu_params`. With Ray, a request that no GPU node can host (more
+                        unchanged and must pass it on to `BaseEstimator.fit` or configure the GPU
+                        itself; overriding only `BaseEstimator.gpu_params` has no effect unless
+                        `BaseEstimator.fit` runs. With Ray, a request that no GPU node can host (more
                         GPUs than any node has) is dropped with a warning and the trials run on CPU.
                         With no GPU at all the same happens on a local cluster, but a cluster that is
                         only connected to (possibly remote, or autoscaling from zero) keeps the
