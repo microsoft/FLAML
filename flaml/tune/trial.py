@@ -26,7 +26,7 @@ from numbers import Number
 
 import numpy as np
 
-from ._objectives import _compare
+from ._objectives import _compare, _is_finite, _to_exact
 
 
 def _copy_result(value, memo=None):
@@ -105,12 +105,22 @@ def _infinite_beyond_float(value):
         return math.inf if value > 0 else -math.inf
 
 
-def _average(formula, values):
-    """``formula(values)``, computed with floats if the values don't mix, like a Decimal and a float, or overflow."""
+def _average(formula, values, exact_formula=None):
+    """``formula(values)``, and the exact average if that has to be used instead, otherwise None.
+
+    It is used if the values don't mix, like a Decimal and a float, or if they overflow. The first value
+    returned is then its float, which is infinite if the average is beyond the float range.
+    """
     try:
-        return formula(values)
+        average = formula(values)
+        if not isinstance(average, float) or math.isfinite(average) or not all(map(_is_finite, values)):
+            return average, None
     except (ArithmeticError, TypeError):
-        return formula([_infinite_beyond_float(value) for value in values])
+        finite = [_is_finite(value) for value in values]
+        if not all(finite):
+            return formula([0.0 if is_finite else float(value) for value, is_finite in zip(values, finite)]), None
+    exact = (exact_formula or formula)([Fraction(_to_exact(value)) for value in values])
+    return _infinite_beyond_float(exact), exact
 
 
 class Trial:
@@ -180,17 +190,24 @@ class Trial:
                     for scope, is_better in (("max", operator.gt), ("min", operator.lt)):
                         if not _compare(is_better, self.metric_analysis[metric][scope], value):
                             self.metric_analysis[metric][scope] = value
-                    self.metric_analysis[metric]["avg"] = _average(
+                    # the last average is kept exact if it is beyond the float range: later reports can bring it back
+                    average, exact = _average(
                         lambda values: 1 / step * (values[0] + (step - 1) * values[1]),
-                        (sample, self.metric_analysis[metric]["avg"]),
+                        (sample, self._exact_averages.pop(metric, self.metric_analysis[metric]["avg"])),
+                        lambda values: (values[0] + (step - 1) * values[1]) / step,
                     )
+                    self.metric_analysis[metric]["avg"] = average
+                    if exact is not None and math.isinf(average):
+                        self._exact_averages[metric] = exact
                     self.metric_analysis[metric]["last"] = value
 
                     for n in self.n_steps:
                         key = f"last-{n:d}-avg"
                         window = self.metric_n_steps[metric][str(n)]
                         window.append(sample)
-                        self.metric_analysis[metric][key] = _average(lambda values: sum(values) / len(values), window)
+                        self.metric_analysis[metric][key] = _average(lambda values: sum(values) / len(values), window)[
+                            0
+                        ]
 
     def set_status(self, status):
         """Sets the status of the trial."""

@@ -517,6 +517,36 @@ def test_format_loss(loss, text):
     assert _format_loss(loss) == text
 
 
+@pytest.mark.parametrize("ensemble", [False, True])
+def test_automl_with_losses_that_do_not_mix(ensemble):
+    from flaml import AutoML
+
+    losses = [np.int32(3), Decimal("1.5"), Fraction(5, 4), np.float32(1.375), Decimal("1.125"), 2]
+    reported = []
+
+    def metric(*args, **kwargs):
+        reported.append(losses[len(reported) % len(losses)])
+        return reported[-1], {}
+
+    X = np.random.default_rng(0).normal(size=(60, 2))
+    automl = AutoML()
+    automl.fit(
+        X,
+        X[:, 0],
+        task="regression",
+        metric=metric,
+        estimator_list=["rf", "extra_tree"],
+        max_iter=6,
+        time_budget=-1,
+        eval_method="holdout",
+        ensemble=ensemble,
+        n_jobs=1,
+        verbose=0,
+    )
+    assert {type(loss) for loss in reported} >= {Decimal, np.int32}
+    assert automl.best_loss == Decimal("1.125")
+
+
 def test_retained_model_is_checked_like_the_selection(monkeypatch):
     # a logged metric named trained_estimator is looked up in metric_for_logging for both
     from types import SimpleNamespace

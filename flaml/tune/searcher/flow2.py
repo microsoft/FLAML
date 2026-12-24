@@ -25,7 +25,13 @@ except (ImportError, AssertionError):
     from .suggestion import Searcher
 from flaml.config import SAMPLE_MULTIPLY_FACTOR
 
-from .._objectives import _is_valid_score, _lexico_better, _lexico_feasible, _with_lexico_defaults
+from .._objectives import (
+    _is_valid_score,
+    _lexico_better,
+    _lexico_feasible,
+    _minimized_objectives,
+    _with_lexico_defaults,
+)
 from ..space import (
     complete_config,
     denormalize,
@@ -495,12 +501,12 @@ class FLOW2(Searcher):
     def _to_minimize(self, obj):
         """The objective, or the dict of lexicographic objectives, to minimize internally.
 
-        It is computed with floats, because a score can be of any real type, and some, such as Decimal,
-        don't mix with floats. The result itself keeps the reported score.
+        One objective is computed with floats, because a score can be of any real type, and some, such as
+        Decimal, don't mix with floats. Lexicographic ones are only compared, so they stay exact, and the
+        search prefers the same result as ExperimentAnalysis. The result itself keeps the reported score.
         """
         if isinstance(obj, dict):
-            modes = dict(zip(self.lexico_objectives["metrics"], self.lexico_objectives["modes"]))
-            return {k: -float(v) if modes[k] == "max" else float(v) for k, v in obj.items()}
+            return _minimized_objectives(obj, self.lexico_objectives)
         return float(obj) * self.metric_op
 
     def on_trial_complete(self, trial_id: str, result: Optional[Dict] = None, error: bool = False):

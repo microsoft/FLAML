@@ -11,7 +11,7 @@ from flaml.automl.logger import logger
 from flaml.automl.ml import compute_estimator, train_estimator
 from flaml.automl.spark import DataFrame, Series, psDataFrame, psSeries
 from flaml.automl.time_series.ts_data import TimeSeriesDataset
-from flaml.tune._objectives import _compare, _constraint_value, _is_valid_score
+from flaml.tune._objectives import _compare, _constraint_value, _is_valid_score, _to_exact
 
 try:
     from flaml.fabric.autofe import parse_autofe_config
@@ -34,6 +34,14 @@ def satisfies_metric_constraints(result, metric_constraints) -> bool:
         except (TypeError, ValueError):
             return False
     return True
+
+
+def _loss_order(feasible, loss):
+    """Sorts results that satisfy the metric constraints first, then by loss.
+
+    The losses of a custom metric can be of types that don't compare, such as Decimal and np.int32.
+    """
+    return not feasible, _to_exact(loss)
 
 
 def _fixed_point_key(value):
@@ -378,7 +386,11 @@ class SearchState:
             self.base_eci = time_used
         # prefer results that satisfy the metric constraints, then a lower loss
         feasible = bool(result) and satisfies_metric_constraints(result, self.metric_constraints)
-        if obj is not None and _is_valid_score(obj) and (not feasible, obj) < (not self.best_feasible, self.best_loss):
+        if (
+            obj is not None
+            and _is_valid_score(obj)
+            and _loss_order(feasible, obj) < _loss_order(self.best_feasible, self.best_loss)
+        ):
             first = self.best_loss == np.inf or feasible != self.best_feasible
             self.best_loss_old = 2 * obj if first else self.best_loss
             self.best_feasible = feasible

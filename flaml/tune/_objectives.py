@@ -161,12 +161,16 @@ def _lexico_bound(values, metric, mode, objectives):
             raise ValueError(f"String tolerance of {metric} should use % as the suffix.")
         tolerance = float(tolerance[:-1])
     target = _to_exact(objectives["targets"][metric])
+    target = _as_printed(-target if mode == "max" else target)
+    if tolerance == 0 and not target > best:
+        # nothing to add: reading the best value as the decimal it prints as would only change it
+        return best
     if _is_finite(best) and _is_finite(tolerance):
         best, tolerance = _as_printed(best), _as_printed(tolerance)
         limit = best + (abs(best) * tolerance / 100 if relative else tolerance)
     else:
         limit = best if _is_finite(tolerance) else tolerance
-    limit = max(limit, _as_printed(-target if mode == "max" else target))
+    limit = max(limit, target)
     # the largest float that prints as a number up to the limit
     float_limit = _to_float(limit)
     if _as_printed(float_limit) > limit:

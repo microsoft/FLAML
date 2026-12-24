@@ -35,6 +35,7 @@ from flaml.automl.state import (
     SearchState,
     _fixed_grid_variants,
     _fixed_point_key,
+    _loss_order,
     satisfies_metric_constraints,
 )
 from flaml.automl.task.factory import task_factory
@@ -57,7 +58,7 @@ from flaml.default import suggest_learner
 from flaml.fabric import is_fabric_runtime
 from flaml.fabric.logger import init_kusto_logger
 from flaml.fabric.telemetry import log_telemetry
-from flaml.tune._objectives import _constraint_value, _is_valid_score, _to_float
+from flaml.tune._objectives import _constraint_value, _is_valid_score, _to_exact, _to_float
 from flaml.tune.searcher.suggestion import Searcher
 from flaml.tune.spark.utils import check_spark, get_broadcast_data
 from flaml.version import __version__ as flaml_version
@@ -3878,7 +3879,7 @@ class AutoML(BaseEstimator):
                 "regression",
             ):
                 search_states = list(x for x in self._search_states.items() if x[1].best_config)
-                search_states.sort(key=lambda x: (not x[1].best_feasible, x[1].best_loss))
+                search_states.sort(key=lambda x: _loss_order(x[1].best_feasible, x[1].best_loss))
                 estimators = [
                     (
                         x[0],
@@ -3900,7 +3901,7 @@ class AutoML(BaseEstimator):
                         ),
                     )
                     for x in search_states[2:]
-                    if x[1].best_loss < 4 * self._selected.best_loss
+                    if _to_exact(x[1].best_loss) < 4 * _to_exact(self._selected.best_loss)
                 ]
                 logger.info([(estimator[0], estimator[1].params) for estimator in estimators])
             if len(estimators) > 1:
@@ -4029,9 +4030,8 @@ class AutoML(BaseEstimator):
     def _improves_best(self, search_state) -> bool:
         """Whether the best of search_state beats the best so far: one that satisfies
         the metric constraints beats one that doesn't, then the lower loss wins."""
-        return (not search_state.best_feasible, search_state.best_loss) < (
-            not self._state.best_feasible,
-            self._state.best_loss,
+        return _loss_order(search_state.best_feasible, search_state.best_loss) < _loss_order(
+            self._state.best_feasible, self._state.best_loss
         )
 
     def _update_search_state(self, search_state, result, time_used):
@@ -4048,11 +4048,11 @@ class AutoML(BaseEstimator):
                 self._log_type == "all"
                 # without the model, as SearchState.update checks it: a metric named trained_estimator
                 # is then looked up in metric_for_logging
-                or (
-                    not satisfies_metric_constraints(logged_result, search_state.metric_constraints),
+                or _loss_order(
+                    satisfies_metric_constraints(logged_result, search_state.metric_constraints),
                     result["val_loss"],
                 )
-                < (not self._state.best_feasible, self._state.best_loss)
+                < _loss_order(self._state.best_feasible, self._state.best_loss)
             )
         )
         if retain_model:

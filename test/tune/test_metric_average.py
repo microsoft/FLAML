@@ -44,7 +44,7 @@ def test_average_avoids_numpy_scalar_overflow(value):
         ([Decimal("NaN"), 1.0], np.nan),
         ([10**400, 10**400], np.inf),
         # each fits in a float, but their sum doesn't
-        ([10**308, 1e308], np.inf),
+        ([10**308, 1e308], 1e308),
         ([Fraction(1, 2), np.longdouble(1.5)], 1.0),
     ],
     ids=[
@@ -98,6 +98,23 @@ def test_average_beyond_float_is_not_a_finite_float(huge, scope):
     assert analysis.get_best_trial("m", "max", scope, filter_nan_and_inf=False) is trials[0]
 
 
+@pytest.mark.parametrize("number", [int, Fraction, Decimal])
+def test_average_returns_from_beyond_the_float_range(number):
+    huge = number(10**400)
+    trial = _report(huge, 0, 0)
+    assert trial.metric_analysis["m"]["avg"] == np.inf
+    for value, average in ((-huge, 0), (1, 0.2), (np.float32(5), 1), (-huge, -np.inf), (float("inf"), np.inf)):
+        trial.update_last_result({"m": value})
+        assert trial.metric_analysis["m"]["avg"] == pytest.approx(average)
+    # an infinite report stays, unlike a finite one beyond the float range
+    trial.update_last_result({"m": -huge})
+    assert trial.metric_analysis["m"]["avg"] == np.inf
+
+
+def test_average_of_floats_does_not_overflow():
+    assert _report(1.5e308, 1.5e308, 1.5e308).metric_analysis["m"]["avg"] == 1.5e308
+
+
 def test_average_of_one_report_is_the_report():
     # so that every scope ranks trials with one report each the same
     for value in (Decimal("1.0000000000000000001"), Fraction(1, 3), 10**400, 2**60 + 1):
@@ -109,7 +126,7 @@ def test_average_of_large_ints_and_a_float():
     # each of them fits in a float, but adding a float to the sum of the ints raises OverflowError
     large = 7 * 10**307
     stats = _report(large, large, large, 0.5).metric_analysis["m"]
-    assert stats["last-5-avg"] == stats["last-10-avg"] == np.inf
+    assert stats["avg"] == stats["last-5-avg"] == stats["last-10-avg"] == 5.25e307
     # without the float, the sum of the ints is exact
     assert _report(large, large, large).metric_analysis["m"]["last-5-avg"] == 7e307
 

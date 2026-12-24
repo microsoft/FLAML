@@ -533,6 +533,41 @@ def test_lexicographic_best_is_exact(worse, better, tolerance):
         assert _lexicographic_best([better, worse], tolerance, "max") == 1
 
 
+@pytest.mark.parametrize("tolerance", [0, 0.0, "0%", Decimal(0)])
+def test_zero_lexicographic_tolerance_adds_nothing_to_the_best_score(tolerance):
+    # a float holds the best score exactly, but prints it as 1000000000000000.4
+    scores = [Decimal("1000000000000000.39"), Decimal("1000000000000000.375")]
+    assert _lexicographic_best(scores, tolerance) == 1
+    assert _lexicographic_best([-score for score in scores], tolerance, "max") == 1
+    # a dominated float of 1.1, which is slightly larger, doesn't make room for the first score
+    scores = [Decimal("1.10000000000000001"), Decimal("1.1")]
+    assert _lexicographic_best(scores, tolerance) == 1
+    assert _lexicographic_best([*scores, 1.1], tolerance) == 1
+    # a target still does
+    assert _lexicographic_best(scores, tolerance, target=1.2) == 0
+
+
+@pytest.mark.parametrize("mode", ["min", "max"])
+@pytest.mark.parametrize(
+    "worse, better",
+    [(2**53 + 1, 2**53), (Decimal("1.0000000000000000001"), 1), (Fraction(10**20 + 1, 10**20), np.int32(1))],
+)
+def test_lexicographic_search_is_exact(mode, worse, better):
+    # as floats, the scores are equal, and the worse one costs less
+    if mode == "max":
+        worse, better = better, worse
+    from flaml import tune
+    from flaml.tune.searcher.flow2 import FLOW2
+
+    objectives = {"metrics": ["score", "cost"], "modes": [mode, "min"], "tolerances": {}, "targets": {}}
+    searcher = FLOW2({"x": 0.5}, space={"x": tune.uniform(0, 1)}, lexico_objectives=objectives)
+    for index, score in enumerate((worse, better)):
+        config = searcher.suggest(str(index))
+        searcher.on_trial_complete(str(index), {"score": score, "cost": index})
+    assert searcher.best_config == config
+    assert _lexicographic_best([worse, better], 0, mode) == 1
+
+
 def test_lexicographic_target_is_exact():
     # a score that reaches the target counts as good as a better one
     just_below_one = Decimal("0." + "9" * 40)
