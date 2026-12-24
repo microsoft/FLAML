@@ -455,10 +455,11 @@ def enrich_dataset(
     """Add calendar features to both partitions, see enrich_dataframe.
 
     By default, input_columns are the columns of both partitions, so that a feature which only one
-    of them has isn't silently a calendar feature in the other.
+    of them has isn't silently a calendar feature in the other. The targets always count as input columns.
     """
     if input_columns is None:
         input_columns = [*X.train_data.columns, *(() if X.test_data is None else X.test_data.columns)]
+    input_columns = [*input_columns, *X.target_names]
 
     def enrich(df):
         return enrich_dataframe(df, fourier_degree, remove_constants, fourier_time, input_columns, required_columns)

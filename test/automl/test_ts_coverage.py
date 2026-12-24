@@ -381,6 +381,32 @@ class TestEnrichDataframe:
         # the timestamps can also be a Series
         assert "date_month_sin" in est.enrich(pd.Series(dates, name="date")).columns
 
+    @pytest.mark.parametrize("saved", ["user_regressors", "X_train", "extra_regressors"])
+    def test_model_saved_before_input_columns_ignores_new_date_columns(self, saved):
+        # the training data had no date column named start, so start_month_sin was an input
+        from types import SimpleNamespace
+
+        from flaml.automl.time_series.ts_data import TimeSeriesDataset
+        from flaml.automl.time_series.ts_model import Prophet as ProphetEst
+
+        est = ProphetEst(task="ts_forecast", fourier_time_features=True, monthly_fourier_degree=0)
+        est.time_col, est.target_names = "date", ["y"]
+        regressors = ["date_month_sin", "start_month_sin"]
+        dates = pd.DataFrame({"date": pd.date_range("2020-01-01", periods=5, freq="D")})
+        est._model = SimpleNamespace(extra_regressors=dict.fromkeys(regressors, {}))
+        if saved == "user_regressors":
+            est.user_regressors = regressors
+        else:
+            del est.user_regressors
+        if saved == "X_train":
+            est.X_train = TimeSeriesDataset(dates.assign(y=1.0, **dict.fromkeys(regressors, 0.5)), "date", "y")
+        future = dates.assign(start=dates["date"])
+        result = est.enrich(future.assign(**dict.fromkeys(regressors, 1000.0)))
+        assert (result["start_month_sin"] == 1000.0).all()
+        assert result["date_month_sin"].abs().max() <= 1
+        # if it is missing, it isn't made up from the new dates
+        assert "start_month_sin" not in est.enrich(future).columns
+
     @pytest.mark.parametrize("target_names", [["date_month"], "date_month"])
     def test_model_saved_before_input_columns_keeps_its_target(self, target_names):
         # the target of a saved model (ARIMA has its name as a string) is not synthesized as a calendar
@@ -426,15 +452,16 @@ class TestEnrichDataset:
         assert calendar <= set(result.time_varying_known_reals)
         assert not calendar & set(result.time_varying_known_categoricals)
 
+    @pytest.mark.parametrize("input_columns", [None, ["date"]], ids=["default", "without_target"])
     @pytest.mark.parametrize("fourier_time, target", [(False, "date_month"), (True, "date_month_sin")])
-    def test_target_named_like_a_calendar_feature_is_not_generated(self, fourier_time, target):
+    def test_target_named_like_a_calendar_feature_is_not_generated(self, fourier_time, target, input_columns):
         # a test partition with only timestamps has no labels, so enrichment must not make them up
         from flaml.automl.time_series.ts_data import TimeSeriesDataset, enrich_dataset
 
         train = pd.DataFrame({"date": pd.date_range("2020-01-01", periods=31, freq="D"), target: 5.0})
         test = pd.DataFrame({"date": pd.date_range("2020-02-01", periods=2, freq="D")})
         ds = TimeSeriesDataset(train, time_col="date", target_names=target, test_data=test)
-        result = enrich_dataset(ds, fourier_degree=1, fourier_time=fourier_time)
+        result = enrich_dataset(ds, fourier_degree=1, fourier_time=fourier_time, input_columns=input_columns)
         assert (result.train_data[target] == 5.0).all()
         assert target not in result.test_data.columns
         # both partitions still get the other calendar features
@@ -874,7 +901,15 @@ class TestSARIMAX:
     )
     @pytest.mark.parametrize("fourier_time_features, column", [(0, "date_month"), (1, "date_month_sin")])
     # what models saved by earlier versions lack
-    @pytest.mark.parametrize("missing", [(), ("_input_columns",), ("_input_columns", "user_regressors")])
+    @pytest.mark.parametrize(
+        "missing",
+        [
+            (),
+            ("_input_columns",),
+            ("_input_columns", "user_regressors"),
+            ("_input_columns", "user_regressors", "X_train"),
+        ],
+    )
     def test_column_only_in_the_prediction_data_is_ignored(self, fourier_time_features, column, missing):
         # it doesn't stand in for the calendar feature of that name, which the model was trained on
         from flaml.automl.time_series.ts_data import TimeSeriesDataset
@@ -900,35 +935,38 @@ class TestSARIMAX:
         not _can_import("statsmodels"),
         reason="statsmodels not installed",
     )
-    @pytest.mark.parametrize("regressors", [[], ["price"]], ids=["calendar_only", "user_regressor"])
+    @pytest.mark.parametrize("target", ["y", ""], ids=["named_target", "empty_target_name"])
+    # the calendar feature date_hour_cos is constant for daily data, so ARIMA drops it and takes the user's
+    @pytest.mark.parametrize("regressors", [[], ["price"], ["date_hour_cos"]], ids=lambda x: "_".join(x) or "none")
     @pytest.mark.parametrize(
         "fourier_time_features, missing",
         [
             (0, ()),
             (0, ("_input_columns",)),
             (0, ("_input_columns", "user_regressors")),
+            (0, ("_input_columns", "user_regressors", "X_train")),
             (1, ()),
             (1, ("_input_columns", "user_regressors")),
-            # no earlier version generated raw calendar values, so this one can only be a Fourier model
             (1, ("_input_columns", "user_regressors", "X_train")),
         ],
     )
-    def test_saved_model_forecasts_after_a_gap(self, fourier_time_features, regressors, missing):
+    def test_saved_model_forecasts_after_a_gap(self, fourier_time_features, regressors, missing, target):
         # calendar features are generated for the days in between, but the user's regressor isn't known there
         from flaml.automl.time_series.ts_data import TimeSeriesDataset
         from flaml.automl.time_series.ts_model import ARIMA
 
         rng = np.random.default_rng(0)
-        df = pd.DataFrame({"date": pd.date_range("2024-01-01", periods=70, freq="D"), "y": rng.normal(size=70)})
+        df = pd.DataFrame({"date": pd.date_range("2024-01-01", periods=70, freq="D"), target: rng.normal(size=70)})
         df = df.assign(**{column: rng.normal(size=70) for column in regressors})
         params = dict(p=1, d=0, q=0, monthly_fourier_degree=0, fourier_time_features=fourier_time_features)
         est = ARIMA(task="ts_forecast", **params)
-        est.fit(TimeSeriesDataset(df.iloc[:60], "date", "y"), budget=10)
+        est.fit(TimeSeriesDataset(df.iloc[:60], "date", target), budget=10)
         assert set(est.regressors) > set(regressors)
+        future = df.iloc[60:].drop(columns=target)
+        expected = est.predict(future).to_numpy()
         for attribute in missing:
             delattr(est, attribute)
-        future = df.iloc[60:].drop(columns="y")
-        expected = est.predict(future).to_numpy()
+        assert np.allclose(est.predict(future), expected)
         if regressors:
             with pytest.raises(ValueError, match="Exogenous values are required for every period"):
                 est.predict(future.iloc[4:7])

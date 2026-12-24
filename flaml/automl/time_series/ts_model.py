@@ -90,29 +90,40 @@ class TimeSeriesEstimator(SKLearnEstimator):
         input_columns = getattr(self, "_input_columns", None)
         if input_columns is not None or getattr(self, "time_col", None) is None:
             return input_columns
-        # a model saved before they were recorded has its user regressors, or at least its training data
-        regressors = getattr(self, "user_regressors", None)
-        if regressors is None:
-            regressors = getattr(getattr(self, "X_train", None), "regressors", None)
+        regressors = self._legacy_regressors()
         if regressors is None or self._legacy_regressors_enriched:
             # these also include the calendar features enrichment added then, which must be generated again.
             # An input can't have had such a name, because enrichment raised an error for it. It never
             # generated raw calendar names such as date_month, so a regressor of that name was an input
-            regressors = self._trained_feature_columns() if regressors is None else regressors
+            trained = self._trained_feature_columns() if regressors is None else regressors
             data = X.train_data if isinstance(X, TimeSeriesDataset) else pd.DataFrame(X)
             fourier_degree = self.params.get("monthly_fourier_degree", 4)
             generated = set()
             for column in data.columns:
-                if pd.api.types.is_datetime64_any_dtype(data[column]):
+                # a date column that the model wasn't trained on had no calendar features
+                known = column == self.time_col or column in trained
+                if known and pd.api.types.is_datetime64_any_dtype(data[column]):
                     generated |= _legacy_generated_columns(column, fourier_degree)
-            regressors = [c for c in regressors if c not in generated]
-        targets = getattr(self, "target_names", None) or ()
-        return [self.time_col, *([targets] if isinstance(targets, str) else targets), *regressors]
+            regressors = [c for c in trained if c not in generated]
+        return [self.time_col, *self._target_columns(), *regressors]
+
+    def _legacy_regressors(self):
+        # the regressors that a model saved before the input columns were recorded has, or else those of its
+        # training data. None if it has neither
+        regressors = getattr(self, "user_regressors", None)
+        if regressors is None:
+            regressors = getattr(getattr(self, "X_train", None), "regressors", None)
+        return regressors
+
+    def _target_columns(self):
+        targets = getattr(self, "target_names", None)
+        if targets is None:
+            return []
+        return [targets] if isinstance(targets, str) else list(targets)
 
     def _training_regressors(self, X):
         # the regressors given for training, without the calendar features that enrichment adds
-        targets = getattr(self, "target_names", None) or ()
-        others = {self.time_col, *([targets] if isinstance(targets, str) else targets)}
+        others = {self.time_col, *self._target_columns()}
         return [column for column in self._training_input_columns(X) or () if column not in others]
 
     def _trained_feature_columns(self):
@@ -402,6 +413,22 @@ class StatsModelsEstimator(TimeSeriesEstimator):
             if isinstance(model_frequency, pd.DateOffset)
             else pd.tseries.frequencies.to_offset(self.frequency)
         )
+
+    def _legacy_regressors(self):
+        regressors = super()._legacy_regressors()
+        exog = getattr(getattr(getattr(self._model, "model", None), "data", None), "orig_exog", None)
+        if regressors is None and self.regressors and exog is not None:
+            # A name doesn't tell whether a regressor was given: ARIMA drops constant calendar features, so an
+            # input can have the name of one. But the fitted model keeps the training values of its regressors,
+            # and those of a calendar feature follow from the dates
+            calendar = enrich_dataframe(
+                pd.DataFrame({self.time_col: exog.index}),
+                self.params.get("monthly_fourier_degree", 4),
+                fourier_time=self.params.get("fourier_time_features"),
+                required_columns=self.regressors,
+            )
+            regressors = [c for c in self.regressors if c not in calendar or not np.allclose(calendar[c], exog[c])]
+        return regressors
 
     def predict(self, X, **kwargs) -> pd.Series:
         if self._model is None or self._model is False:
