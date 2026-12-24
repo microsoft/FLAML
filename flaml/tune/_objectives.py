@@ -132,6 +132,22 @@ def _metric_constraint_violations(result, metric_constraints):
     return violations
 
 
+def _with_lexico_defaults(lexico_objectives):
+    """A copy of ``lexico_objectives`` with the default modes ("min"), tolerances (0) and
+    targets (unbounded) filled in. None stays None."""
+    if lexico_objectives is None:
+        return None
+    objectives = dict(lexico_objectives)
+    objectives["metrics"] = list(objectives["metrics"])
+    objectives["modes"] = list(objectives.get("modes") or ["min"] * len(objectives["metrics"]))
+    objectives["tolerances"] = dict(objectives.get("tolerances") or {})
+    objectives["targets"] = dict(objectives.get("targets") or {})
+    for metric, mode in zip(objectives["metrics"], objectives["modes"]):
+        objectives["tolerances"].setdefault(metric, 0)
+        objectives["targets"].setdefault(metric, -math.inf if mode == "min" else math.inf)
+    return objectives
+
+
 def _minimized_objectives(result, objectives):
     return {
         metric: -result[metric] if mode == "max" else result[metric]

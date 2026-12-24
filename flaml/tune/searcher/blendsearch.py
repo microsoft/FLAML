@@ -24,7 +24,12 @@ except (ImportError, AssertionError):
 import logging
 
 from .. import INCUMBENT_RESULT
-from .._objectives import _check_metric_constraints, _lexico_best_index, _metric_constraint_violations
+from .._objectives import (
+    _check_metric_constraints,
+    _lexico_best_index,
+    _metric_constraint_violations,
+    _with_lexico_defaults,
+)
 from ..result import TIME_TOTAL_S
 from ..space import add_cost_to_space, define_by_run_func, indexof, normalize
 from ..trial import flatten_dict, unflatten_dict
@@ -179,7 +184,7 @@ class BlendSearch(Searcher):
         self.penalty = PENALTY  # penalty term for constraints
         self._metric, self._mode = metric, mode
         self._use_incumbent_result_in_evaluation = use_incumbent_result_in_evaluation
-        self.lexico_objectives = lexico_objectives
+        self.lexico_objectives = _with_lexico_defaults(lexico_objectives)
         init_config = low_cost_partial_config or {}
         if not init_config:
             logger.info(
@@ -241,6 +246,8 @@ class BlendSearch(Searcher):
             seed,
             self.lexico_objectives,
         )
+        # the local search shares the objectives, so later changes to them reach it too
+        self._ls.lexico_objectives = self.lexico_objectives
         if global_search_alg is not None:
             self._gs = global_search_alg
         elif getattr(self, "__name__", None) != "CFO":
@@ -450,6 +457,10 @@ class BlendSearch(Searcher):
         i = 0
         # config_signature: tuple -> result: Dict
         self._result = {}
+        # signatures whose entry in self._result is a placeholder for a config rejected by
+        # config_constraints, not an evaluation; they go with the results they mark
+        self._config_constraint_signatures = set()
+        self._has_suggested = False  # only RandomSearch sets it
         self._cost_used = 0
         while self._evaluated_rewards:
             # go over the evaluated rewards
@@ -607,6 +618,8 @@ class BlendSearch(Searcher):
             if not error:  # add to result cache
                 self._cost_used += result.get(self.cost_attr, 0)
                 self._result[signature] = result
+                # an evaluation replaces a placeholder for a rejected config
+                getattr(self, "_config_constraint_signatures", set()).discard(signature)
                 # update target metric if improved
                 objective = result.get(self._ls.metric)
                 valid_result = self._valid_result(result)
@@ -961,6 +974,17 @@ class BlendSearch(Searcher):
                 config[INCUMBENT_RESULT] = choice_thread.best_result
         return config
 
+    def _has_run_trials(self):
+        """Whether a trial is pending or has a result, not counting configs rejected by config_constraints.
+
+        Rewards given with ``evaluated_rewards`` count as results, also before the search space is
+        known, while they wait to be added to the results.
+        """
+        if getattr(self, "_trial_proposed_by", None) or getattr(self, "_evaluated_rewards", None):
+            return True
+        rejected = getattr(self, "_config_constraint_signatures", ())
+        return any(result and signature not in rejected for signature, result in getattr(self, "_result", {}).items())
+
     def _violate_config_constriants(self, config, config_signature):
         """check if config violates config constraints.
         If so, set the result to worst and return True.
@@ -984,6 +1008,8 @@ class BlendSearch(Searcher):
                     self._metric: np.inf * self._ls.metric_op,
                     "time_total_s": 1,
                 }
+                # these entries are not evaluations, see _has_run_trials
+                self.__dict__.setdefault("_config_constraint_signatures", set()).add(config_signature)
                 return True
         return False
 
@@ -1227,6 +1253,7 @@ class BlendSearchTuner(BlendSearch, NNITuner):
             seed=self._ls.seed,
             lexico_objectives=self.lexico_objectives,
         )
+        self._ls.lexico_objectives = self.lexico_objectives
         if self._gs is not None:
             self._gs = GlobalSearch(
                 space=config,
@@ -1304,9 +1331,16 @@ class RandomSearch(CFO):
 
     def suggest(self, trial_id: str) -> Optional[Dict]:
         if self._points_to_evaluate:
-            return super().suggest(trial_id)
-        config, _ = self._ls.complete_config({})
+            config = super().suggest(trial_id)
+        else:
+            config, _ = self._ls.complete_config({})
+        if config is not None:
+            self._has_suggested = True
         return config
+
+    def _has_run_trials(self):
+        # it keeps no results, so every suggested config counts: also an empty one, and one whose trial failed
+        return getattr(self, "_has_suggested", False) or super()._has_run_trials()
 
     def on_trial_complete(self, trial_id: str, result: Optional[Dict] = None, error: bool = False):
         return
