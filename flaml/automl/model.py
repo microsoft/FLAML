@@ -231,8 +231,10 @@ class BaseEstimator(sklearn.base.ClassifierMixin, sklearn.base.BaseEstimator):
         """
         # the request that clones keep (sklearn's stacking clones its members and fits them without fit kwargs)
         self._gpu_per_trial_default = config.pop("gpu_per_trial", None)
-        # what the caller supplied, as opposed to the defaults FLAML fills in: supplied values are never overridden
-        self._explicit_params = frozenset(config)
+        # what the caller supplied, as opposed to the defaults FLAML fills in: supplied values are never overridden.
+        # A clone is built from get_params(), which also lists the defaults, so it receives the original set.
+        explicit = config.pop("_explicit_params", None)
+        self._explicit_params = frozenset(config) if explicit is None else explicit
         self._task = task if isinstance(task, Task) else task_factory(task, None, None)
         self.params = self.config2params(config)
         self.estimator_class = self._model = None
@@ -247,6 +249,8 @@ class BaseEstimator(sklearn.base.ClassifierMixin, sklearn.base.BaseEstimator):
         params["task"] = self._task
         if getattr(self, "_gpu_per_trial_default", None) is not None:
             params["gpu_per_trial"] = self._gpu_per_trial_default
+            # the same object, not a copy: sklearn.clone checks identity
+            params["_explicit_params"] = self._explicit_params
         if hasattr(self, "_estimator_type"):
             params["_estimator_type"] = self._estimator_type
         return params
@@ -1914,18 +1918,23 @@ def _xgboost_gpu_params(gpu_per_trial) -> dict:
 
 
 def _xgboost_params_for_fit(self, gpu_per_trial) -> dict:
-    gpu_params = _xgboost_gpu_params(gpu_per_trial)
+    gpu_params = self.gpu_params(gpu_per_trial)  # not the module helper: subclasses may override this
     gpu_id = self.params.get("gpu_id")
-    if "device" in gpu_params and gpu_id is not None and self.params.get("device") is None:
+    if gpu_params.get("device") == "cuda" and gpu_id is not None and self.params.get("device") is None:
         # xgboost >= 2.1 rejects ``gpu_id`` together with ``device``: use the legacy ordinal as the device
         try:
-            return {"device": f"cuda:{int(gpu_id)}", "gpu_id": _DROP_PARAM}
+            return {**gpu_params, "device": f"cuda:{int(gpu_id)}", "gpu_id": _DROP_PARAM}
         except (TypeError, ValueError):
             return gpu_params
     return gpu_params
 
 
 _XGBOOST_GPU_ERROR = re.compile(r"cuda|gpu|device", re.IGNORECASE)
+# Failures of the build or the machine. Anything else (e.g. out of memory) may be specific to one trial.
+_XGBOOST_GPU_PERMANENT_ERROR = re.compile(
+    r"not compiled with (cuda|gpu)|no visible gpu|no cuda-capable device|CUDA_ERROR_NO_DEVICE|Invalid Input: 'gpu_hist'",
+    re.IGNORECASE,
+)
 
 
 def _xgboost_recover_from_gpu_failure(self, exc) -> bool:
@@ -1933,7 +1942,8 @@ def _xgboost_recover_from_gpu_failure(self, exc) -> bool:
     cannot do it (including builds too old to report whether they have CUDA support)."""
     if type(exc).__name__ != "XGBoostError" or not _XGBOOST_GPU_ERROR.search(str(exc)):
         return False
-    mark_gpu_unusable("xgboost")
+    if _XGBOOST_GPU_PERMANENT_ERROR.search(str(exc)):
+        mark_gpu_unusable("xgboost")
     warn_gpu_unavailable(type(self).__name__, "XGBoost could not train on the GPU")
     return True
 

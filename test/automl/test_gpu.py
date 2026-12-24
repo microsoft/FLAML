@@ -8,7 +8,9 @@ import types
 import numpy as np
 import pytest
 from scipy.sparse import csr_matrix
+from sklearn.base import clone
 
+from flaml import AutoML
 from flaml.automl import gpu
 from flaml.automl import model as flaml_model
 from flaml.automl.logger import logger as flaml_logger
@@ -1260,3 +1262,57 @@ def test_custom_learner_registered_with_add_learner_accepts_gpu_per_trial(monkey
         verbose=0,
     )
     assert automl.best_estimator == "my_extra_trees"
+
+
+@pytest.mark.parametrize("cls", [XGBoostEstimator, XGBoostSklearnEstimator])
+def test_clone_keeps_defaults_replaceable(monkeypatch, cls):
+    monkeypatch.setattr(flaml_model, "xgboost_version", "1.7.6")
+    monkeypatch.setattr(flaml_model, "cuda_available", lambda: True)
+    cloned = clone(cls(task="binary", n_estimators=4)._with_gpu_request(1))
+    cloned = clone(cloned)
+    kwargs = {"gpu_per_trial": cloned._gpu_per_trial_default}
+    cloned._apply_gpu_params(kwargs)
+    assert cloned.params["tree_method"] == "gpu_hist"
+
+
+@pytest.mark.parametrize("cls", [XGBoostEstimator, XGBoostSklearnEstimator])
+def test_xgboost_subclass_gpu_params_override(monkeypatch, cls):
+    monkeypatch.setattr(flaml_model, "cuda_available", lambda: True)
+
+    class SecondGpu(cls):
+        @classmethod
+        def gpu_params(cls, gpu_per_trial):
+            return {"device": "cuda:1"}
+
+    estimator = SecondGpu(task="binary", n_estimators=4)
+    estimator._apply_gpu_params({"gpu_per_trial": 1})
+    assert estimator.params["device"] == "cuda:1"
+
+
+@pytest.mark.parametrize(
+    "message, cached",
+    [("CUDA error: out of memory", False), ("XGBoost is not compiled with CUDA support.", True)],
+)
+def test_only_permanent_gpu_failures_are_cached(message, cached):
+    estimator = XGBoostSklearnEstimator(task="binary", n_estimators=4)
+    assert estimator._recover_from_gpu_failure(XGBoostError(message))
+    assert gpu.gpu_marked_unusable("xgboost") is cached
+
+
+def test_ensemble_members_keep_their_own_gpu_request(data):
+    """The stacking path reads each learner's own request."""
+    X, y = data
+    automl = AutoML()
+    automl.fit(
+        X,
+        y,
+        task="classification",
+        estimator_list=["xgboost", "lgbm"],
+        max_iter=6,
+        ensemble=True,
+        fit_kwargs_by_estimator={"xgboost": {"gpu_per_trial": 1}},
+        verbose=0,
+    )
+    members = dict(automl.model.estimators)
+    assert members["xgboost"]._gpu_per_trial_default == 1
+    assert members["lgbm"]._gpu_per_trial_default is None

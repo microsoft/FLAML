@@ -2588,7 +2588,8 @@ class AutoML(BaseEstimator):
         mem_thres = mem_thres or self._settings.get("mem_thres")
         pred_time_limit = pred_time_limit or self._settings.get("pred_time_limit")
         train_time_limit = train_time_limit or self._settings.get("train_time_limit")
-        self._metric_constraints = metric_constraints or self._settings.get("metric_constraints")
+        # a copy, so adding pred_time_limit below changes neither the caller's list nor the settings
+        self._metric_constraints = list(metric_constraints or self._settings.get("metric_constraints") or [])
         if np.isfinite(pred_time_limit):
             self._metric_constraints.append(("pred_time", "<=", pred_time_limit))
         verbose = self._settings.get("verbose") if verbose is None else verbose
@@ -2713,6 +2714,17 @@ class AutoML(BaseEstimator):
         fit_kwargs, fit_kwargs_by_estimator = self._validate_resampler(
             resampler, groups, ensemble, fit_kwargs, fit_kwargs_by_estimator, task=task
         )
+        if self._use_ray is not False:
+            # every trial gets the same Ray reservation, so a per-estimator request cannot exceed it
+            fit_kwargs_by_estimator = dict(fit_kwargs_by_estimator)
+            for name, values in fit_kwargs_by_estimator.items():
+                requested = values.get("gpu_per_trial")
+                if requested and (requested > gpu_per_trial or (requested < 0 and gpu_per_trial >= 0)):
+                    logger.warning(
+                        f"gpu_per_trial={requested} for {name} exceeds the {gpu_per_trial} GPU(s) reserved per Ray "
+                        f"trial; using {gpu_per_trial}. Set the top-level gpu_per_trial to reserve more."
+                    )
+                    fit_kwargs_by_estimator[name] = dict(values, gpu_per_trial=gpu_per_trial)
         task._resampler = resampler
         self._state.log_training_metric = log_training_metric
 
@@ -3930,11 +3942,17 @@ class AutoML(BaseEstimator):
                 else:
                     final_estimator = self._trained_estimator
                     passthrough = True
-                gpu_request = self._state.fit_kwargs.get("gpu_per_trial")
-                if gpu_request:
-                    # sklearn's stacking clones its members and fits them without fit kwargs: carry the GPU request along
-                    estimators = [(name, with_gpu_request(est, gpu_request)) for name, est in estimators]
-                    final_estimator = with_gpu_request(final_estimator, gpu_request)
+
+                # sklearn's stacking clones its members and fits them without fit kwargs: carry each one's own
+                # GPU request along (fit_kwargs_by_estimator wins over the global setting, as in the search)
+                def gpu_request(name):
+                    kwargs = self._state.fit_kwargs_by_estimator.get(name, self._state.fit_kwargs)
+                    return kwargs.get("gpu_per_trial")
+
+                estimators = [(name, with_gpu_request(est, gpu_request(name))) for name, est in estimators]
+                # a user-supplied final_estimator is not one of the searched learners: it gets the global request
+                final_name = self._best_estimator if final_estimator is self._trained_estimator else None
+                final_estimator = with_gpu_request(final_estimator, gpu_request(final_name))
                 stacker = Stacker(
                     estimators,
                     final_estimator,
