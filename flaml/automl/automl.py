@@ -21,6 +21,7 @@ from flaml.automl.logger import logger, logger_formatter
 from flaml.automl.ml import (
     _validate_resampler,
     huggingface_metric_to_mode,
+    is_max_huggingface_metric,
     sklearn_metric_name_set,
     spark_metric_name_dict,
     train_estimator,
@@ -2840,7 +2841,7 @@ class AutoML(BaseEstimator):
         self._state.metric = metric
 
         # TODO pull this to task
-        def is_to_reverse_metric(metric, task):
+        def is_to_reverse_metric(metric):
             if metric.startswith("ndcg"):
                 return True, f"1-{metric}"
             if metric in [
@@ -2858,15 +2859,12 @@ class AutoML(BaseEstimator):
                 "macro_f1",
             ]:
                 return True, f"1-{metric}"
-            if task.is_nlp():
-                from flaml.automl.ml import huggingface_metric_to_mode
-
-                if metric in huggingface_metric_to_mode and huggingface_metric_to_mode[metric] == "max":
-                    return True, f"-{metric}"
+            if is_max_huggingface_metric(metric):
+                return True, f"1-{metric}"
             return False, None
 
         if isinstance(metric, str):
-            is_reverse, reverse_metric = is_to_reverse_metric(metric, task)
+            is_reverse, reverse_metric = is_to_reverse_metric(metric)
             if is_reverse:
                 error_metric = reverse_metric
             else:
