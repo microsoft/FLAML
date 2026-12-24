@@ -547,6 +547,16 @@ def test_zero_lexicographic_tolerance_adds_nothing_to_the_best_score(tolerance):
     assert _lexicographic_best(scores, tolerance, target=1.2) == 0
 
 
+@pytest.mark.parametrize("mode, sign", [("min", 1), ("max", -1)])
+@pytest.mark.parametrize("tolerance", [0, "0%"])
+def test_zero_lexicographic_tolerance_compares_with_the_target_as_given(tolerance, mode, sign):
+    # the float 0.1 is slightly larger than the Decimal, and the target is the float
+    scores = [0.1 * sign, Decimal("0.1") * sign]
+    assert _lexicographic_best(scores, tolerance, mode, target=0.1 * sign) == 0
+    assert _lexicographic_best([*scores, 0.05 * sign], tolerance, mode, target=0.1 * sign) == 0
+    assert _lexicographic_best(scores, tolerance, mode, target=Decimal("0.1") * sign) == 1
+
+
 @pytest.mark.parametrize("mode", ["min", "max"])
 @pytest.mark.parametrize(
     "worse, better",

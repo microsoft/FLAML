@@ -88,14 +88,16 @@ def test_average_beyond_float_is_not_a_finite_float(huge, scope):
 
     # the average of the first trial is 5e399, so the other one is better
     trials = [_report(huge, 0), _report(1e308)]
-    assert trials[0].metric_analysis["m"]["avg"] == np.inf
+    assert trials[0].metric_analysis["m"][scope] == np.inf
     assert trials[0].metric_analysis["m"]["max"] is huge
-    assert _report(0, -Fraction(huge)).metric_analysis["m"]["avg"] == -np.inf
+    assert _report(0, -Fraction(huge)).metric_analysis["m"][scope] == -np.inf
     analysis = ExperimentAnalysis.__new__(ExperimentAnalysis)
     analysis.trials = trials
     assert analysis.get_best_trial("m", "min", scope) is trials[1]
     assert analysis.get_best_trial("m", "min", scope, filter_nan_and_inf=False) is trials[1]
     assert analysis.get_best_trial("m", "max", scope, filter_nan_and_inf=False) is trials[0]
+    # by default, no scope selects a trial with an infinite average
+    assert analysis.get_best_trial("m", "max", scope) is trials[1]
 
 
 @pytest.mark.parametrize("number", [int, Fraction, Decimal])

@@ -108,12 +108,13 @@ def _infinite_beyond_float(value):
 def _average(formula, values, exact_formula=None):
     """``formula(values)``, and the exact average if that has to be used instead, otherwise None.
 
-    It is used if the values don't mix, like a Decimal and a float, or if they overflow. The first value
-    returned is then its float, which is infinite if the average is beyond the float range.
+    It is used if the values don't mix, like a Decimal and a float, or if the average is beyond the float
+    range. The first value returned is then its float, which is infinite in the second case.
     """
     try:
         average = formula(values)
-        if not isinstance(average, float) or math.isfinite(average) or not all(map(_is_finite, values)):
+        # an average of np.timedelta64 values keeps its unit
+        if isinstance(average, np.timedelta64) or math.isfinite(average) or not all(map(_is_finite, values)):
             return average, None
     except (ArithmeticError, TypeError):
         finite = [_is_finite(value) for value in values]

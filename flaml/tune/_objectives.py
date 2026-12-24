@@ -149,7 +149,7 @@ def _lexico_bound(values, metric, mode, objectives):
     """The largest of the minimized ``values`` of ``metric`` that counts as good as the best one.
 
     The sum of the best value and the tolerance is exact, with every number read as the decimal it prints
-    as: 0.4 is within 0.3 of 0.1. A single bound for values of all types makes sure that whatever is better
+    as: 0.4 is within 0.3 of 0.1. Without a tolerance, all numbers are compared as they are. A single bound for values of all types makes sure that whatever is better
     than a value within the tolerance is within it too.
     """
     # like np.min, a NaN if there is one
@@ -161,20 +161,21 @@ def _lexico_bound(values, metric, mode, objectives):
             raise ValueError(f"String tolerance of {metric} should use % as the suffix.")
         tolerance = float(tolerance[:-1])
     target = _to_exact(objectives["targets"][metric])
-    target = _as_printed(-target if mode == "max" else target)
-    if tolerance == 0 and not target > best:
-        # nothing to add: reading the best value as the decimal it prints as would only change it
-        return best
-    if _is_finite(best) and _is_finite(tolerance):
-        best, tolerance = _as_printed(best), _as_printed(tolerance)
-        limit = best + (abs(best) * tolerance / 100 if relative else tolerance)
+    target = -target if mode == "max" else target
+    if tolerance == 0:
+        # nothing to add: reading the best value and the target as the decimals they print as would only change them
+        limit = float_limit = max(best, target)
     else:
-        limit = best if _is_finite(tolerance) else tolerance
-    limit = max(limit, target)
-    # the largest float that prints as a number up to the limit
-    float_limit = _to_float(limit)
-    if _as_printed(float_limit) > limit:
-        float_limit = math.nextafter(float_limit, -math.inf)
+        if _is_finite(best) and _is_finite(tolerance):
+            best, tolerance = _as_printed(best), _as_printed(tolerance)
+            limit = best + (abs(best) * tolerance / 100 if relative else tolerance)
+        else:
+            limit = best if _is_finite(tolerance) else tolerance
+        limit = max(limit, _as_printed(target))
+        # the largest float that prints as a number up to the limit
+        float_limit = _to_float(limit)
+        if _as_printed(float_limit) > limit:
+            float_limit = math.nextafter(float_limit, -math.inf)
     return max((value for value in values if value <= (float_limit if _is_float(value) else limit)), default=limit)
 
 
