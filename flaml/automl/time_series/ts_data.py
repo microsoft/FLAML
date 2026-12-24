@@ -267,6 +267,9 @@ class TimeSeriesDataset:
         return out
 
     def prettify_prediction(self, y_pred: Union[pd.DataFrame, pd.Series, np.ndarray]):
+        if isinstance(y_pred, pd.DataFrame):
+            y_pred = y_pred.copy(deep=False)
+
         if self.test_data is not None and len(self.test_data):
             assert len(y_pred) == len(self.test_data)
 
@@ -274,8 +277,7 @@ class TimeSeriesDataset:
                 y_pred = pd.DataFrame(data=y_pred, columns=self.target_names, index=self.test_data.index)
             elif isinstance(y_pred, pd.Series):
                 assert len(self.target_names) == 1, "Not enough columns in y_pred"
-                y_pred.name = self.target_names[0]
-                y_pred = pd.DataFrame(y_pred)
+                y_pred = y_pred.to_frame(name=self.target_names[0])
                 y_pred.index = self.test_data.index
             elif isinstance(y_pred, pd.DataFrame):
                 y_pred.index = self.test_data.index

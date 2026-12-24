@@ -182,6 +182,37 @@ class TestTimeSeriesDataset:
         result = ds.prettify_prediction(pred)
         assert ds.time_col in result.columns
 
+    def test_prettify_preserves_series_name(self):
+        ds = _make_ts_dataset(test_len=3)
+        pred = pd.Series([1, 2, 3], name="forecast")
+        result = ds.prettify_prediction(pred)
+        assert pred.name == "forecast"
+        assert ds.target_names[0] in result.columns
+
+    def test_prettify_reuses_predictions_across_test_windows(self):
+        first = _make_ts_dataset(n=30, test_len=3)
+        second = _make_ts_dataset(n=40, test_len=3)
+        pred = pd.DataFrame({"target_0": [1, 2, 3]}, index=[10, 11, 12])
+        original = pred.copy()
+
+        first_result = first.prettify_prediction(pred)
+        second_result = second.prettify_prediction(pred)
+
+        pd.testing.assert_series_equal(first_result["date"], first.test_data["date"])
+        pd.testing.assert_series_equal(second_result["date"], second.test_data["date"])
+        pd.testing.assert_frame_equal(pred, original)
+
+    def test_prettify_no_test_dataframe_preserves_input(self):
+        from flaml.automl.time_series.ts_data import TimeSeriesDataset
+
+        df, targets = _make_daily_df(30)
+        ds = TimeSeriesDataset(df, "date", targets[0])
+        pred = pd.DataFrame({"target_0": [1, 2, 3]})
+        original = pred.copy()
+        result = ds.prettify_prediction(pred)
+        assert ds.time_col in result.columns
+        pd.testing.assert_frame_equal(pred, original)
+
     def test_prettify_no_test_ndarray_generates_forward_timestamps(self):
         from flaml.automl.time_series.ts_data import TimeSeriesDataset
 
