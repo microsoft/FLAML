@@ -4,14 +4,18 @@ import warnings
 from copy import deepcopy
 from test._artifact_paths import TEST_DATA_HOME, artifact_path
 
+import joblib
 import numpy as np
 import pandas as pd
 import pytest
-from sklearn.datasets import fetch_california_housing, load_breast_cancer, load_iris
+from sklearn.datasets import fetch_california_housing, load_breast_cancer, load_diabetes, load_iris
+from sklearn.ensemble import ExtraTreesClassifier as SklearnExtraTreesClassifier
 from sklearn.model_selection import train_test_split
 
+import flaml.default
 from flaml import AutoML
 from flaml.default import (
+    flamlize_estimator,
     portfolio,
     preprocess_and_suggest_hyperparams,
     regret,
@@ -19,6 +23,8 @@ from flaml.default import (
     suggest_hyperparams,
     suggest_learner,
 )
+
+ExtraTreesClassifier = flamlize_estimator(SklearnExtraTreesClassifier, "extra_tree", "classification")
 
 
 def test_greedy_feedback(path="test/default", strategy="greedy-feedback"):
@@ -370,6 +376,34 @@ def test_suggest_config_preserves_user_predictor():
     configs[1]["hyperparameters"]["n_estimators"] = 1
     assert predictor == original
     assert suggest_config("regression", X, y, predictor)[0]["hyperparameters"]["nested"]["values"] == [1, 2]
+
+
+@pytest.mark.parametrize("task", ["Classifier", "Regressor"])
+@pytest.mark.parametrize("learner", ["RandomForest", "ExtraTrees", "LGBM", "XGB"])
+def test_flamlized_estimators_can_be_persisted(learner, task, tmp_path):
+    estimator_class = getattr(flaml.default, learner + task)
+    if isinstance(estimator_class, ImportError):
+        pytest.skip(str(estimator_class))
+    load_data = load_iris if task == "Classifier" else load_diabetes
+    X, y = load_data(return_X_y=True, as_frame=True)
+    if task == "Classifier":
+        y = y.map({0: "a", 1: "b", 2: "c"})
+    assert type(pickle.loads(pickle.dumps(estimator_class()))) is estimator_class
+
+    estimator = estimator_class().fit(X, y)
+    joblib.dump(estimator, tmp_path / "estimator.joblib")
+    for loaded in (pickle.loads(pickle.dumps(estimator)), joblib.load(tmp_path / "estimator.joblib")):
+        assert type(loaded) is estimator_class
+        np.testing.assert_array_equal(loaded.predict(X), estimator.predict(X))
+
+
+def test_user_flamlized_estimator_can_be_pickled():
+    X, y = load_iris(return_X_y=True, as_frame=True)
+    estimator = ExtraTreesClassifier().fit(X, y)
+    loaded = pickle.loads(pickle.dumps(estimator))
+    assert type(loaded) is ExtraTreesClassifier
+    assert ExtraTreesClassifier is not flaml.default.ExtraTreesClassifier
+    np.testing.assert_array_equal(loaded.predict(X), estimator.predict(X))
 
 
 if __name__ == "__main__":
