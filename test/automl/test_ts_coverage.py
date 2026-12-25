@@ -6,6 +6,8 @@
 """
 
 import math
+import threading
+import warnings
 from unittest.mock import MagicMock, patch
 
 import numpy as np
@@ -24,6 +26,14 @@ def _can_import(module_name):
 # ---------------------------------------------------------------------------
 # Helpers to build minimal TimeSeriesDataset instances
 # ---------------------------------------------------------------------------
+
+
+EXPECTED_STATSMODELS_WARNINGS = [
+    "No frequency information was provided, so inferred frequency D will be used.",
+    "Maximum Likelihood optimization failed to converge. Check mle_retvals",
+    "Optimization failed to converge. Check mle_retvals.",
+    "Too few observations to estimate starting parameters for ARMA.",
+]
 
 
 def _make_daily_df(n=60, n_targets=1, extra_float_col=False, extra_cat_col=False):
@@ -108,11 +118,26 @@ class TestTimeSeriesDataset:
         assert scale == 7
 
     def test_known_features_to_floats(self):
-        ds = _make_ts_dataset(60, extra_cat_col=True, test_len=10)
-        train_feats = ds.known_features_to_floats(train=True)
-        test_feats = ds.known_features_to_floats(train=False)
-        assert train_feats.shape[0] == len(ds.train_data)
-        assert test_feats.shape[0] == len(ds.test_data)
+        from flaml.automl.time_series.ts_data import TimeSeriesDataset
+
+        df, targets = _make_daily_df(6)
+        df["extra_cat"] = ["a", "b", "b", "a", "c", "b"]
+        ds = TimeSeriesDataset(df.iloc[:4], "date", targets, test_data=df.iloc[4:])
+
+        # With "a" dropped, both splits must use columns "b" and "c", even though "c" only occurs in test.
+        np.testing.assert_array_equal(ds.known_features_to_floats(train=True), [[0, 0], [1, 0], [1, 0], [0, 0]])
+        np.testing.assert_array_equal(ds.known_features_to_floats(train=False), [[0, 1], [1, 0]])
+
+    def test_known_features_to_floats_numeric_only(self):
+        ds = _make_ts_dataset(60, extra_float_col=True, test_len=10)
+        for train, frame in [(True, ds.train_data), (False, ds.test_data)]:
+            features = ds.known_features_to_floats(train=train)
+            np.testing.assert_array_equal(features, frame[["extra_float"]].to_numpy())
+
+    def test_known_features_to_floats_without_regressors(self):
+        ds = _make_ts_dataset(60, test_len=10)
+        assert ds.known_features_to_floats(train=True).shape == (50, 0)
+        assert ds.known_features_to_floats(train=False).shape == (10, 0)
 
     def test_add_test_data(self):
         ds = _make_ts_dataset(60, test_len=10)
@@ -181,6 +206,37 @@ class TestTimeSeriesDataset:
         pred = pd.DataFrame({ds.target_names[0]: np.random.randn(10)})
         result = ds.prettify_prediction(pred)
         assert ds.time_col in result.columns
+
+    def test_prettify_preserves_series_name(self):
+        ds = _make_ts_dataset(test_len=3)
+        pred = pd.Series([1, 2, 3], name="forecast")
+        result = ds.prettify_prediction(pred)
+        assert pred.name == "forecast"
+        assert ds.target_names[0] in result.columns
+
+    def test_prettify_reuses_predictions_across_test_windows(self):
+        first = _make_ts_dataset(n=30, test_len=3)
+        second = _make_ts_dataset(n=40, test_len=3)
+        pred = pd.DataFrame({"target_0": [1, 2, 3]}, index=[10, 11, 12])
+        original = pred.copy()
+
+        first_result = first.prettify_prediction(pred)
+        second_result = second.prettify_prediction(pred)
+
+        pd.testing.assert_series_equal(first_result["date"], first.test_data["date"])
+        pd.testing.assert_series_equal(second_result["date"], second.test_data["date"])
+        pd.testing.assert_frame_equal(pred, original)
+
+    def test_prettify_no_test_dataframe_preserves_input(self):
+        from flaml.automl.time_series.ts_data import TimeSeriesDataset
+
+        df, targets = _make_daily_df(30)
+        ds = TimeSeriesDataset(df, "date", targets[0])
+        pred = pd.DataFrame({"target_0": [1, 2, 3]})
+        original = pred.copy()
+        result = ds.prettify_prediction(pred)
+        assert ds.time_col in result.columns
+        pd.testing.assert_frame_equal(pred, original)
 
     def test_prettify_no_test_ndarray_generates_forward_timestamps(self):
         from flaml.automl.time_series.ts_data import TimeSeriesDataset
@@ -405,6 +461,160 @@ class TestDataTransformerTS:
         X_out, y_out = transformer.transform(df2, y)
         assert "__NAN__" in X_out["cat_feat"].cat.categories
 
+    @pytest.mark.parametrize("dtype", ["object", "category"])
+    def test_transform_keeps_fit_time_category_codes(self, dtype):
+        from flaml.automl.time_series.ts_data import DataTransformerTS
+
+        df = pd.DataFrame(
+            {
+                "date": pd.date_range("2020-01-01", periods=6, freq="D"),
+                "promo": pd.Series(["no", "yes"] * 3, dtype=dtype),
+            }
+        )
+        transformer = DataTransformerTS("date", "target")
+        train = transformer.fit_transform(df)
+        # The horizon holds only one of the two training categories.
+        future = df[df["promo"] == "yes"].assign(promo=lambda x: x["promo"].astype(str).astype(dtype))
+        codes = transformer.transform(future)["promo"].cat.codes
+        assert codes.tolist() == train["promo"].cat.codes[future.index].tolist()
+
+    def test_transform_unseen_category_warns_and_maps_to_nan(self):
+        from flaml.automl.time_series.ts_data import DataTransformerTS
+
+        dates = pd.date_range("2020-01-01", periods=6, freq="D")
+        transformer = DataTransformerTS("date", "target")
+        transformer.fit(pd.DataFrame({"date": dates, "promo": ["no", "yes"] * 3}))
+
+        future = pd.DataFrame({"date": dates[:3], "promo": ["yes", "maybe", None]})
+        with pytest.warns(UserWarning, match=r"'promo' contains values unseen at fit time \(e.g. \['maybe'\]\)"):
+            out = transformer.transform(future)
+        assert out["promo"].tolist() == ["yes", "__NAN__", "__NAN__"]
+
+        # Missing values are not unseen categories.
+        with warnings.catch_warnings():
+            warnings.simplefilter("error", UserWarning)
+            out = transformer.transform(future.iloc[[0, 2]])
+        assert out["promo"].tolist() == ["yes", "__NAN__"]
+
+    @pytest.mark.skipif(not _can_import("statsmodels"), reason="statsmodels not installed")
+    @pytest.mark.parametrize(
+        "name, params",
+        [
+            ("ARIMA", {"p": 1, "d": 0, "q": 1}),
+            ("SARIMAX", {"p": 1, "d": 0, "q": 0, "P": 0, "D": 0, "Q": 0, "s": 7}),
+            (
+                "HoltWinters",
+                {"damped_trend": False, "trend": "add", "seasonal": None, "use_boxcox": False, "seasonal_periods": 7},
+            ),
+            ("Naive", {}),
+        ],
+    )
+    def test_unseen_category_warns_after_fitting_a_forecaster(self, name, params):
+        """Fitting must not leave a warning filter behind that hides the unseen-category warning."""
+        from flaml.automl.time_series import ts_model
+        from flaml.automl.time_series.ts_data import DataTransformerTS
+
+        dates = pd.date_range("2020-01-01", periods=6, freq="D")
+        transformer = DataTransformerTS("date", "target")
+        transformer.fit(pd.DataFrame({"date": dates, "promo": ["no", "yes"] * 3}))
+        estimator = getattr(ts_model, name)(task="ts_forecast", **params)
+        dataset = _make_ts_dataset(n=60, test_len=10)
+
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            estimator.fit(dataset, dataset.y_train)
+            transformer.transform(pd.DataFrame({"date": dates[:1], "promo": ["maybe"]}))
+            for message in EXPECTED_STATSMODELS_WARNINGS:
+                warnings.warn_explicit(message, UserWarning, "model.py", 1, module="statsmodels.tsa.model")
+            other = {
+                "Non-stationary starting autoregressive parameters found.": "statsmodels.tsa.model",
+                "Non-invertible starting MA parameters found.": "statsmodels.tsa.model",
+                "another library": "another_library",
+            }
+            for message, module in other.items():
+                warnings.warn_explicit(message, UserWarning, "model.py", 1, module=module)
+        messages = [str(w.message) for w in caught]
+        assert len([m for m in messages if "unseen at fit time" in m]) == 1
+        assert not set(EXPECTED_STATSMODELS_WARNINGS) & set(messages)
+        assert set(other) <= set(messages)
+
+    def test_tft_hides_only_expected_lightning_warnings(self):
+        from flaml.automl.time_series.tft import _ignore_expected_lightning_warnings
+
+        expected = [
+            "Attribute 'loss' is an instance of `nn.Module` and is already saved during checkpointing.",
+            "The 'val_dataloader' does not have many workers which may be a bottleneck.",
+            "The number of training batches (2) is smaller than the logging interval Trainer(log_every_n_steps=50).",
+            "`isinstance(treespec, LeafSpec)` is deprecated, use `isinstance(treespec, TreeSpec)`",
+        ]
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            _ignore_expected_lightning_warnings()
+            for message in expected + ["another diagnostic"]:
+                warnings.warn_explicit(message, UserWarning, "trainer.py", 1, module="lightning.pytorch.trainer")
+            warnings.warn_explicit("another library", UserWarning, "model.py", 1, module="another_library")
+        assert [str(w.message) for w in caught] == ["another diagnostic", "another library"]
+
+    @pytest.mark.skipif(not _can_import("statsmodels"), reason="statsmodels not installed")
+    def test_unseen_category_warns_after_overlapping_fits(self):
+        """Fit A starts, fit B starts, A returns, B returns: the warning must still be visible."""
+        from flaml.automl.time_series.ts_data import DataTransformerTS
+        from flaml.automl.time_series.ts_model import Naive
+
+        dates = pd.date_range("2020-01-01", periods=6, freq="D")
+        transformer = DataTransformerTS("date", "target")
+        transformer.fit(pd.DataFrame({"date": dates, "promo": ["no", "yes"] * 3}))
+        dataset = _make_ts_dataset(n=60, test_len=10)
+        fit_a, fit_b = Naive(task="ts_forecast"), Naive(task="ts_forecast")
+        b_started, a_returned = threading.Event(), threading.Event()
+        thread_b = threading.Thread(target=fit_b.fit, args=(dataset, dataset.y_train), daemon=True)
+        preprocess_a, preprocess_b = fit_a.joint_preprocess, fit_b.joint_preprocess
+
+        def start_b_inside_a(*args):
+            thread_b.start()
+            assert b_started.wait(30)
+            return preprocess_a(*args)
+
+        def hold_b_until_a_returns(*args):
+            b_started.set()
+            assert a_returned.wait(30)
+            return preprocess_b(*args)
+
+        fit_a.joint_preprocess, fit_b.joint_preprocess = start_b_inside_a, hold_b_until_a_returns
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            try:
+                fit_a.fit(dataset, dataset.y_train)
+            finally:
+                a_returned.set()
+            thread_b.join(30)
+            assert fit_b._model is not None
+            transformer.transform(pd.DataFrame({"date": dates[:1], "promo": ["maybe"]}))
+        assert len([w for w in caught if "unseen at fit time" in str(w.message)]) == 1
+
+    def test_autofe_transform_keeps_unseen_apart_from_missing(self):
+        """AutoFE's encoder gives unseen and missing values different codes, so both must reach it."""
+        from flaml.automl.time_series.ts_data import DataTransformerTS
+
+        dates = pd.date_range("2020-01-01", periods=6, freq="D")
+        transformer = DataTransformerTS("date", "target")
+        train = transformer.fit_transform(
+            pd.DataFrame({"date": dates, "promo": ["no", "yes"] * 3}), preserve_features=True
+        )
+
+        out = transformer.transform(pd.DataFrame({"date": dates[:2], "promo": ["maybe", None]}))
+        assert out[train.columns[1]].isna().tolist() == [False, True]
+
+    def test_transform_without_stored_categories(self):
+        """Transformers pickled before the categories were stored can still transform."""
+        from flaml.automl.time_series.ts_data import DataTransformerTS
+
+        df = pd.DataFrame({"date": pd.date_range("2020-01-01", periods=6, freq="D"), "promo": ["no", "yes"] * 3})
+        transformer = DataTransformerTS("date", "target")
+        transformer.fit(df)
+        transformer.__dict__.pop("_cat_dtypes", None)
+        assert transformer.transform(df)["promo"].tolist() == df["promo"].tolist()
+
 
 class TestNormalizeTsData:
     def test_ndarray_1d(self):
@@ -437,6 +647,27 @@ class TestNormalizeTsData:
         y = pd.Series([1.0, 2.0, 3.0], name="target")
         result = normalize_ts_data(X, ["target"], "time", y)
         assert "target" in result.columns
+
+    def test_dataframe_targets_follow_feature_rows(self):
+        from flaml.automl.time_series.ts_data import TimeSeriesDataset
+
+        X = pd.DataFrame({"time": pd.date_range("2020-01-01", periods=3)}, index=[10, 20, 30])
+        y = pd.DataFrame({"sales": [1, 2, 3], "cost": [4, 5, 6]})
+        original = y.copy()
+
+        result = TimeSeriesDataset.to_dataframe(X, y, ["sales", "cost"], "time")
+
+        pd.testing.assert_frame_equal(result, X.assign(sales=[1, 2, 3], cost=[4, 5, 6]))
+        pd.testing.assert_frame_equal(y, original)
+
+    def test_dataframe_and_series_targets_use_same_order(self):
+        from flaml.automl.time_series.ts_data import normalize_ts_data
+
+        X = pd.DataFrame({"time": pd.date_range("2020-01-01", periods=3)}, index=[2, 0, 1])
+        y = pd.Series([10, 20, 30], name="sales")
+        expected = normalize_ts_data(X, ["sales"], "time", y)
+        result = normalize_ts_data(X, ["sales"], "time", y.to_frame())
+        pd.testing.assert_frame_equal(result, expected)
 
     def test_ts_dataset_passthrough(self):
         from flaml.automl.time_series.ts_data import normalize_ts_data

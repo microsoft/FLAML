@@ -140,6 +140,18 @@ _AUTOML_SETTING_KEYS = frozenset(
 )
 
 
+def _get_ray_n_cpus(ray):
+    """The number of free CPUs in the Ray cluster, or the CPUs of its largest node if none is free."""
+    if ray.is_initialized():
+        # Ray leaves out a resource that is fully in use. A trial has to fit on one node once CPUs are free again
+        n_cpus = ray.available_resources().get("CPU") or max(
+            (node["Resources"].get("CPU", 0) for node in ray.nodes() if node["Alive"]), default=0
+        )
+        if n_cpus:
+            return n_cpus
+    return os.cpu_count()
+
+
 def _restore_mlflow_after_fit(fit):
     @wraps(fit)
     def wrapped(self, *args, **kwargs):
@@ -2679,7 +2691,7 @@ class AutoML(BaseEstimator):
 
             from flaml.automl.gpu import effective_gpu_reservation
 
-            n_cpus = ray.is_initialized() and ray.available_resources()["CPU"] or os.cpu_count()
+            n_cpus = _get_ray_n_cpus(ray)
             # reserving a GPU that does not exist would make Ray wait forever and block the CPU fallback
             gpu_per_trial = effective_gpu_reservation(gpu_per_trial, ray)
             if "gpu_per_trial" in fit_kwargs:
@@ -3918,7 +3930,7 @@ class AutoML(BaseEstimator):
                 if self._use_ray is not False:
                     import ray
 
-                    n_cpus = ray.is_initialized() and ray.available_resources()["CPU"] or os.cpu_count()
+                    n_cpus = _get_ray_n_cpus(ray)
                 elif self._use_spark:
                     from flaml.tune.spark.utils import get_n_cpus
 
