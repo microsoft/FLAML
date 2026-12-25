@@ -430,14 +430,30 @@ class BaseEstimator(sklearn.base.ClassifierMixin, sklearn.base.BaseEstimator):
         Returns:
             The evaluation score on the validation dataset.
         """
-        from .ml import is_min_metric, metric_loss_score
+        from .ml import (
+            _is_label_output,
+            _is_sole_class_implicit_binary,
+            _restrict_to_sole_class,
+            is_min_metric,
+            metric_loss_score,
+        )
 
         if self._model is not None:
             if self._task == "rank":
                 raise NotImplementedError("AutoML.score() is not implemented for ranking")
             else:
-                X_val = self._preprocess(X_val)
                 metric = kwargs.pop("metric", None)
+                # Match the corrected public labels for sampled implicit-binary
+                # classifiers, without changing diagnostic or probability metrics.
+                if (
+                    (not metric or (isinstance(metric, str) and metric in ("accuracy", "f1", "micro_f1", "macro_f1")))
+                    and _is_sole_class_implicit_binary(self)
+                    and _is_label_output(self, kwargs)
+                ):
+                    sample_weight = kwargs.pop("sample_weight", None)
+                    y_pred = _restrict_to_sole_class(self.predict(X_val, **kwargs), self, kwargs)
+                    return 1.0 - metric_loss_score(metric or "accuracy", y_pred, y_val, sample_weight=sample_weight)
+                X_val = self._preprocess(X_val)
                 if metric:
                     y_pred = self.predict(X_val, **kwargs)
                     if is_min_metric(metric):

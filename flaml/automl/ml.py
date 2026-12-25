@@ -4,18 +4,31 @@
 #  * project root for license information.
 import logging
 import time
+from copy import copy
 from typing import Callable, Optional, Tuple, TypeVar, Union
 
 import numpy as np
+from sklearn.ensemble import HistGradientBoostingClassifier
 from sklearn.pipeline import Pipeline
 
 from flaml.automl.data import DataTransformer, group_counts
-from flaml.automl.model import BaseEstimator, TransformersEstimator
+from flaml.automl.model import BaseEstimator, LGBMClassifier, TransformersEstimator
 from flaml.automl.pipeline import _TaskPreprocessor
 from flaml.automl.spark import ERROR as SPARK_ERROR
 from flaml.automl.spark import DataFrame, Series, psDataFrame, psSeries
+from flaml.automl.spark.utils import len_labels
+from flaml.automl.task.factory import task_factory
 from flaml.automl.task.task import Task
 from flaml.automl.time_series import TimeSeriesDataset
+
+try:
+    from xgboost import XGBClassifier
+except ImportError:
+    XGBClassifier = None
+
+_IMPLICIT_BINARY_CLASSIFIERS = tuple(
+    cls for cls in (HistGradientBoostingClassifier, LGBMClassifier, XGBClassifier) if cls is not None
+)
 
 try:
     from sklearn.metrics import (
@@ -217,6 +230,20 @@ def is_min_metric(metric_name: str):
     )
 
 
+def _validate_log_loss_labels(y_true, labels):
+    """Reject 1D targets outside the declared label set across scikit-learn versions."""
+    if labels is None:
+        return
+    targets = np.asarray(y_true)
+    if targets.ndim == 2 and targets.shape[1] > 1:
+        return
+    label_values = np.asarray(labels).ravel().tolist()
+    allowed = set(label_values)
+    unseen = list(dict.fromkeys(label for label in targets.ravel().tolist() if label not in allowed))
+    if unseen:
+        raise ValueError(f"y_true contains values {unseen} not belonging to the passed labels {label_values}.")
+
+
 def sklearn_metric_loss_score(
     metric_name: str,
     y_predict,
@@ -281,6 +308,7 @@ def sklearn_metric_loss_score(
             multi_class="ovr",
         )
     elif "log_loss" == metric_name:
+        _validate_log_loss_labels(y_true, labels)
         score = log_loss(y_true, y_predict, labels=labels, sample_weight=sample_weight)
     elif "mape" == metric_name:
         try:
@@ -332,7 +360,7 @@ def get_y_pred(estimator, X, eval_metric, task: Task):
     ]:
         y_pred = estimator.predict_proba(X)
     else:
-        y_pred = estimator.predict(X)
+        y_pred = _restrict_to_sole_class(estimator.predict(X), estimator, {})
 
     if isinstance(y_pred, (Series, DataFrame)):
         y_pred = y_pred.values
@@ -375,7 +403,11 @@ def compute_estimator(
     log_training_metric: Optional[bool] = False,
     fit_kwargs: Optional[dict] = None,
     free_mem_ratio=0,
+    y_train_all=None,
+    training_labels=None,
 ):
+    if isinstance(task, str):
+        task = task_factory(task, X_train, y_train)
     if fit_kwargs is None:
         fit_kwargs = {}
 
@@ -410,6 +442,19 @@ def compute_estimator(
         fit_kwargs["y_val"] = y_val
 
     if "holdout" == eval_method:
+        labels = fit_kwargs.get("label_list")  # pass the label list on to compute the evaluation metric
+        if (
+            labels is None
+            and isinstance(eval_metric, str)
+            and y_train is not None
+            and task.is_classification()
+            and not task.is_token_classification()
+        ):
+            # Match evaluate_model_CV: a trial's sample can omit a class, so use
+            # the full training targets when choosing labels for its metric.
+            labels = training_labels
+            if labels is None:
+                _, labels = len_labels(y_train if y_train_all is None else y_train_all, return_labels=True)
         val_loss, metric_for_logging, train_time, pred_time = get_val_loss(
             config_dic,
             estimator,
@@ -421,7 +466,7 @@ def compute_estimator(
             groups_val,
             eval_metric,
             task,
-            labels=fit_kwargs.get("label_list"),  # pass the label list on to compute the evaluation metric
+            labels=labels,
             budget=budget,
             log_training_metric=log_training_metric,
             fit_kwargs=fit_kwargs,
@@ -747,6 +792,89 @@ def default_cv_score_agg_func(val_loss_folds, log_metrics_folds):
     return metric_to_minimize, metrics_to_log
 
 
+def _is_probability_output(estimator, options):
+    if any(options.get(key) for key in ("raw_score", "pred_leaf", "pred_contrib")):
+        return False
+    # Only unwrap FLAML's pass-through method. A custom learner can turn margins into probabilities.
+    predict_proba = getattr(estimator, "predict_proba", None)
+    if getattr(predict_proba, "__func__", None) is BaseEstimator.predict_proba:
+        estimator = estimator.model
+        predict_proba = getattr(estimator, "predict_proba", None)
+    return not (
+        LGBMClassifier is not None
+        and getattr(predict_proba, "__func__", None) is LGBMClassifier.predict_proba
+        and callable(estimator.objective_)
+    )
+
+
+def _is_sole_class_implicit_binary(estimator):
+    """Whether a one-class fit uses a binary API that can emit an implicit second class."""
+    if not isinstance(getattr(estimator, "model", estimator), _IMPLICIT_BINARY_CLASSIFIERS):
+        return False
+    classes = getattr(estimator, "classes_", None)
+    return classes is not None and len(classes) == 1
+
+
+def _is_label_output(estimator, options):
+    if any(options.get(key) for key in ("output_margin", "raw_score", "pred_leaf", "pred_contrib")):
+        return False
+    # LightGBM returns raw scores for callable objectives regardless of wrapper overrides.
+    underlying = getattr(estimator, "model", estimator)
+    return not (
+        LGBMClassifier is not None
+        and isinstance(underlying, LGBMClassifier)
+        and callable(getattr(underlying, "objective_", None))
+    )
+
+
+def _restrict_to_sole_class(predictions, estimator, options):
+    """Keep label predictions within the sole observed class, leaving diagnostic outputs unchanged."""
+    if (
+        isinstance(predictions, (DataFrame, Series, psDataFrame, psSeries))
+        or not _is_sole_class_implicit_binary(estimator)
+        or not _is_label_output(estimator, options)
+    ):
+        return predictions
+    values = np.asarray(predictions)
+    if values.ndim != 1:
+        return predictions
+    return np.full(values.shape, estimator.classes_[0], dtype=np.asarray(estimator.classes_).dtype)
+
+
+def _align_class_probabilities(predictions, estimator, labels, *, log=False):
+    """Match sampled classifiers' (log-)probability columns to the supplied label order."""
+    if labels is None or isinstance(predictions, (psDataFrame, psSeries)):
+        return predictions
+    classes = getattr(estimator, "classes_", None)
+    probabilities = np.asarray(predictions)
+    if classes is None or probabilities.ndim != 2:
+        return predictions
+    # Normalize over the sole observed class before aligning binary or multiclass labels.
+    if probabilities.shape[1] == 2 and len(np.unique(labels)) > 1 and _is_sole_class_implicit_binary(estimator):
+        # Invalid backend rows must not become confident finite predictions.
+        # Negative infinity is a valid log-probability.
+        finite = np.isfinite(np.exp(probabilities) if log else probabilities).all(axis=1, keepdims=True)
+        probabilities = np.where(finite, np.full_like(probabilities[:, :1], 0 if log else 1), np.nan)
+    if probabilities.shape[1] != len(classes):
+        return predictions
+    labels = np.asarray(labels)
+    if np.array_equal(classes, labels):
+        return predictions
+    positions = {label: index for index, label in enumerate(labels)}
+    if any(label not in positions for label in classes):
+        return predictions
+    aligned = np.full((len(probabilities), len(labels)), -np.inf if log else 0, dtype=probabilities.dtype)
+    aligned[:, [positions[label] for label in classes]] = probabilities
+    return aligned
+
+
+def _align_log_loss_probabilities(predictions, estimator, labels):
+    """Align probability columns to sklearn log_loss's sorted label order."""
+    if labels is None or isinstance(predictions, (psDataFrame, psSeries)):
+        return predictions
+    return _align_class_probabilities(predictions, estimator, np.unique(labels))
+
+
 def _eval_estimator(
     config,
     estimator,
@@ -772,6 +900,8 @@ def _eval_estimator(
             return np.inf, {"pred_time": 0.0}, 0.0, None
         pred_start = time.time()
         val_pred_y = get_y_pred(estimator, X_val, eval_metric, task)
+        if eval_metric == "log_loss":
+            val_pred_y = _align_log_loss_probabilities(val_pred_y, estimator, labels)
 
         # TODO: why are integer labels being cast to str in the first place?
 
@@ -812,6 +942,8 @@ def _eval_estimator(
             # aligned and avoid empty prediction inputs.
             X_train_for_metric = X_val.X_train if isinstance(X_val, TimeSeriesDataset) else X_train
             train_pred_y = get_y_pred(estimator, X_train_for_metric, eval_metric, task)
+            if eval_metric == "log_loss":
+                train_pred_y = _align_log_loss_probabilities(train_pred_y, estimator, labels)
             metric_for_logging["train_loss"] = metric_loss_score(
                 eval_metric,
                 train_pred_y,
@@ -825,7 +957,7 @@ def _eval_estimator(
             X_val,
             y_val,
             estimator,
-            labels,
+            copy(labels),
             X_train,
             y_train,
             weight_val,
