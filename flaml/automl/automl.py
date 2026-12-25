@@ -1386,6 +1386,9 @@ class AutoML(BaseEstimator):
         self._state.task = task
         self._estimator_type = "classifier" if task.is_classification() else "regressor"
 
+        # None must not replace a sample_weight given per estimator when the two are merged below
+        if fit_kwargs.get("sample_weight") is None:
+            fit_kwargs.pop("sample_weight", None)
         self._state.fit_kwargs = fit_kwargs
         self._state.custom_hp = custom_hp or self._settings.get("custom_hp")
         self._skip_transform = self._settings.get("skip_transform") if skip_transform is None else skip_transform
