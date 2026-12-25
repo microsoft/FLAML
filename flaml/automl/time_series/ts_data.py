@@ -737,6 +737,9 @@ def normalize_ts_data(X_train_all, target_names, time_col, y_train_all=None):
                 columns=target_names,
                 index=X_train_all.index,
             )
+        elif isinstance(y_train_all, pd.DataFrame) and not y_train_all.index.equals(X_train_all.index):
+            # Pair targets by position, as for Series and arrays, before concat aligns labels.
+            y_train_all = y_train_all.set_axis(X_train_all.index, axis=0)
         elif isinstance(y_train_all, pd.Series):
             y_train_all = pd.DataFrame(y_train_all)
             y_train_all.index = X_train_all.index
