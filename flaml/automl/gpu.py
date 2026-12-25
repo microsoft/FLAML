@@ -273,7 +273,7 @@ def _gpu_capacity(ray):
     """``(gpus a single trial can get, whether that is certain, where)``; the first is ``None`` if unknown."""
     if ray is not None and ray.is_initialized():
         return _ray_gpus_per_node(ray), _ray_started_here(ray), "a single node of the Ray cluster"
-    if ray is not None and os.environ.get("RAY_ADDRESS"):
+    if ray is not None and os.environ.get("RAY_ADDRESS") not in (None, "", "local"):  # "local": a new cluster
         return None, False, "the Ray cluster"  # we will connect to a remote cluster whose GPUs we cannot see yet
     return cuda_device_count(), True, "this machine"  # Ray will start a local cluster here
 
