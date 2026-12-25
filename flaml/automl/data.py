@@ -212,7 +212,7 @@ def get_output_from_log(filename, time_budget):
             time_used = record.wall_clock_time
             val_loss = record.validation_loss
             config = record.config
-            learner = record.learner.split("_")[0]
+            learner = record.learner
             sample_size = record.sample_size
             metric = record.logged_metric
 
