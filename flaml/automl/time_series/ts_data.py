@@ -435,6 +435,18 @@ def enrich_dataset(
     )
 
 
+def _datetime_property(dt_properties, modern: str, legacy: str):
+    """Read a pandas datetime property through its modern name when available.
+
+    ``dayofweek``/``dayofyear`` are deprecated aliases (PDEP-8) that pandas 3.1
+    warns about and a later release removes, so prefer ``day_of_week``/
+    ``day_of_year``. The property is evaluated at most once either way, unlike
+    a ``hasattr`` check followed by a read.
+    """
+    value = getattr(dt_properties, modern, None)
+    return getattr(dt_properties, legacy) if value is None else value
+
+
 def date_feature_dict(timestamps: pd.Series) -> dict:
     tmp_dt = timestamps.dt
     column = timestamps.name
@@ -445,8 +457,8 @@ def date_feature_dict(timestamps: pd.Series) -> dict:
         f"{column}_hour": tmp_dt.hour,
         f"{column}_minute": tmp_dt.minute,
         f"{column}_second": tmp_dt.second,
-        f"{column}_dayofweek": tmp_dt.dayofweek,
-        f"{column}_dayofyear": tmp_dt.dayofyear,
+        f"{column}_dayofweek": _datetime_property(tmp_dt, "day_of_week", "dayofweek"),
+        f"{column}_dayofyear": _datetime_property(tmp_dt, "day_of_year", "dayofyear"),
         f"{column}_quarter": tmp_dt.quarter,
     }
 
@@ -467,8 +479,8 @@ def date_feature_dict_fourier(timestamps: pd.Series) -> dict:
         f"{column}_hour": tmp_dt.hour / 24.0,
         f"{column}_minute": tmp_dt.minute / 60.0,
         f"{column}_second": tmp_dt.second / 60.0,
-        f"{column}_dayofweek": tmp_dt.dayofweek / 7.0,
-        f"{column}_dayofyear": tmp_dt.dayofyear / 366.0,
+        f"{column}_dayofweek": _datetime_property(tmp_dt, "day_of_week", "dayofweek") / 7.0,
+        f"{column}_dayofyear": _datetime_property(tmp_dt, "day_of_year", "dayofyear") / 366.0,
         f"{column}_quarter": tmp_dt.quarter / 4.0,
     }
 
@@ -643,7 +655,7 @@ class DataTransformerTS:
             else:
                 y = pd.Series(y_tr.reshape(-1), index=y.index, name=y.name)
 
-        X.drop(columns=self.drop_columns, inplace=True)
+        X = X.drop(columns=self.drop_columns)
 
         # Pickles from older versions have no `_cat_dtypes` and fall back to inferring categories from X.
         cat_dtypes = getattr(self, "_cat_dtypes", {})
