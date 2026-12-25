@@ -46,7 +46,7 @@ executing==2.3.0
 fastapi==0.168.4
 fastjsonschema==2.22.3
 filelock==4.7.0
--e git+https://github.com/microsoft/FLAML@3754dd340ed09213e033d85d87e9601d4bbf454f#egg=FLAML
+-e git+https://github.com/microsoft/FLAML@17a879d90905c93a4ffe39ade873d61ba25543c6#egg=FLAML
 fonttools==4.69.1
 formulaic==1.2.2
 fqdn==1.6.0
@@ -230,7 +230,7 @@ traitlets==5.16.1
 transformers==5.27.1
 triton==3.9.0
 truststore==0.10.5
-turbohtml==1.17.5
+turbohtml==1.18.0
 typer==0.29.5
 typing-inspection==0.4.5
 typing_extensions==4.16.0
