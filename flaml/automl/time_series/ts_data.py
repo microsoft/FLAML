@@ -196,19 +196,19 @@ class TimeSeriesDataset:
             ignore_index=True,
         )
 
-        cat_one_hots = pd.get_dummies(
-            combined[self.time_varying_known_categoricals],
-            columns=self.time_varying_known_categoricals,
-            drop_first=drop_first,
-        ).values.astype(float)
-
-        reals = combined[self.time_varying_known_reals].values.astype(float)
-        both = np.concatenate([reals, cat_one_hots], axis=1)
+        features = combined[self.time_varying_known_reals].values.astype(float)
+        if self.time_varying_known_categoricals:
+            cat_one_hots = pd.get_dummies(
+                combined[self.time_varying_known_categoricals],
+                columns=self.time_varying_known_categoricals,
+                drop_first=drop_first,
+            ).values.astype(float)
+            features = np.concatenate([features, cat_one_hots], axis=1)
 
         if train:
-            return both[: len(self.train_data)]
+            return features[: len(self.train_data)]
         else:
-            return both[len(self.train_data) :]
+            return features[len(self.train_data) :]
 
     def to_univariate(self) -> Dict[str, "TimeSeriesDataset"]:
         """Split a dataset with several targets into one dataset per target.

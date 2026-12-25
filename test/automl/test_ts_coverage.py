@@ -118,11 +118,26 @@ class TestTimeSeriesDataset:
         assert scale == 7
 
     def test_known_features_to_floats(self):
-        ds = _make_ts_dataset(60, extra_cat_col=True, test_len=10)
-        train_feats = ds.known_features_to_floats(train=True)
-        test_feats = ds.known_features_to_floats(train=False)
-        assert train_feats.shape[0] == len(ds.train_data)
-        assert test_feats.shape[0] == len(ds.test_data)
+        from flaml.automl.time_series.ts_data import TimeSeriesDataset
+
+        df, targets = _make_daily_df(6)
+        df["extra_cat"] = ["a", "b", "b", "a", "c", "b"]
+        ds = TimeSeriesDataset(df.iloc[:4], "date", targets, test_data=df.iloc[4:])
+
+        # With "a" dropped, both splits must use columns "b" and "c", even though "c" only occurs in test.
+        np.testing.assert_array_equal(ds.known_features_to_floats(train=True), [[0, 0], [1, 0], [1, 0], [0, 0]])
+        np.testing.assert_array_equal(ds.known_features_to_floats(train=False), [[0, 1], [1, 0]])
+
+    def test_known_features_to_floats_numeric_only(self):
+        ds = _make_ts_dataset(60, extra_float_col=True, test_len=10)
+        for train, frame in [(True, ds.train_data), (False, ds.test_data)]:
+            features = ds.known_features_to_floats(train=train)
+            np.testing.assert_array_equal(features, frame[["extra_float"]].to_numpy())
+
+    def test_known_features_to_floats_without_regressors(self):
+        ds = _make_ts_dataset(60, test_len=10)
+        assert ds.known_features_to_floats(train=True).shape == (50, 0)
+        assert ds.known_features_to_floats(train=False).shape == (10, 0)
 
     def test_add_test_data(self):
         ds = _make_ts_dataset(60, test_len=10)
