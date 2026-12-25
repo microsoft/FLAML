@@ -390,16 +390,25 @@ def test_flamlized_estimators_can_be_persisted(learner, task, tmp_path):
         y = y.map({0: "a", 1: "b", 2: "c"})
     assert type(pickle.loads(pickle.dumps(estimator_class()))) is estimator_class
 
-    estimator = estimator_class().fit(X, y)
+    estimator = estimator_class(n_estimators=10, n_jobs=1).fit(X, y)
     joblib.dump(estimator, tmp_path / "estimator.joblib")
     for loaded in (pickle.loads(pickle.dumps(estimator)), joblib.load(tmp_path / "estimator.joblib")):
         assert type(loaded) is estimator_class
         np.testing.assert_array_equal(loaded.predict(X), estimator.predict(X))
 
 
+def test_flamlize_estimator_without_caller_frame(monkeypatch):
+    def no_frame(depth):
+        raise ValueError("call stack is not deep enough")
+
+    monkeypatch.setattr("sys._getframe", no_frame)
+    estimator_class = flamlize_estimator(SklearnExtraTreesClassifier, "extra_tree", "classification")
+    assert issubclass(estimator_class, SklearnExtraTreesClassifier)
+
+
 def test_user_flamlized_estimator_can_be_pickled():
     X, y = load_iris(return_X_y=True, as_frame=True)
-    estimator = ExtraTreesClassifier().fit(X, y)
+    estimator = ExtraTreesClassifier(n_estimators=10, n_jobs=1).fit(X, y)
     loaded = pickle.loads(pickle.dumps(estimator))
     assert type(loaded) is ExtraTreesClassifier
     assert ExtraTreesClassifier is not flaml.default.ExtraTreesClassifier
