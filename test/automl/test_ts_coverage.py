@@ -1309,6 +1309,25 @@ class TestSklearnWrapper:
         not _can_import("sklearn"),
         reason="sklearn not installed",
     )
+    @pytest.mark.parametrize("power, expected_components", [(1, 1), (2, 2)])
+    def test_pca_components(self, power, expected_components):
+        from sklearn.linear_model import LinearRegression
+
+        from flaml.automl.time_series.sklearn import SklearnWrapper
+
+        # The linear feature is collinear with the lagged target, whereas the quadratic feature is not.
+        t = np.arange(1, 13, dtype=float)
+        X = pd.DataFrame({"feat": t**power})
+        y = pd.Series(2 * t, name="target")
+        wrapper = SklearnWrapper(LinearRegression, horizon=1, lags=1, pca_features=True)
+        wrapper.fit(X, y)
+        assert wrapper.pca.n_components_ == expected_components
+        np.testing.assert_allclose(wrapper.predict(pd.DataFrame({"feat": [13.0**power]})), [26.0])
+
+    @pytest.mark.skipif(
+        not _can_import("sklearn"),
+        reason="sklearn not installed",
+    )
     def test_predict_longer_than_horizon(self):
         from sklearn.linear_model import LinearRegression
 
