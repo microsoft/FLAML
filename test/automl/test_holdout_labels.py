@@ -541,7 +541,20 @@ def test_single_class_xgboost_labels_ignore_positive_margin(skip_transform):
     # The backend thresholds this margin to a class it never observed.
     np.testing.assert_array_equal(automl.model.predict(features, **options), 1)
     target = np.zeros(len(X_val), dtype=int)
-    assert automl.score(X_val, target, metric="accuracy", **options) == pytest.approx(1.0)
+    preprocess_calls = 0
+    original_preprocess = automl.model._preprocess
+
+    def counting_preprocess(data):
+        nonlocal preprocess_calls
+        preprocess_calls += 1
+        return original_preprocess(data)
+
+    automl.model._preprocess = counting_preprocess
+    try:
+        assert automl.score(X_val, target, metric="accuracy", **options) == pytest.approx(1.0)
+        assert preprocess_calls == 1
+    finally:
+        automl.model._preprocess = original_preprocess
     sample_weight = np.array([3.0, 1.0])
     for metric in ({}, {"metric": "accuracy"}):
         assert automl.score(
@@ -556,6 +569,43 @@ def test_single_class_xgboost_labels_ignore_positive_margin(skip_transform):
             margins = predictor.predict(X_val, output_margin=True, **options)
             np.testing.assert_array_equal(margins, automl.model.predict(features, output_margin=True, **options))
             assert (margins > 0).all()
+
+
+def test_single_class_xgboost_builtin_label_eval_matches_public_predict():
+    from flaml.automl.model import XGBoostSklearnEstimator
+
+    rng = np.random.RandomState(82)
+    X_train = rng.randn(20, 4)
+    y_train = np.zeros(20, dtype=int)
+    X_val = rng.randn(10, 4)
+    y_val = np.zeros(10, dtype=int)
+
+    estimator = XGBoostSklearnEstimator(
+        task="classification", n_estimators=1, max_depth=1, learning_rate=0.001, base_score=0.9, n_jobs=1
+    )
+    estimator.fit(X_train, y_train)
+    np.testing.assert_array_equal(estimator.classes_, [0])
+    # Backend predict() thresholds base_score=0.9 to the unobserved class 1.
+    np.testing.assert_array_equal(estimator.predict(X_val), 1)
+
+    task = task_factory("classification", X_train, y_train)
+    val_loss, metrics, _, val_pred = ml._eval_estimator(
+        {},
+        estimator,
+        X_train,
+        y_train,
+        X_val,
+        y_val,
+        None,
+        None,
+        "accuracy",
+        task,
+        labels=np.array([0, 1]),
+        log_training_metric=True,
+    )
+    assert val_loss == pytest.approx(0.0)
+    assert metrics["train_loss"] == pytest.approx(0.0)
+    np.testing.assert_array_equal(val_pred, 0)
 
 
 @pytest.mark.parametrize("input_mode", ["skip", "sparse"])

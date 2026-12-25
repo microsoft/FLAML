@@ -360,7 +360,7 @@ def get_y_pred(estimator, X, eval_metric, task: Task):
     ]:
         y_pred = estimator.predict_proba(X)
     else:
-        y_pred = estimator.predict(X)
+        y_pred = _restrict_to_sole_class(estimator.predict(X), estimator, {})
 
     if isinstance(y_pred, (Series, DataFrame)):
         y_pred = y_pred.values
