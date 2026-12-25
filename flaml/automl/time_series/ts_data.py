@@ -210,28 +210,20 @@ class TimeSeriesDataset:
         else:
             return both[len(self.train_data) :]
 
-    # def unique_dimension_values(self) -> np.ndarray:
-    #     # this is the same set for train and test data, by construction
-    #     return self.combine_dims(self.train_data).unique()
-    #
-    # def combine_dims(self, df):
-    #     return df.apply(lambda row: tuple([row[d] for d in self.dimensions]), axis=1)
-
     def to_univariate(self) -> Dict[str, "TimeSeriesDataset"]:
-        """
-        Convert a multivariate TrainingData  to a dict of univariate ones
-        @param df:
-        @return:
-        """
+        """Split a dataset with several targets into one dataset per target.
 
-        train_dims = self.combine_dims(self.train_data)
-        test_dims = self.combine_dims(self.test_data)
-
+        Returns:
+            A dict mapping each target name to a dataset that keeps the time column,
+            the regressors and that target only.
+        """
         out = {}
-        for d in train_dims.unique():
-            out[d] = copy.copy(self)
-            out[d].train_data = self.train_data[train_dims == d]
-            out[d].test_data = self.test_data[test_dims == d]
+        for target in self.target_names:
+            others = [name for name in self.target_names if name != target]
+            out[target] = copy.copy(self)
+            out[target].target_names = [target]
+            out[target].train_data = self.train_data.drop(columns=others)
+            out[target].test_data = self.test_data.drop(columns=others, errors="ignore")
         return out
 
     def move_validation_boundary(self, steps: int) -> "TimeSeriesDataset":
