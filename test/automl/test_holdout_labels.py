@@ -540,6 +540,13 @@ def test_single_class_xgboost_labels_ignore_positive_margin(skip_transform):
     features = automl.preprocess(X_val)
     # The backend thresholds this margin to a class it never observed.
     np.testing.assert_array_equal(automl.model.predict(features, **options), 1)
+    target = np.zeros(len(X_val), dtype=int)
+    assert automl.score(X_val, target, metric="accuracy", **options) == pytest.approx(1.0)
+    sample_weight = np.array([3.0, 1.0])
+    for metric in ({}, {"metric": "accuracy"}):
+        assert automl.score(
+            X_val[:2], np.array([0, 1]), sample_weight=sample_weight, base_margin=np.full(2, 50.0), **metric
+        ) == pytest.approx(0.75)
     for predictor in (automl, make_automl_pipeline(automl, automl.model)):
         predictions = predictor.predict(X_val, **options)
         np.testing.assert_array_equal(predictions, 0)
