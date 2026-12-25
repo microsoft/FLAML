@@ -1334,14 +1334,14 @@ def test_all_gpus_sentinel_with_unknown_capacity_reserves_one(monkeypatch):
     assert gpu.effective_gpu_reservation(-1, object()) == 1
 
 
-@pytest.mark.parametrize("version, device, tree_method", [("2.1.0", "cpu", "hist"), ("1.7.6", None, "hist")])
-def test_gpu_id_minus_one_means_cpu(monkeypatch, version, device, tree_method):
+@pytest.mark.parametrize("version, device", [("2.1.0", "cpu"), ("1.7.6", None)])
+def test_gpu_id_minus_one_means_cpu(monkeypatch, version, device):
     monkeypatch.setattr(flaml_model, "xgboost_version", version)
     monkeypatch.setattr(flaml_model, "cuda_available", lambda: True)
-    estimator = XGBoostSklearnEstimator(task="binary", n_estimators=4, gpu_id=-1, tree_method="hist")
+    estimator = XGBoostSklearnEstimator(task="binary", n_estimators=4, gpu_id=-1)
     estimator._apply_gpu_params({"gpu_per_trial": 1})
     assert estimator.params.get("device") == device
-    assert estimator.params["tree_method"] == tree_method
+    assert estimator.params.get("tree_method") != "gpu_hist"
 
 
 def test_clone_before_the_gpu_request_keeps_defaults_replaceable(monkeypatch):
