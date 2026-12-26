@@ -1051,6 +1051,27 @@ class TestSklearnWrapper:
         not _can_import("sklearn"),
         reason="sklearn not installed",
     )
+    def test_long_forecast_uses_predicted_lags(self):
+        from sklearn.linear_model import LinearRegression
+
+        from flaml.automl.time_series.sklearn import SklearnWrapper
+
+        # One-step forecasts must carry the previous prediction across blocks.
+        X = pd.DataFrame({"constant": np.ones(12)})
+        y = pd.Series(np.arange(12, dtype=float), name="target")
+        wrapper = SklearnWrapper(LinearRegression, horizon=1, lags=1)
+        wrapper.fit(X, y)
+        future = pd.DataFrame({"constant": np.ones(1050)}, index=np.arange(12, 1062))
+
+        preds = wrapper.predict(future)
+
+        pd.testing.assert_index_equal(preds.index, future.index)
+        np.testing.assert_allclose(preds, future.index)
+
+    @pytest.mark.skipif(
+        not _can_import("sklearn"),
+        reason="sklearn not installed",
+    )
     def test_fit_with_pca(self):
         from sklearn.linear_model import LinearRegression
 
