@@ -754,12 +754,12 @@ class HoltWinters(StatsModelsEstimator):
             train_df.shape[0] < 2 * self.params["seasonal_periods"]
         ):  # this would prevent heuristic initialization to work properly
             self.params["seasonal"] = None
-        if (
-            self.params["seasonal"] == "mul" and (train_df[target_col] == 0).sum() > 0
-        ):  # cannot have multiplicative seasonality in this case
-            self.params["seasonal"] = "add"
-        if self.params["trend"] == "mul" and (train_df[target_col] == 0).sum() > 0:
-            self.params["trend"] = "add"
+        # Statsmodels requires strictly positive observations for multiplicative components.
+        if "mul" in (self.params["seasonal"], self.params["trend"]) and (train_df[target_col] <= 0).any():
+            if self.params["seasonal"] == "mul":
+                self.params["seasonal"] = "add"
+            if self.params["trend"] == "mul":
+                self.params["trend"] = "add"
         if not self.params["seasonal"] or self.params["trend"] not in ["mul", "add"]:
             self.params["damped_trend"] = False
         model = HWExponentialSmoothing(

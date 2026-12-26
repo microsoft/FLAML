@@ -995,12 +995,12 @@ class TestHoltWinters:
         not _can_import("statsmodels"),
         reason="statsmodels not installed",
     )
-    def test_multiplicative_with_zeros(self):
+    @pytest.mark.parametrize("minimum, expected", [(-1.0, "add"), (0.0, "add"), (1.0, "mul")])
+    def test_multiplicative_components_require_positive_targets(self, minimum, expected):
         from flaml.automl.time_series.ts_model import HoltWinters
 
-        ds = _make_ts_dataset(60, test_len=10)
-        # inject zeros
-        ds.train_data.iloc[0, ds.train_data.columns.get_loc(ds.target_names[0])] = 0.0
+        ds = _make_ts_dataset(38, test_len=10)
+        ds.train_data[ds.target_names[0]] = np.tile([5.0, 4.0, 3.0, 2.0, minimum, 2.0, 4.0], 4)
         est = HoltWinters(
             task="ts_forecast",
             damped_trend=True,
@@ -1010,8 +1010,9 @@ class TestHoltWinters:
             seasonal_periods=7,
         )
         est.fit(ds, ds.y_train, budget=10)
-        assert est.params["seasonal"] == "add"
-        assert est.params["trend"] == "add"
+        assert est.params["seasonal"] == expected
+        assert est.params["trend"] == expected
+        assert np.isfinite(est.predict(ds)).all()
 
 
 class TestSimpleForecaster:
