@@ -14,15 +14,19 @@ def _constraint_value(result, metric):
 
     It is looked up in ``metric_for_logging`` first, where the metrics_to_log of a custom metric function
     are: one can log the validation loss, and return another "val_loss" to minimize. ``pred_time`` is only
-    read from the result itself, which always has it. Ray Tune gives its searchers flattened results, with
-    names such as "metric_for_logging/val_loss".
+    read from the result itself, which always has it. A nested metric is named like "group/metric". Ray Tune
+    gives its searchers flattened results, with names such as "metric_for_logging/val_loss".
     """
     value = result.get(metric)
     if metric == "pred_time":
         return value
     logged = result.get("metric_for_logging")
     if isinstance(logged, dict):
-        return logged.get(metric, value)
+        if metric in logged:
+            return logged[metric]
+        from .trial import flatten_dict  # trial.py imports this module
+
+        result = flatten_dict({"metric_for_logging": logged})
     return result.get(f"metric_for_logging/{metric}", value)
 
 

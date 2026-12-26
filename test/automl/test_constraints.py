@@ -393,6 +393,10 @@ extended_precision = pytest.mark.skipif(
         ("gap", {"val_loss": 0.5, "metric_for_logging": {"gap": 0.1}}, True),
         ("gap", {"val_loss": 0.1, "metric_for_logging": {"gap": 0.9}}, False),
         ("gap", {"val_loss": 0.1, "metric_for_logging": {"gap": float("nan")}}, False),
+        ("train/gap", {"val_loss": 0.5, "metric_for_logging": {"train": {"gap": 0.1}}}, True),
+        ("train/gap", {"val_loss": 0.1, "metric_for_logging": {"train": {"gap": 0.9}}}, False),
+        ("recall/1", {"val_loss": 0.5, "metric_for_logging": {"recall": {0: 0.9, 1: 0.1}}}, True),
+        ("val_loss", {"val_loss": 0.1, "metric_for_logging": {0: {"gap": 0.9}}}, True),
         # AutoML measures pred_time itself, also if a custom metric logs its own
         ("pred_time", {"val_loss": 0.5, "pred_time": 0.1, "metric_for_logging": {"pred_time": 0.9}}, True),
         ("pred_time", {"val_loss": 0.1, "pred_time": 0.9, "metric_for_logging": {"pred_time": 0.1}}, False),
@@ -431,6 +435,16 @@ def test_automl_search_learns_from_a_logged_constraint(name):
     # the searcher tells the infeasible trials apart, although their val_loss is lower
     for result, n in zip(results, n_trees):
         assert (result["val_loss_lagrange"] > result["val_loss"]) == (n > 8)
+
+
+def test_automl_selects_with_a_nested_logged_constraint():
+    # random forest has the lower loss, but only extra trees satisfies the constraint
+    def metric(X_val, y_val, estimator, *args):
+        is_rf = "RandomForest" in type(estimator.estimator).__name__
+        return 0.1 if is_rf else 0.2, {"group": {"gap": 0.9 if is_rf else 0.1}}
+
+    automl = _fit_with_metric(metric, [("group/gap", "<=", 0.5)], max_iter=4, estimator_list=["rf", "extra_tree"])
+    assert automl.best_estimator == "extra_tree"
 
 
 @extended_precision
