@@ -218,6 +218,8 @@ def _consume_gpu_per_trial(fit):
 def _forward_gpu_per_trial(fit):
     """For a ``fit`` defined outside FLAML: only hand it the remembered ``gpu_per_trial``, which sklearn's stacking
     does not pass. Nothing else is changed."""
+    if not callable(fit):  # e.g. functools.partialmethod: leave it as it is
+        return fit
     parameters = inspect.signature(fit).parameters.values()
     if not any(p.name == "gpu_per_trial" or p.kind == p.VAR_KEYWORD for p in parameters):
         return fit
@@ -409,7 +411,8 @@ class BaseEstimator(sklearn.base.ClassifierMixin, sklearn.base.BaseEstimator):
 
         Override in estimators whose underlying library supports GPU training. Custom learners
         registered via ``AutoML.add_learner`` can override it too, whether they override ``fit``,
-        ``_fit`` or neither. The parameters are applied for the duration of one ``fit`` call only,
+        ``_fit`` or neither; an overriding ``fit`` must delegate to ``super().fit``, or handle the GPU
+        itself. The parameters are applied for the duration of one ``fit`` call only,
         and never replace a parameter that was configured explicitly.
 
         Args:

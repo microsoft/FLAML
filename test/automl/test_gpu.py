@@ -1,5 +1,6 @@
 """Tests for ``gpu_per_trial`` handling. None of these tests require a GPU or CUDA."""
 
+import functools
 import logging
 import os
 import sys
@@ -1541,3 +1542,43 @@ def test_cpu_retry_does_not_compare_array_parameters(monkeypatch):
     estimator = ArrayParams(task="binary", weights=weights)
     estimator.fit(None, None, gpu_per_trial=1)
     assert len(attempts) == 2 and estimator.params["weights"] is weights
+
+
+def test_repeated_retraining_does_not_remember_the_first_request(monkeypatch, data, tmp_path):
+    X, y = data
+    log_file = str(tmp_path / "retrain.log")
+    AutoML().fit(X, y, task="classification", estimator_list=["xgboost"], max_iter=2, verbose=0, log_file_name=log_file)
+    requests = []
+    original = flaml_model.BaseEstimator._apply_gpu_params
+
+    def spy(self, kwargs):
+        requests.append(kwargs.get("gpu_per_trial"))
+        return original(self, kwargs)
+
+    monkeypatch.setattr(flaml_model.BaseEstimator, "_apply_gpu_params", spy)
+    monkeypatch.setattr(flaml_model, "cuda_available", lambda: False)
+    settings = {"xgboost": {}}
+    automl = AutoML()
+    for request in (1, 0):
+        requests.clear()
+        automl.retrain_from_log(
+            log_file,
+            X_train=X,
+            y_train=y,
+            task="classification",
+            gpu_per_trial=request,
+            fit_kwargs_by_estimator=settings,
+            verbose=0,
+        )
+        assert requests and set(requests) == {request}
+    assert settings == {"xgboost": {}}
+
+
+def test_custom_learner_with_partialmethod_fit_can_be_defined():
+    def train(self, X_train, y_train, offset, **kwargs):
+        return offset
+
+    class Partial(flaml_model.BaseEstimator):
+        fit = functools.partialmethod(train, offset=2.0)
+
+    assert Partial(task="binary").fit(None, None) == 2.0

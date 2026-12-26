@@ -1416,6 +1416,8 @@ class AutoML(BaseEstimator):
             resampler, groups, False, fit_kwargs, self._state.fit_kwargs_by_estimator, task=task
         )
         self._state.fit_kwargs = fit_kwargs
+        # a copy: the merged settings stored below must not leak into the caller's dictionary or a later call
+        self._state.fit_kwargs_by_estimator = dict(self._state.fit_kwargs_by_estimator)
         task._resampler = resampler
         self.preserve_checkpoint = (
             self._settings.get("preserve_checkpoint") if preserve_checkpoint is None else preserve_checkpoint
