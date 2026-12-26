@@ -343,6 +343,24 @@ class TestEnrichDataframe:
         assert not {"time_month_cos", "time_hour_sin"} & set(result.columns)
         assert "time_month_sin" not in enrich_dataframe(df, 0, fourier_time=False).columns
 
+    def test_enrich_computes_only_the_legacy_features_a_model_requires(self, monkeypatch):
+        from flaml.automl.time_series import ts_data
+
+        computed = []
+        fourier_series = ts_data.fourier_series
+
+        def counted(feature, name):
+            computed.append(name)
+            return fourier_series(feature, name)
+
+        monkeypatch.setattr(ts_data, "fourier_series", counted)
+        df = pd.DataFrame({"time": pd.date_range("2020-01-01", periods=40, freq="D"), "time_hour_sin": 1.0})
+        # a new model requires raw values, and time_hour_sin is a regressor
+        ts_data.enrich_dataframe(df, 0, fourier_time=False, required_columns=["time_month", "time_hour_sin"])
+        assert computed == []
+        ts_data.enrich_dataframe(df, 0, fourier_time=False, required_columns=["time_month_cos", "time_hour_sin"])
+        assert computed == ["time_month"]
+
     @pytest.mark.parametrize("user_regressors_saved", [False, True])
     @pytest.mark.parametrize("regressor", ["date_month", "date_hour_cos"])
     def test_model_saved_before_input_columns_keeps_its_user_regressors(self, regressor, user_regressors_saved):

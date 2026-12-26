@@ -426,11 +426,13 @@ def enrich_dataframe(
             extras = extras[[c for c in extras.columns if c not in taken]]
             taken.update(extras.columns)
             new_cols.append(extras)
-            date_feat = date_feature_dict_fourier(df[col]) if fourier_time else date_feature_dict(df[col])
-            date_feat = {k: v for k, v in date_feat.items() if k not in taken}
+            calendar = date_feature_dict_fourier(df[col]) if fourier_time else date_feature_dict(df[col])
+            date_feat = {k: v for k, v in calendar.items() if k not in taken}
             if not fourier_time:
-                legacy = _legacy_date_feature_dict(df[col])
-                date_feat.update({k: legacy[k] for k in required_columns if k in legacy and k not in taken})
+                # only a model saved before the calendar values were raw needs any of these
+                needed = [k for k in required_columns if k not in taken]
+                legacy = _legacy_date_feature_dict(calendar, needed)
+                date_feat.update({k: legacy[k] for k in needed if k in legacy})
             if remove_constants:
                 re_date_feat = {k: v for k, v in date_feat.items() if v.nunique(dropna=False) >= 2}
             else:
@@ -503,16 +505,18 @@ def _legacy_generated_columns(column, fourier_degree: int) -> set:
     the monthly Fourier features and the sin and cos of each calendar value, with either encoding."""
     timestamps = pd.Series(pd.DatetimeIndex([]), name=column)
     names = {f"{column}_{c}" for c in monthly_fourier_features(timestamps, fourier_degree).columns}
-    names.update(_legacy_date_feature_dict(timestamps))
+    names.update(_legacy_date_feature_dict(date_feature_dict(timestamps)))
     return names
 
 
-def _legacy_date_feature_dict(timestamps: pd.Series) -> dict:
+def _legacy_date_feature_dict(calendar: dict, needed=None) -> dict:
     # what date_feature_dict returned before it kept the raw values: fourier_series of the integer
-    # calendar values (sin and cos of whole turns), which models saved then still ask for by name
+    # calendar values (sin and cos of whole turns), which models saved then still ask for by name.
+    # Computes only the pairs of which needed has a name, by default all of them
     new_columns_dict = {}
-    for k, v in date_feature_dict(timestamps).items():
-        new_columns_dict.update(fourier_series(v, k))
+    for k, v in calendar.items():
+        if needed is None or f"{k}_sin" in needed or f"{k}_cos" in needed:
+            new_columns_dict.update(fourier_series(v, k))
     return new_columns_dict
 
 
