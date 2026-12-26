@@ -933,6 +933,49 @@ def test_sefr_sparse_scaling_memory(monkeypatch):
     assert peak < copy_bytes + X.data.nbytes / 4
 
 
+def test_sefr_unsorted_sparse_input_is_copied_once(monkeypatch):
+    import tracemalloc
+
+    import flaml.automl.contrib.sefr as sefr
+
+    # a CSR matrix that is not in canonical format is copied to sum its duplicates;
+    # scaling then works on that private copy instead of copying it again, and the
+    # caller's matrix is left as it was
+    monkeypatch.setattr(sefr, "_CHUNK_ENTRIES", 10_000)
+    X = scipy.sparse.random(20000, 100, density=0.3, format="csr", random_state=0)
+    y = np.random.default_rng(0).integers(0, 2, 20000)
+    model = SEFRClassifier().fit(X, y)
+    # the same matrix with every row's entries stored in reverse column order
+    rows = np.repeat(np.arange(X.shape[0]), np.diff(X.indptr))
+    order = np.lexsort((-np.arange(X.nnz), rows))
+    unsorted = scipy.sparse.csr_matrix((X.data[order], X.indices[order], X.indptr.copy()), shape=X.shape)
+    assert not unsorted.has_canonical_format
+    given = (unsorted.data.copy(), unsorted.indices.copy(), unsorted.indptr.copy())
+    copy_bytes = X.data.nbytes + X.indices.nbytes + X.indptr.nbytes
+    tracemalloc.start()
+    try:
+        scores = model.decision_function(unsorted)
+        peak = tracemalloc.get_traced_memory()[1]
+    finally:
+        tracemalloc.stop()
+    np.testing.assert_allclose(scores, model.decision_function(X), rtol=1e-12)
+    assert peak < copy_bytes + X.data.nbytes / 4
+    for array, before in zip((unsorted.data, unsorted.indices, unsorted.indptr), given):
+        np.testing.assert_array_equal(array, before)
+    # fit takes the same path, and gives the model of the canonical matrix
+    refit = SEFRClassifier().fit(unsorted, y)
+    np.testing.assert_allclose(refit.coef_, model.coef_, rtol=1e-12)
+    np.testing.assert_array_equal(unsorted.data, given[0])
+    # dropping zero-weight rows also makes a private copy, scaled in place
+    canonical_data = X.data.copy()
+    weights = np.ones(X.shape[0])
+    weights[::3] = 0.0
+    weighted = SEFRClassifier().fit(X, y, sample_weight=weights)
+    np.testing.assert_array_equal(X.data, canonical_data)
+    kept = weights > 0
+    np.testing.assert_allclose(weighted.coef_, SEFRClassifier().fit(X[kept], y[kept]).coef_, rtol=1e-12)
+
+
 def test_sefr_extreme_class_costs():
     # balanced costs of a class with a tiny total weight, and a huge cost ratio, used to
     # overflow into NaN probabilities and infinite scores

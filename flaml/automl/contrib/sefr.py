@@ -403,7 +403,10 @@ class SEFRClassifier(ClassifierMixin, SKLearnBaseEstimator):
         spread[spread == 0] = 1.0
         self.spread_ = spread
 
-    def _scale(self, X):
+    def _scale(self, X, copy=True):
+        """``X`` scaled into ``[0, 1]``. ``copy=False`` scales a sparse ``X`` in place;
+        pass it only for a matrix the caller owns, such as the private copy made by
+        ``_summed_duplicates``."""
         if self.spread_ is None:
             self._check_non_negative(X, "when scaling='none'")
             return X
@@ -416,7 +419,7 @@ class SEFRClassifier(ClassifierMixin, SKLearnBaseEstimator):
             # unlike multiplying by 1 / spread it cannot overflow for a tiny spread.
             # fit and decision_function have already summed duplicate entries
             # (_summed_duplicates), so the clip sees each feature's value.
-            X = X.tocsr(copy=True)
+            X = X.tocsr(copy=copy)
             # gather the spreads a block of entries at a time, so the only temporary
             # is a block, not another array as long as X.data
             for start in range(0, X.nnz, _CHUNK_ENTRIES):
@@ -574,6 +577,7 @@ class SEFRClassifier(ClassifierMixin, SKLearnBaseEstimator):
 
     def _fit(self, X, y, sample_weight):
         X, y = _validate_data(self, X=X, y=y, accept_sparse="csr", dtype=np.float64)
+        validated = X
         X = _summed_duplicates(X)
         check_classification_targets(y)
         self.classes_, y_index = np.unique(y, return_inverse=True)
@@ -598,7 +602,9 @@ class SEFRClassifier(ClassifierMixin, SKLearnBaseEstimator):
         if not np.all(positive):
             X, y_index, sample_weight = X[positive], y_index[positive], sample_weight[positive]
         self._fit_scaler(X)
-        X = self._scale(X)
+        # X is a private copy once duplicates were summed or zero-weight rows dropped,
+        # so scaling can reuse it; otherwise it may share the caller's arrays
+        X = self._scale(X, copy=X is validated)
 
         self.coef_, self.intercept_, score_mean = self._fit_heads(X, y_index, sample_weight, class_totals)
         score_std = self._score_std(X, sample_weight, score_mean)
@@ -611,16 +617,17 @@ class SEFRClassifier(ClassifierMixin, SKLearnBaseEstimator):
 
     def decision_function(self, X):
         check_is_fitted(self)
-        X = _summed_duplicates(_validate_data(self, X=X, accept_sparse="csr", dtype=np.float64, reset=False))
+        validated = _validate_data(self, X=X, accept_sparse="csr", dtype=np.float64, reset=False)
+        X = _summed_duplicates(validated)
         with _limit_blas(self.n_jobs):
-            scores = self._raw_scores(X) - self.intercept_
+            scores = self._raw_scores(X, private=X is not validated) - self.intercept_
         scores = scores * self.calibration_scale_ + self.calibration_bias_
         return scores.ravel() if self.coef_.shape[0] == 1 else scores
 
-    def _raw_scores(self, X):
-        """``scale(X) @ coef.T`` for validated input."""
+    def _raw_scores(self, X, private=False):
+        """``scale(X) @ coef.T`` for validated input; ``private`` means ``X`` may be scaled in place."""
         if not (issparse(X) and self.offset_ is not None and np.any(self.offset_)):
-            return np.asarray(self._scale(X) @ self.coef_.T)
+            return np.asarray(self._scale(X, copy=not private) @ self.coef_.T)
         # fitted on dense data with a nonzero minimum: subtracting it densifies a
         # sparse batch, so densify and score a bounded block of rows at a time
         scores = np.empty((X.shape[0], self.coef_.shape[0]))
