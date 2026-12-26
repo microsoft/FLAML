@@ -154,7 +154,7 @@ automl.fit(
 [flaml.automl: 12-20 11:44:03] {1965} INFO - task = summarization
 [flaml.automl: 12-20 11:44:03] {1967} INFO - Data split method: uniform
 [flaml.automl: 12-20 11:44:03] {1971} INFO - Evaluation method: holdout
-[flaml.automl: 12-20 11:44:03] {2063} INFO - Minimizing error metric: -rouge
+[flaml.automl: 12-20 11:44:03] {2063} INFO - Minimizing error metric: 1-rouge1
 [flaml.automl: 12-20 11:44:03] {2115} INFO - List of ML learners in AutoML Run: ['transformer']
 [flaml.automl: 12-20 11:44:03] {2355} INFO - iteration 0, current learner transformer
 loading configuration file https://huggingface.co/t5-small/resolve/main/config.json from cache at /home/xliu127/.cache/huggingface/transformers/fe501e8fd6425b8ec93df37767fcce78ce626e34cc5edc859c662350cf712e41.406701565c0afd9899544c1cb8b93185a76f00b31e5ce7f6e18bbaef02241985
@@ -379,7 +379,7 @@ automl.predict(X_test)
 [flaml.automl: 06-30 03:10:02] {2423} INFO - task = token-classification
 [flaml.automl: 06-30 03:10:02] {2425} INFO - Data split method: stratified
 [flaml.automl: 06-30 03:10:02] {2428} INFO - Evaluation method: holdout
-[flaml.automl: 06-30 03:10:02] {2497} INFO - Minimizing error metric: seqeval:overall_f1
+[flaml.automl: 06-30 03:10:02] {2497} INFO - Minimizing error metric: 1-seqeval:overall_f1
 [flaml.automl: 06-30 03:10:02] {2637} INFO - List of ML learners in AutoML Run: ['transformer']
 [flaml.automl: 06-30 03:10:02] {2929} INFO - iteration 0, current learner transformer
 ```

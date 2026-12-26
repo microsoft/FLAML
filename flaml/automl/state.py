@@ -17,6 +17,88 @@ except ImportError:
     parse_autofe_config = None
 
 
+def _fixed_point_key(value):
+    # A learner can interpret 1 as a count and 1.0 as a fraction.
+    if isinstance(value, dict):
+        return type(value), frozenset((_fixed_point_key(k), _fixed_point_key(v)) for k, v in value.items())
+    if isinstance(value, (list, tuple)):
+        return type(value), tuple(_fixed_point_key(item) for item in value)
+    if type(value) is np.ndarray and not value.dtype.hasobject:
+        if value.dtype.kind == "f" and np.isnan(value).any():
+            value = value.copy()
+            value[np.isnan(value)] = np.nan
+        return np.ndarray, value.dtype, value.shape, value.tobytes()
+    if isinstance(value, (float, np.floating)) and np.isnan(value):
+        return (type(value),)
+    if isinstance(value, (str, bytes, int, float, np.integer, np.floating, np.bool_)) or value is None:
+        return type(value), value
+    return object()  # Do not collapse opaque or incomparable learner parameters.
+
+
+def _replace_grid_value(spec, path, value):
+    # Copy only the containers on the selected path, not every unused grid option.
+    if not path:
+        return value
+    result = spec.copy()
+    result[path[0]] = _replace_grid_value(spec[path[0]], path[1:], value)
+    return result
+
+
+def _fixed_grid_variants(spec):
+    from flaml.tune.searcher.variant_generator import parse_spec_vars
+
+    _, sampled, grids = parse_spec_vars(spec)
+    if sampled:
+        raise ValueError("Fixed Spark grids cannot contain sampled domains inside grid options or starting points.")
+    if not grids:
+        yield spec
+        return
+    if any(not grid.categories for _, grid in grids):
+        raise ValueError("Spark grid dimensions must contain at least one value.")
+    path, grid = grids[-1]
+    for value in grid.categories:
+        yield from _fixed_grid_variants(_replace_grid_value(spec, path, value))
+
+
+def _matches_grid_option(option, value):
+    """Match a concrete start without expanding a nested Cartesian product."""
+    from flaml.tune.searcher.variant_generator import _try_resolve
+
+    resolved, domain = _try_resolve(option)
+    if not resolved:
+        return domain.is_grid() and any(_matches_grid_option(item, value) for item in domain.categories)
+    if isinstance(option, dict):
+        return (
+            type(value) is type(option)
+            and value.keys() == option.keys()
+            and all(_matches_grid_option(item, value[key]) for key, item in option.items())
+        )
+    if isinstance(option, list):
+        return (
+            type(value) is type(option)
+            and len(value) == len(option)
+            and all(_matches_grid_option(item, actual) for item, actual in zip(option, value))
+        )
+    return _fixed_point_key(option) == _fixed_point_key(value)
+
+
+def _preferred_grid_point(candidate, grids, point):
+    preferred = candidate
+    for path, grid in grids:
+        name = path[0]
+        if name not in candidate or name not in point:
+            continue
+        value = point[name]
+        try:
+            for part in path[1:]:
+                value = value[part]
+        except (KeyError, IndexError, TypeError):
+            continue
+        if any(_matches_grid_option(option, value) for option in grid.categories):
+            preferred = _replace_grid_value(preferred, path, value)
+    return preferred
+
+
 class SearchState:
     @property
     def search_space(self):
@@ -71,6 +153,7 @@ class SearchState:
         budget=None,
         featurization="off",
         estimator_name=None,
+        preserve_fixed_points=False,
     ):
         self.init_eci = learner_class.cost_relative2lgbm() if budget >= 0 else 1
         self._search_space_domain = {}
@@ -105,6 +188,11 @@ class SearchState:
             for name, space in (custom_hp or {}).items():
                 if name.startswith("fe."):
                     domain = space.get("domain")
+                    if isinstance(domain, dict) and set(domain) == {"grid_search"}:
+                        from flaml.tune.sample import Categorical
+
+                        domain = Categorical(domain["grid_search"]).grid()
+                        search_space[name] = dict(space, domain=domain)
                     choices = getattr(domain, "categories", [domain])
                     if any(value is None or value == "null" for value in choices):
                         raise ValueError(f"AutoFE custom choices are incompatible with force mode: {name}")
@@ -129,7 +217,37 @@ class SearchState:
                     raise ValueError(f"AutoFE starting choices are incompatible with force mode: {invalid}")
             return point
 
-        if isinstance(starting_point, dict):
+        self.fixed_spark = False
+        if preserve_fixed_points:
+            from flaml.tune.searcher.variant_generator import parse_spec_vars
+
+            domains = {name: spec["domain"] for name, spec in search_space.items() if spec.get("domain") is not None}
+            _, sampled, grids = parse_spec_vars(domains)
+            self.fixed_spark = not sampled
+        if self.fixed_spark:
+            # Preserve complete candidates and finite grids, expanded lazily before dispatch.
+            points = [starting_point] if isinstance(starting_point, dict) else starting_point
+            defaults = {name: spec["init_value"] for name, spec in search_space.items() if "init_value" in spec}
+            self.fixed_spark_starts = []
+            seen_starts = set()
+            starting_point = []
+            for point in points or [{}]:
+                point = normalize_starting_point(point)
+                candidate = {**point, **domains}
+                # AutoML supplies these arguments separately to every learner constructor.
+                candidate.pop("task", None)
+                candidate.pop("n_jobs", None)
+                explicit = _preferred_grid_point(candidate, grids, point)
+                # Shared, unresolved axes are identical for every start and may be large.
+                key = _fixed_point_key({k: v for k, v in explicit.items() if k not in domains or v is not domains[k]})
+                if key in seen_starts:
+                    continue
+                seen_starts.add(key)
+                _, _, open_grids = parse_spec_vars(explicit)
+                initial = _preferred_grid_point(explicit, open_grids, defaults)
+                starting_point.append(initial)
+                self.fixed_spark_starts.append((initial, explicit, candidate))
+        elif isinstance(starting_point, dict):
             starting_point = normalize_starting_point(starting_point)
             if max_iter > 1 and not self.valid_starting_point(starting_point, search_space):
                 # If the number of iterations is larger than 1, remove invalid point

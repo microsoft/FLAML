@@ -6,11 +6,95 @@ import numpy as np
 import pytest
 
 from flaml import AutoML
-from flaml.automl.training_log import training_log_reader, training_log_writer
+from flaml.automl.training_log import TrainingLogRecord, training_log_reader, training_log_writer
 
 
 def append_trial(writer, n_estimators):
     writer.append(1, None, 0.1, 0.1, 1.0 / n_estimators, {"n_estimators": n_estimators}, "rf", 100)
+
+
+def test_training_log_preserves_array_types_without_converting_lists(tmp_path):
+    filename = tmp_path / "arrays.log"
+    arrays = [np.arange(12, dtype=">i4").reshape(3, 4)[:, ::2], np.empty((0, 2)), np.array(3, dtype=np.int8)]
+    literal = {"__flaml_ndarray_v1__": "not an array", "dtype": "example", "shape": [1]}
+    config = {
+        "arrays": arrays,
+        "ordinary": [[1, 2], literal],
+        "flags": [np.bool_(True), np.float32(0.25)],
+        "nested": {1: (np.int64(3),), "middle": 4, 2: {0: 1, 1: 2}},
+    }
+    with training_log_writer(filename) as writer:
+        writer.append(1, None, 0.1, 0.1, 0.2, {"literal": literal}, "fixed", 100)
+    with training_log_writer(filename, append=True) as writer:
+        writer.append(2, None, 0.2, 0.2, 0.1, config, "fixed", 100)
+    legacy, encoded = filename.read_text().splitlines()
+    assert json.loads(encoded)["config"]["nested"]["1"] == [3]
+    assert TrainingLogRecord.load(legacy).config["literal"] == literal
+    with training_log_reader(filename) as reader:
+        for record in (reader.get_record(1), TrainingLogRecord.load(encoded)):
+            assert record.config["ordinary"] == [[1, 2], literal]
+            assert record.config["flags"] == [True, 0.25]
+            nested = record.config["nested"]
+            assert list(nested) == [1, "middle", 2] and list(nested[2]) == [0, 1]
+            assert isinstance(nested[1], tuple) and isinstance(nested[1][0], np.int64)
+            assert len(record.config["arrays"]) == len(arrays)
+            for actual, expected in zip(record.config["arrays"], arrays):
+                assert actual.shape == expected.shape and actual.dtype == expected.dtype
+                np.testing.assert_array_equal(actual, expected)
+
+
+def test_training_log_checkpoint_matches_replay_on_ties(tmp_path):
+    from flaml.automl.automl import _select_training_log_record
+
+    filename = tmp_path / "tied.log"
+    with training_log_writer(filename) as writer:
+        for index, (loss, rows) in enumerate([(-np.inf, 300), (0.1, 100), (0.1, None), (0.1, 200)]):
+            writer.append(index, None, 0.1, index, loss, {}, "fixed", rows)
+        writer.checkpoint()
+    best, _ = _select_training_log_record(filename, -1, np.inf, True)
+    assert json.loads(filename.read_text().splitlines()[-1])["curr_best_record_id"] == best.record_id == 3
+
+
+def test_training_log_rejects_lossy_extension_dtype(tmp_path):
+    ml_dtypes = pytest.importorskip("ml_dtypes")
+    array = np.array([1, 2], dtype=ml_dtypes.bfloat16)
+    if np.dtype(array.dtype.str) == array.dtype:
+        pytest.skip("The installed dtype has a lossless NumPy string representation")
+    filename = tmp_path / "extension.log"
+    with training_log_writer(filename) as writer, pytest.raises(TypeError, match="bfloat16"):
+        writer.append(1, None, 0.1, 0.1, 0.1, {"values": array}, "fixed", 100)
+    assert not filename.read_bytes()
+
+
+def test_training_log_rejects_masked_arrays_without_advancing_checkpoint(tmp_path):
+    filename = tmp_path / "masked.log"
+    with training_log_writer(filename) as writer:
+        append_trial(writer, 4)
+        masked = np.ma.array([1, 2], mask=[False, True])
+        with pytest.raises(TypeError, match="MaskedArray"):
+            writer.append(2, None, 0.1, 0.2, 0.0, {"values": masked}, "fixed", 100)
+        append_trial(writer, 8)
+        writer.checkpoint()
+    with training_log_reader(filename) as reader:
+        assert [record.record_id for record in reader.records()] == [0, 1]
+    assert json.loads(filename.read_text().splitlines()[-1]) == {"curr_best_record_id": 1}
+
+
+def test_training_log_validates_before_writing_or_advancing_ids(tmp_path):
+    filename = tmp_path / "checked.log"
+    with training_log_writer(filename) as writer:
+        writer.append(1, None, 0.1, 0.1, "0.25", {"weights": {0: 1, 1: 2}}, "rf", 100)
+        with pytest.raises(ValueError, match="Ambiguous"):
+            writer.append(2, None, 0.1, 0.2, 0.1, {"weights": {1: 1, "1": 2}}, "rf", 100)
+        with pytest.raises(ValueError):
+            writer.append(2, None, 0.1, 0.2, 0.25, {}, "rf", "invalid")
+        append_trial(writer, 8)
+        writer.checkpoint()
+    with training_log_reader(filename) as reader:
+        first, second = reader.records()
+    assert first.config["weights"] == {0: 1, 1: 2}
+    assert first.validation_loss == 0.25 and second.record_id == 1
+    assert json.loads(filename.read_text().splitlines()[-1]) == {"curr_best_record_id": 1}
 
 
 def test_appended_trial_can_be_loaded_from_checkpoint(tmp_path):

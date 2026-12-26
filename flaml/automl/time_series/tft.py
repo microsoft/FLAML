@@ -1,5 +1,6 @@
 import inspect
 import time
+import warnings
 
 import numpy as np
 
@@ -19,6 +20,20 @@ except ImportError:
 from flaml import tune
 from flaml.automl.time_series.ts_data import TimeSeriesDataset, _concat_panel_frames
 from flaml.automl.time_series.ts_model import TimeSeriesEstimator
+
+
+def _ignore_expected_lightning_warnings():
+    """Hide the Lightning warnings that every TFT fit is expected to raise.
+
+    The filters stay active for the rest of the process, so they only match these messages.
+    """
+    for message in (
+        r"Attribute '.*' is an instance of `nn\.Module`",
+        r"The '.*' does not have many workers",
+        r"The number of training batches .* is smaller than the logging interval",
+        r"`isinstance\(treespec, LeafSpec\)` is deprecated",
+    ):
+        warnings.filterwarnings("ignore", message=message)
 
 
 class TemporalFusionTransformerEstimator(TimeSeriesEstimator):
@@ -110,7 +125,17 @@ class TemporalFusionTransformerEstimator(TimeSeriesEstimator):
         return training, train_dataloader, val_dataloader
 
     def fit(self, X_train, y_train, budget=None, **kwargs):
-        import warnings
+        try:
+            from pytorch_forecasting import TemporalFusionTransformer
+        except ModuleNotFoundError as exc:
+            if exc.name != "pytorch_forecasting":
+                raise
+            raise ImportError(
+                "TFT requires pytorch-forecasting. On Python 3.10 through 3.14, install flaml[forecast]. "
+                "For a single panel model, use TFT on Python 3.14. On Python 3.15, install "
+                "flaml[automl,ts_forecast] and fit a separate ts_forecast model per series."
+            ) from exc
+        from pytorch_forecasting.metrics import QuantileLoss
 
         try:
             import lightning.pytorch as pl
@@ -121,8 +146,6 @@ class TemporalFusionTransformerEstimator(TimeSeriesEstimator):
             from pytorch_lightning.callbacks import EarlyStopping, LearningRateMonitor
             from pytorch_lightning.loggers import TensorBoardLogger
         import torch
-        from pytorch_forecasting import TemporalFusionTransformer
-        from pytorch_forecasting.metrics import QuantileLoss
 
         # a bit of monkey patching to fix the MacOS test
         # all the log_prediction method appears to do is plot stuff, which ?breaks github tests
@@ -131,7 +154,7 @@ class TemporalFusionTransformerEstimator(TimeSeriesEstimator):
 
         TemporalFusionTransformer.log_prediction = log_prediction
 
-        warnings.filterwarnings("ignore")
+        _ignore_expected_lightning_warnings()
         current_time = time.time()
         super().fit(X_train, **kwargs)
         training, train_dataloader, val_dataloader = self.transform_ds(X_train, y_train, **kwargs)

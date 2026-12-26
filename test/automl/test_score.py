@@ -1,10 +1,8 @@
-import platform
-import sys
 from test._artifact_paths import TEST_DATA_HOME, artifact_path
+from test.conftest import available_estimators
 from urllib.error import URLError
 
 import pandas as pd
-import pytest
 from sklearn.datasets import fetch_california_housing, fetch_openml
 
 from flaml import AutoML
@@ -62,10 +60,6 @@ class TestScore:
             with open(artifact_path(__file__, "automl.pkl"), "rb") as f:
                 pickle.load(f)
 
-    @pytest.mark.skipif(
-        sys.platform == "win32" and platform.machine() == "ARM64",
-        reason="catboost is not available on win-arm64 machine",
-    )
     def test_classification(self):
         X = pd.DataFrame(
             {
@@ -122,8 +116,8 @@ class TestScore:
         )
         y = pd.Series([0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 1, 1, 1])
 
-        automl = AutoML()
-        for each_estimator in [
+        assert AutoML().score(X, y) is None
+        for each_estimator in available_estimators(
             "catboost",
             "lrl2",
             "lrl1",
@@ -132,27 +126,24 @@ class TestScore:
             "extra_tree",
             "kneighbor",
             "xgboost",
-        ]:
+        ):
             automl_settings = {
-                "time_budget": 6,
+                "max_iter": 1,
                 "task": "classification",
                 "n_jobs": 1,
                 "estimator_list": [each_estimator],
                 "metric": "accuracy",
                 "log_training_metric": True,
             }
-        automl.score(X, y)  # for covering the case no estimator is trained
-
-        automl.fit(X, y, **automl_settings)
-        automl.score(X, y)
-        automl.score(X, y, **{"metric": "accuracy"})
+            automl = AutoML()
+            automl.fit(X, y, **automl_settings)
+            assert automl.model is not None and automl.best_estimator == each_estimator
+            assert isinstance(automl.model.estimator, automl.model.estimator_class)
+            assert 0 <= automl.score(X, y) <= 1
+            assert 0 <= automl.score(X, y, metric="accuracy") <= 1
 
         automl.pickle(artifact_path(__file__, "automl.pkl"))
 
-    @pytest.mark.skipif(
-        sys.platform == "win32" and platform.machine() == "ARM64",
-        reason="catboost is not available on win-arm64 machine",
-    )
     def test_regression(self):
         automl_experiment = AutoML()
 
@@ -161,14 +152,14 @@ class TestScore:
         )
         n = int(len(y_train) * 9 // 10)
 
-        for each_estimator in [
+        for each_estimator in available_estimators(
             "lgbm",
             "xgboost",
             "rf",
             "extra_tree",
             "catboost",
             "kneighbor",
-        ]:
+        ):
             automl_settings = {
                 "time_budget": 2,
                 "task": "regression",

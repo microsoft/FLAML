@@ -1,9 +1,8 @@
 import os
-import platform
-import sys
 import unittest
 from tempfile import TemporaryDirectory
 from test._artifact_paths import TEST_DATA_HOME
+from test.conftest import CatBoostClassifier
 
 from sklearn.datasets import fetch_california_housing
 from sklearn.model_selection import train_test_split
@@ -133,7 +132,7 @@ class TestTrainingLog(unittest.TestCase):
         except ImportError:
             use_ray = False
         self.test_training_log(estimator_list=["xgboost"], use_ray=use_ray)
-        if not (sys.platform == "win32" and platform.machine() == "ARM64"):
+        if CatBoostClassifier is not None:
             self.test_training_log(estimator_list=["catboost"], use_ray=use_ray)
         self.test_training_log(estimator_list=["extra_tree"], use_ray=use_ray)
         self.test_training_log(estimator_list=["rf"], use_ray=use_ray)

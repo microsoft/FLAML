@@ -3,6 +3,7 @@
 import logging
 import math
 import os
+import pickle
 import sys
 import time
 
@@ -544,6 +545,396 @@ def _test_xgboost_asha():
 
 def _test_xgboost_bohb():
     _test_xgboost("BOHB")
+
+
+def test_config_rejected_by_config_constraints_is_not_a_trial():
+    from flaml import tune
+
+    space = {"x": tune.uniform(-10, 10)}
+    lexico = {"metrics": ["f1", "f2"], "modes": ["min", "min"], "tolerances": {"f1": 0}, "targets": {"f1": 0}}
+    for kwargs in [{}, {"metric": "f2"}]:
+        searcher = CFO(
+            metric="f1",
+            mode="min",
+            space=space,
+            low_cost_partial_config={"x": -10.0},
+            config_constraints=[(lambda config: config["x"], ">=", 0)],
+        )
+        # the low-cost start point x=-10 violates the config constraint, so it is rejected without a trial
+        assert searcher.suggest("t0") is None
+        assert searcher._result and not searcher._trial_proposed_by
+        tune.run(
+            lambda config: {"f1": 0.0, "f2": (config["x"] - 7) ** 2},
+            config=space,
+            search_alg=searcher,
+            lexico_objectives=lexico,
+            num_samples=3,
+            use_ray=False,
+            **kwargs,
+        )
+        assert searcher.lexico_objectives is not None
+        assert searcher.metric == kwargs.get("metric", "f1")
+
+
+def test_rejected_config_markers_do_not_hide_completed_trials():
+    from flaml import tune
+
+    space = {"x": tune.uniform(-10, 10)}
+    lexico = {"metrics": ["f1", "f2"], "modes": ["min", "min"], "tolerances": {"f1": 0}, "targets": {"f1": 0}}
+
+    def evaluate(config):
+        return {"f1": 0.0, "f2": (config["x"] - 7) ** 2}
+
+    searcher = CFO(
+        metric="f1",
+        mode="min",
+        space=space,
+        points_to_evaluate=[{"x": -10.0}, {"x": 5.0}],
+        config_constraints=[(lambda config: config["x"], ">=", 0)],
+    )
+    assert searcher.suggest("t0") is None
+    # a feasible config follows the rejected one
+    analysis = tune.run(evaluate, config=space, search_alg=searcher, num_samples=3, use_ray=False)
+    assert any(trial.last_result.get("f2") is not None for trial in analysis.trials)
+    assert searcher._has_run_trials()
+    # attaching objectives would restart the search and drop those trials
+    with pytest.raises(ValueError, match="already run trials"):
+        tune.run(evaluate, config=space, search_alg=searcher, lexico_objectives=lexico, num_samples=1, use_ray=False)
+
+    # an evaluation that replaces the placeholder of a rejected config is a trial
+    searcher = CFO(
+        metric="f1",
+        mode="min",
+        space=space,
+        low_cost_partial_config={"x": -10.0},
+        config_constraints=[(lambda config: config["x"], ">=", 0)],
+    )
+    assert searcher.suggest("t0") is None
+    assert not searcher._has_run_trials()
+    (signature,) = searcher._config_constraint_signatures
+    searcher._trial_signatures["t1"] = signature
+    searcher.on_trial_complete("t1", {"f1": 0.0, "config": {"x": -10.0}})
+    assert not searcher._config_constraint_signatures
+    assert searcher._has_run_trials()
+    # resetting the search drops the markers with the results
+    searcher.suggest("t2")
+    searcher._init_search()
+    assert searcher._result == {} and searcher._config_constraint_signatures == set()
+
+
+@pytest.mark.parametrize("searcher, counts", [("CFO", False), ("RandomSearch", True)])
+@pytest.mark.parametrize("change", ["objectives", "metric", None])
+def test_failed_trial_counts_as_run_only_for_random_search(searcher, counts, change):
+    import flaml
+    from flaml import tune
+
+    objectives = {
+        "metrics": ["loss", "score"],
+        "modes": ["min", "max"],
+        "tolerances": {"loss": 0, "score": 0},
+        "targets": {"loss": 0, "score": 1},
+    }
+
+    def fail(config):
+        raise RuntimeError("no result")
+
+    # the searcher has the objectives from the start, unless the second call adds them
+    configured = {} if change == "objectives" else {"lexico_objectives": objectives}
+    search_alg = getattr(flaml, searcher)(metric="loss", mode="min", space={"x": tune.uniform(0, 1)}, **configured)
+    with pytest.raises(RuntimeError, match="no result"):
+        tune.run(fail, search_alg=search_alg, num_samples=1, use_ray=False)
+    assert search_alg._has_run_trials() == counts
+
+    def run():
+        kwargs = {"objectives": {"lexico_objectives": objectives}, "metric": {"metric": "score"}}.get(change, {})
+        return tune.run(
+            lambda config: {"loss": 0.5, "score": config["x"]},
+            search_alg=search_alg,
+            num_samples=2,
+            use_ray=False,
+            **kwargs,
+        )
+
+    if counts and change:
+        # it ignores that the trial is complete, so its objectives and metric can't change any more
+        with pytest.raises(ValueError, match="already run trials"):
+            run()
+        assert (search_alg.metric, search_alg.mode) == ("loss", "min")
+    else:
+        assert len(run().trials) == 2
+        assert (search_alg.metric, search_alg.mode) == (("score", "max") if change == "metric" else ("loss", "min"))
+
+
+def test_random_search_counts_every_suggested_config():
+    from flaml import tune
+    from flaml.tune.searcher.blendsearch import RandomSearch
+
+    def create(searcher, **kwargs):
+        searcher = searcher(metric="loss", mode="min", space={"x": tune.uniform(0, 1)}, **kwargs)
+        assert not searcher._has_run_trials()
+        return searcher
+
+    empty = {"points_to_evaluate": [{}], "allow_empty_config": True}
+    for kwargs in ({}, {"points_to_evaluate": [{"x": 0.5}]}, empty):
+        searcher = create(RandomSearch, **kwargs)
+        assert searcher.suggest("t0") is not None
+        assert searcher._has_run_trials()
+        searcher.on_trial_complete("t0", error=True)
+        assert searcher._has_run_trials()
+    # a queued point that violates a config constraint isn't suggested
+    searcher = create(
+        RandomSearch, points_to_evaluate=[{"x": 0.2}], config_constraints=[(lambda config: config["x"], ">=", 0.5)]
+    )
+    assert searcher.suggest("t0") is None
+    assert not searcher._has_run_trials()
+    # the other searchers keep no result of an empty config, so it doesn't count
+    searcher = create(CFO, **empty)
+    assert searcher.suggest("t0") == {}
+    searcher.on_trial_complete("t0", {"loss": 1.0, "config": {}})
+    assert not searcher._has_run_trials()
+
+
+def test_random_search_forgets_its_suggestions_only_when_it_is_reset():
+    from flaml import tune
+    from flaml.tune.searcher.blendsearch import RandomSearch
+
+    searcher = RandomSearch(metric="loss", mode="min", space={"x": tune.uniform(0, 1)})
+    searcher.suggest("t0")
+    restored = pickle.loads(pickle.dumps(searcher))
+    assert restored._has_run_trials()
+    # one saved by an earlier version doesn't know whether it has suggested a config
+    del restored._has_suggested
+    assert not restored._has_run_trials()
+    assert restored.suggest("t1") is not None
+    assert restored._has_run_trials()
+    # another metric restarts the search
+    searcher.set_search_properties("score", "max")
+    assert not searcher._has_run_trials()
+    assert searcher.suggest("t1") is not None
+    assert searcher._has_run_trials()
+
+
+def test_queued_evaluated_rewards_count_as_trials():
+    from flaml import tune
+
+    lexico = {"metrics": ["f1", "f2"], "modes": ["min", "min"], "tolerances": {"f1": 0}, "targets": {"f1": 0}}
+    # no space yet, so the rewards wait in a queue until the search starts
+    searcher = CFO(metric="f1", mode="min", points_to_evaluate=[{"x": 1.0}], evaluated_rewards=[3.0])
+    assert searcher._has_run_trials()
+    with pytest.raises(ValueError, match="already run trials"):
+        tune.run(
+            lambda config: {"f1": 0.0, "f2": config["x"] ** 2},
+            config={"x": tune.uniform(-10, 10)},
+            search_alg=searcher,
+            lexico_objectives=lexico,
+            num_samples=1,
+            use_ray=False,
+        )
+
+
+def test_lexico_objectives_given_to_tune_run_reach_the_searcher():
+    from flaml import BlendSearch, tune
+    from flaml.tune.searcher.blendsearch import RandomSearch
+    from flaml.tune.searcher.cfo_cat import CFOCat
+    from flaml.tune.searcher.suggestion import ConcurrencyLimiter
+
+    def lexico(modes=("min", "min")):
+        return {"metrics": ["f1", "f2"], "modes": list(modes), "tolerances": {"f1": 0}, "targets": {"f1": 0}}
+
+    space = {"x": tune.uniform(-10, 10)}
+
+    def run(searcher, lexico_objectives, **kwargs):
+        return tune.run(
+            lambda config: {"f1": 0.0, "f2": (config["x"] - 7) ** 2},
+            config=space,
+            search_alg=searcher,
+            lexico_objectives=lexico_objectives,
+            num_samples=20,
+            **kwargs,
+        )
+
+    def f2_values(analysis):
+        return [trial.last_result["f2"] for trial in analysis.trials]
+
+    # f1 is constant, so only f2 can guide the search
+    expected = f2_values(run(CFO(low_cost_partial_config={"x": -10.0}, lexico_objectives=lexico()), lexico()))
+    assert f2_values(run(CFO(low_cost_partial_config={"x": -10.0}), lexico())) == expected
+    # a searcher with its space already set gets the objectives too
+    late = CFO(space=space, low_cost_partial_config={"x": -10.0})
+    assert f2_values(run(late, lexico())) == expected
+    assert late._ls.lexico_objectives["metrics"] == ["f1", "f2"]
+    # so does a wrapped searcher; a given metric is used, with the mode of that objective
+    wrapped = CFO(low_cost_partial_config={"x": -10.0})
+    run(ConcurrencyLimiter(wrapped, max_concurrent=1), lexico(("max", "min")), metric="f2")
+    assert (wrapped.metric, wrapped.mode) == ("f2", "min")
+    # without a metric, the first objective and its mode
+    wrapped = CFO(low_cost_partial_config={"x": -10.0})
+    run(ConcurrencyLimiter(wrapped, max_concurrent=1), lexico(("max", "min")))
+    assert (wrapped.metric, wrapped.mode) == ("f1", "max")
+    assert wrapped._ls.lexico_objectives["modes"] == ["max", "min"]
+    # without lexico_objectives in tune.run, those of the searcher rank the trials
+    ranking = CFO(low_cost_partial_config={"x": -10.0}, lexico_objectives=lexico())
+    analysis = run(ranking, None)
+    assert f2_values(analysis) == expected and analysis.best_result["f2"] == min(expected)
+    # the analysis reads the searcher's own dict, so it sees tolerances the search sees
+    assert analysis.lexico_objectives is ranking.lexico_objectives
+    # also those of a CFO subclass
+    cat = CFOCat(low_cost_partial_config={"x": -10.0}, lexico_objectives=lexico())
+    analysis = run(cat, None)
+    assert analysis.best_result["f2"] == min(f2_values(analysis))
+    # a metric given to tune.run takes its mode from the searcher's objectives
+    inherited = CFO(low_cost_partial_config={"x": -10.0}, lexico_objectives=lexico(("max", "min")))
+    run(inherited, None, metric="f2")
+    assert (inherited.metric, inherited.mode) == ("f2", "min")
+
+    # the caller's dict is not changed, and the searcher and its local search share the filled-in copy
+    objectives = {"metrics": ["f1", "f2"]}
+    bare = CFO(low_cost_partial_config={"x": -10.0})
+    run(bare, objectives)
+    assert objectives == {"metrics": ["f1", "f2"]}
+    assert bare._ls.lexico_objectives == {
+        "metrics": ["f1", "f2"],
+        "modes": ["min", "min"],
+        "tolerances": {"f1": 0, "f2": 0},
+        "targets": {"f1": -float("inf"), "f2": -float("inf")},
+    }
+    assert bare.lexico_objectives is bare._ls.lexico_objectives
+    # also with the local searches the searcher creates
+    local = bare._ls.create({"x": 0.0}, {"f1": 0.0, "f2": 1.0}, 1.0, bare._ls.space)
+    assert local.lexico_objectives is bare.lexico_objectives
+    created = CFO(space=space, lexico_objectives=objectives)
+    created.lexico_objectives["tolerances"]["f1"] = 0.5
+    assert created._ls.lexico_objectives["tolerances"]["f1"] == 0.5
+
+    # a CFO subclass also takes objectives given to tune.run, with or without its own
+    cat = CFOCat(low_cost_partial_config={"x": -10.0}, lexico_objectives=lexico())
+    run(cat, lexico())
+    cat = CFOCat(low_cost_partial_config={"x": -10.0})
+    run(cat, lexico())
+    assert type(cat._ls).__name__ == "FLOW2Cat"
+    assert cat._ls.lexico_objectives is cat.lexico_objectives
+    cat_local = cat._ls.create({"x": 0.0}, {"f1": 0.0, "f2": 1.0}, 1.0, cat._ls.space)
+    assert cat_local.lexico_objectives is cat.lexico_objectives
+
+    # the searcher's own metric, if an objective, takes the objective's mode
+    own = CFO(metric="f2", low_cost_partial_config={"x": -10.0}, lexico_objectives=lexico(("min", "max")))
+    run(own, None)
+    assert (own.metric, own.mode) == ("f2", "max")
+    # also with a mode alone, which is checked against the searcher's metric
+    own = CFO(metric="f2", low_cost_partial_config={"x": -10.0}, lexico_objectives=lexico())
+    run(own, None, mode="min")
+    assert (own.metric, own.mode) == ("f2", "min")
+    with pytest.raises(ValueError, match="mode 'max' differs from the mode 'min' of 'f2'"):
+        run(CFO(metric="f2", lexico_objectives=lexico()), None, mode="max")
+    # a searcher mode that differs from the objective's mode raises in every call form
+    for kwargs in [{}, {"metric": "f2"}, {"mode": "min"}]:
+        conflicting = CFO(metric="f2", mode="max", lexico_objectives=lexico())
+        with pytest.raises(ValueError, match="the mode of search_alg 'max' differs from the mode 'min' of 'f2'"):
+            run(conflicting, None, **kwargs)
+
+    # the searcher's own metric may be one that isn't an objective when it is given; it keeps its mode or
+    # takes a given one. Without a given metric, a searcher that has run trials keeps it too
+    def report_loss(config):
+        return {"loss": 1.0, "f1": 0.0, "f2": (config["x"] - 7) ** 2}
+
+    for kwargs, expected_mode in [({"metric": "loss"}, "min"), ({"metric": "loss", "mode": "max"}, "max")]:
+        own = CFO(metric="loss", mode="min", low_cost_partial_config={"x": -10.0}, lexico_objectives=lexico())
+        tune.run(report_loss, config=space, search_alg=own, num_samples=3, **kwargs)
+        assert (own.metric, own.mode) == ("loss", expected_mode)
+        tune.run(report_loss, config=space, search_alg=own, num_samples=5)
+        assert (own.metric, own.mode) == ("loss", expected_mode)
+    # but a new searcher whose metric isn't an objective uses the first objective, with the objectives given
+    # again or not, so that the evaluation only needs to report the objectives
+    for objectives in [lexico(), None]:
+        own = CFO(metric="loss", mode="min", low_cost_partial_config={"x": -10.0}, lexico_objectives=lexico())
+        run(own, objectives)
+        assert (own.metric, own.mode) == ("f1", "min")
+    # also with a mode alone: a new searcher uses the first objective, whose mode the given one must match,
+    # while a used searcher keeps its own metric, and a different mode for it would restart the search
+    own = CFO(metric="loss", mode="min", low_cost_partial_config={"x": -10.0}, lexico_objectives=lexico())
+    run(own, None, mode="min")
+    assert (own.metric, own.mode) == ("f1", "min")
+    with pytest.raises(ValueError, match="mode 'max' differs from the mode 'min' of 'f1'"):
+        run(CFO(metric="loss", mode="min", lexico_objectives=lexico()), None, mode="max")
+    used = CFO(metric="loss", mode="min", low_cost_partial_config={"x": -10.0}, lexico_objectives=lexico())
+    tune.run(report_loss, config=space, search_alg=used, num_samples=3, metric="loss")
+    tune.run(report_loss, config=space, search_alg=used, num_samples=5, mode="min")
+    assert (used.metric, used.mode) == ("loss", "min")
+    with pytest.raises(ValueError, match="search_alg has already run trials with metric 'loss' and mode 'min'"):
+        tune.run(report_loss, config=space, search_alg=used, num_samples=7, mode="max")
+    # when tune.run attaches its objectives, a searcher metric that isn't an objective is replaced by the
+    # first objective, so the evaluation only needs to report the objectives; an objective is kept
+    for metric, expected in [("loss", ("f1", "min")), ("f2", ("f2", "min"))]:
+        attached = CFO(metric=metric, mode="min", low_cost_partial_config={"x": -10.0})
+        run(attached, lexico())
+        assert (attached.metric, attached.mode) == expected
+    with pytest.raises(ValueError, match="metric 'loss' is not one of the lexico_objectives"):
+        run(CFO(metric="loss", mode="min", low_cost_partial_config={"x": -10.0}), lexico(), metric="loss")
+
+    # running a used searcher again, with the same objectives or none, doesn't reset it
+    for objectives, metric in [(lexico(), "f2"), (None, "f1"), (lexico(), None)]:
+        used = CFO(metric=metric, low_cost_partial_config={"x": -10.0}, lexico_objectives=lexico())
+        run(used, None)
+        pool = used._search_thread_pool
+        run(used, objectives, **({"metric": metric} if metric else {}))
+        assert used._search_thread_pool is pool
+        assert used.metric == (metric or "f1")
+    # also when tune.run gives the objectives and the same non-first metric on both calls
+    for kwargs in [{"metric": "f2", "mode": "min"}, {"metric": "f2"}, {}]:
+        used = CFO(low_cost_partial_config={"x": -10.0})
+        run(used, lexico(), **kwargs)
+        pool, first_results = used._search_thread_pool, dict(used._result)
+        run(used, lexico(), **kwargs)
+        assert used._search_thread_pool is pool
+        assert first_results.items() <= used._result.items()
+        assert used.metric == kwargs.get("metric", "f1")
+    # a used searcher whose metric or mode would change raises instead of restarting its search
+    used = CFO(metric="f1", space=space, low_cost_partial_config={"x": -10.0}, lexico_objectives=lexico(("max", "min")))
+    config = used.suggest("t0")
+    used.on_trial_complete("t0", {"f1": 0.0, "f2": 1.0, "config": config})
+    pool = used._search_thread_pool
+    with pytest.raises(ValueError, match="restarts the search"):
+        run(used, None)
+    with pytest.raises(ValueError, match="restarts the search"):
+        run(used, None, metric="f2")
+    assert used._search_thread_pool is pool
+    # the metric tune.run would use can't be training_iteration
+    with pytest.raises(ValueError, match="training_iteration is reserved"):
+        run(CFO(metric="training_iteration", lexico_objectives={"metrics": ["f1", "training_iteration"]}), None)
+    # nor any later objective, given by tune.run or the searcher's own
+    later = {"metrics": ["f1", "training_iteration"]}
+    for searcher, objectives in [
+        (CFO(low_cost_partial_config={"x": -10.0}), later),
+        (CFO(lexico_objectives=later), None),
+    ]:
+        with pytest.raises(ValueError, match="training_iteration is reserved"):
+            run(searcher, objectives)
+
+    used = CFO(low_cost_partial_config={"x": -10.0})
+    run(used, None, metric="f2", mode="min")
+    # RandomSearch samples without recording them like CFO does
+    used_random = RandomSearch(low_cost_partial_config={"x": -10.0})
+    run(used_random, None, metric="f2", mode="min")
+    for searcher, objectives, message in [
+        (used, lexico(), "has already run trials"),
+        (used_random, lexico(), "has already run trials"),
+        (CFO(lexico_objectives=lexico()), lexico(("min", "max")), "differs from"),
+        (BlendSearch(), lexico(), "must be CFO"),
+        (BlendSearch(lexico_objectives=lexico()), None, "only CFO and its subclasses"),
+    ]:
+        with pytest.raises(ValueError, match=message):
+            run(searcher, objectives)
+    for kwargs, message in [
+        ({"metric": "other"}, "is not one of the lexico_objectives"),
+        ({"metric": "f2", "mode": "max"}, "differs from the mode"),
+        # a mode alone is checked against the metric tune.run uses, the first objective
+        ({"mode": "max"}, "differs from the mode 'min' of 'f1'"),
+    ]:
+        with pytest.raises(ValueError, match=message):
+            run(CFO(lexico_objectives=lexico()), None, **kwargs)
+    # also when the metric is the searcher's own
+    with pytest.raises(ValueError, match="differs from the mode"):
+        run(CFO(metric="f1", lexico_objectives=lexico()), None, metric="f1", mode="max")
 
 
 if __name__ == "__main__":

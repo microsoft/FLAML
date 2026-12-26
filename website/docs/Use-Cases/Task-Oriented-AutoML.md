@@ -89,7 +89,7 @@ The optimization metric is specified via the `metric` argument. It can be either
   - 'bleu': minimize 1 - BLEU score.
   - 'bleurt': minimize 1 - BLEURT score.
   - 'cer': minimize character error rate.
-  - 'chrf': minimize ChrF score.
+  - 'chrf': minimize 1 - ChrF score.
   - 'code_eval': minimize 1 - code evaluation score.
   - 'comet': minimize 1 - COMET score.
   - 'competition_math': minimize 1 - competition math score.
@@ -103,7 +103,7 @@ The optimization metric is specified via the `metric` argument. It can be either
   - 'pearsonr': minimize 1 - Pearson correlation coefficient.
   - 'precision': minimize 1 - precision.
   - 'recall': minimize 1 - recall.
-  - 'rouge': minimize 1 - ROUGE score.
+  - 'rouge': minimize 1 - ROUGE-1 score. Same as 'rouge1'.
   - 'rouge1': minimize 1 - ROUGE-1 score.
   - 'rouge2': minimize 1 - ROUGE-2 score.
   - 'sacrebleu': minimize 1 - SacreBLEU score.

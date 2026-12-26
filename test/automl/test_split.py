@@ -1,6 +1,5 @@
-import platform
-import sys
 from test._artifact_paths import artifact_path
+from test.conftest import available_estimators
 from urllib.error import URLError
 
 import numpy as np
@@ -185,45 +184,41 @@ def test_group_split_with_sample_weight_series_alignment():
     assert automl._state.weight_val is not None
 
 
-@pytest.mark.skipif(
-    sys.platform == "win32" and platform.machine() == "ARM64", reason="catboost is not available on win-arm64 machine"
-)
 def test_groups_for_classification_task():
-    from sklearn.externals._arff import ArffException
+    from sklearn.datasets import make_classification
 
-    try:
-        X, y = fetch_openml(name=dataset, return_X_y=True)
-    except (ArffException, ValueError, URLError):
-        from sklearn.datasets import make_classification
+    X, y = make_classification(n_samples=1000, n_features=20, n_informative=10, random_state=42)
 
-        X, y = make_classification(n_samples=1000, n_features=20, n_informative=10, random_state=42)
-
-    automl = AutoML()
     automl_settings = {
-        "time_budget": 2,
+        "max_iter": 5,
+        "n_jobs": 1,
         "task": "classification",
-        "log_file_name": f"test/{dataset}.log",
+        "log_file_name": artifact_path(__file__, "test/groups.log"),
         "model_history": True,
         "eval_method": "cv",
-        "groups": np.random.randint(low=0, high=10, size=len(y)),
-        "estimator_list": ["catboost", "lgbm", "rf", "xgboost", "kneighbor"],
+        "groups": np.random.default_rng(42).integers(10, size=len(y)),
+        "estimator_list": available_estimators("catboost", "lgbm", "rf", "xgboost", "kneighbor"),
         "learner_selector": "roundrobin",
     }
-    automl.fit(X, y, **automl_settings)
+
+    def check_fit():
+        automl = AutoML()
+        automl.fit(X, y, **automl_settings)
+        assert automl.best_estimator in automl_settings["estimator_list"]
+        assert isinstance(automl.model.estimator, automl.model.estimator_class)
+        assert len(automl.predict(X[:5])) == 5
+
+    check_fit()
 
     automl_settings["eval_method"] = "holdout"
-    automl.fit(X, y, **automl_settings)
+    check_fit()
 
     automl_settings["split_type"] = GroupKFold(n_splits=3)
-    try:
-        automl.fit(X, y, **automl_settings)
-        raise RuntimeError("GroupKFold object as split_type should fail when eval_method is holdout")
-    except AssertionError:
-        # eval_method must be 'auto' or 'cv' for custom data splitter.
-        pass
+    with pytest.raises(AssertionError):
+        AutoML().fit(X, y, **automl_settings)
 
     automl_settings["eval_method"] = "cv"
-    automl.fit(X, y, **automl_settings)
+    check_fit()
 
 
 def test_groups_for_regression_task():

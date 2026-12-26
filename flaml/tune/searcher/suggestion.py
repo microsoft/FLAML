@@ -984,7 +984,11 @@ class OptunaSearch(Searcher):
                 if isinstance(sampler, _LOGUNIFORM_TYPES) or type(sampler).__name__ == "LogUniform":
                     # ``step`` argument Deprecated in v2.0.0. ``step`` argument should be 1 in Log Distribution
                     # The removal of this feature is currently scheduled for v4.0.0,
-                    return ot.distributions.IntLogUniformDistribution(domain.lower, domain.upper - 1, step=1)
+                    # Upper bound should be inclusive for quantization and
+                    # exclusive otherwise, as in define_by_run_func
+                    return ot.distributions.IntLogUniformDistribution(
+                        domain.lower, domain.upper - int(bool(not quantize)), step=1
+                    )
                 elif isinstance(sampler, _UNIFORM_TYPES) or type(sampler).__name__ == "Uniform":
                     # Upper bound should be inclusive for quantization and
                     # exclusive otherwise

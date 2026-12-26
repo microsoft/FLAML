@@ -1,10 +1,9 @@
-import platform
 import sys
 import unittest
 from test._artifact_paths import artifact_path
+from test.conftest import CatBoostClassifier, available_estimators
 
 import numpy as np
-import pytest
 import scipy.sparse
 from sklearn.datasets import load_iris, load_wine
 
@@ -171,17 +170,13 @@ class TestMultiClass(unittest.TestCase):
         except ImportError:
             return
 
-    @pytest.mark.skipif(
-        sys.platform == "win32" and platform.machine() == "ARM64",
-        reason="catboost is not available on win-arm64 machine",
-    )
     def test_ensemble(self):
         automl = AutoML()
         automl.add_learner(learner_name="RGF", learner_class=MyRegularizedGreedyForest)
         X_train, y_train = load_wine(return_X_y=True)
         settings = {
             "time_budget": 5,  # total running time in seconds
-            "estimator_list": ["rf", "xgboost", "catboost"],
+            "estimator_list": available_estimators("rf", "xgboost", "catboost"),
             "task": "classification",  # task type
             "sample": True,  # whether to subsample training data
             "log_file_name": "test/wine.log",
@@ -491,10 +486,6 @@ class TestMultiClass(unittest.TestCase):
         automl_experiment.fit(X_train=X_train, y_train=y_train, max_iter=1, **automl_settings)
         print(automl_experiment.model)
 
-    @pytest.mark.skipif(
-        sys.platform == "win32" and platform.machine() == "ARM64",
-        reason="catboost is not available on win-arm64 machine",
-    )
     def test_time_limit(self):
         automl_experiment = AutoML()
         automl_experiment.add_learner(learner_name="large_lgbm", learner_class=MyLargeLGBM)
@@ -508,8 +499,9 @@ class TestMultiClass(unittest.TestCase):
             "hpo_method": "random",
         }
         X_train, y_train = load_iris(return_X_y=True, as_frame=True)
-        automl_experiment.fit(X_train=X_train, y_train=y_train, **automl_settings)
-        print(automl_experiment.model.params)
+        if CatBoostClassifier is not None:
+            automl_experiment.fit(X_train=X_train, y_train=y_train, **automl_settings)
+            print(automl_experiment.model.params)
         automl_settings["estimator_list"] = ["large_xgb"]
         automl_experiment.fit(X_train=X_train, y_train=y_train, **automl_settings)
         print(automl_experiment.model)

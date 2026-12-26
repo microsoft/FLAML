@@ -2,7 +2,7 @@
 
 ## Python
 
-FLAML supports **Python 3.10 through 3.14**. It can be installed from pip:
+FLAML supports **Python 3.10 through 3.15**. It can be installed from pip:
 
 ```bash
 pip install flaml
@@ -33,11 +33,17 @@ installed, trial-history collection. Explicit `model_history=False` and
 `mlflow_logging=False` opt out of those features. Set `FLAML_FABRIC_RUNTIME=false`
 before importing FLAML to select public runtime defaults instead.
 
-Python 3.10 through 3.14 is supported. For Python 3.14+ Spark environments,
+For Python 3.14+ Spark environments,
 follow the [Spark backend migration instructions](#distributed-tuning) below
 before upgrading an existing `joblibspark` installation.
 
 ### Optional Dependencies
+
+CatBoost and torchvision do not yet provide Python 3.15 wheels. If you need
+either package, use Python 3.14 on a platform with compatible wheels. The
+`test` extra also omits both packages on native Windows ARM64. On Python
+3.15, the `test`, `synapse`, and `fabric_python` extras omit CatBoost,
+and `test` also omits torchvision.
 
 #### [Task-oriented AutoML](Use-Cases/Task-Oriented-AutoML)
 
@@ -94,6 +100,16 @@ pip install "flaml[vw]"
 pip install "flaml[forecast]"
 ```
 
+On Python 3.15, the `forecast` and `test` extras omit `pytorch-forecasting`
+because its current releases require Python below 3.15. For a single panel
+model, use Python 3.14 with the Temporal Fusion Transformer (TFT), the
+default for `ts_forecast_panel`.
+
+On Python 3.15, install `flaml[automl,ts_forecast]` for Prophet and
+statsmodels without PyTorch. Split the data by series and fit a separate
+`ts_forecast` model for each series, for example with `estimator_list=["holt-winters"]`.
+This keeps lagged targets from one series out of another.
+
 - huggingface transformers
 
 ```bash
@@ -125,7 +141,53 @@ pip install "flaml[ray]"
 pip install "flaml[spark]>=1.1.0"
 ```
 
-The distributed test matrix covers Spark 4.2 and 4.3 on Python 3.14.
+FLAML 3.1.0 adds Python 3.15 support. The distributed tests cover PySpark 4.3
+on Python 3.15 and PySpark 4.2 and 4.3 on Python 3.14.
+
+To run Spark 4.3 locally, install Java 17 (the version used in FLAML CI)
+and set `JAVA_HOME` to the Java installation directory. Add its `bin`
+directory to `PATH` and check `java -version`. The pip command below
+installs the Python packages, not Java.
+
+For a new Python 3.15 environment, run:
+
+```bash
+python -m pip install "flaml[automl,blendsearch,spark]>=3.1.0" "pyspark==4.3.0"
+```
+
+The `blendsearch` extra installs Optuna for parallel AutoML searches.
+
+With `use_spark=True` and one learner whose search space contains only
+constants or finite grids, every `hpo_method` uses the same deterministic
+order. For example, for a custom learner named `fixed` with an empty search
+space, these settings try one tree count at each starting depth:
+
+```python
+automl.fit(
+    X_train,
+    y_train,
+    estimator_list=["fixed"],
+    use_spark=True,
+    custom_hp={"fixed": {"n_estimators": {"domain": {"grid_search": [4, 8]}}}},
+    starting_points={"fixed": [{"max_depth": 3}, {"max_depth": 1}]},
+    max_iter=2,
+    n_concurrent_trials=2,
+)
+```
+
+With more trials, the search continues through the other combinations.
+Duplicates and points over `mem_thres` do not consume trials. Search stops
+when the grid is exhausted or the time or trial budget runs out. Do not put
+sampled domains inside grid options. Use `retrain_from_log` for training logs
+or `flaml.default.suggest_config` for portfolios built from `save_best_config`
+entries. Keep each complete entry, including its type metadata, to restore
+NumPy parameters and numeric dictionary keys.
+
+On Python 3.15, the Spark extra selects `joblibspark-fabric>=0.7.2`,
+`pyarrow>=18.0.0` and `pandas>=3.0.6,<3.1`. PySpark 4.3 cannot import its pandas API with pandas 3.1.
+PySpark does not yet fully support pandas 3. For workloads that require
+pandas 2, use Python 3.14 with the Spark extra.
+
 On Python 3.14 and newer, the Spark extra installs `joblibspark-fabric` instead
 of `joblibspark`. Do not install both distributions in the same environment:
 they provide the same `joblibspark` Python module.
@@ -139,12 +201,15 @@ python -m pip uninstall joblibspark joblibspark-fabric
 python -m pip install --upgrade "flaml[spark]"
 ```
 
-Use `flaml[synapse]` or `flaml[test]` in the install command if that is the
-extra you need.
+Use `flaml[synapse]` for the Synapse profile. For Spark development with the
+test dependencies, install `flaml[spark,test]` together. The `test` extra
+alone does not install PySpark or enforce the Spark-specific pandas range.
 
 For cloud platforms such as [Azure Synapse](https://azure.microsoft.com/en-us/products/synapse-analytics/), Spark clusters are provided.
 But you may also need to install `Spark` manually when setting up your own environment.
-For latest Ubuntu system, you can install Spark 3.3.0 standalone version with below script.
+The following legacy Ubuntu example installs Spark 3.3.0 for Python 3.10.
+Do not use it with Python 3.15. Use the PySpark 4.3 installation above and
+ensure `SPARK_HOME` and `PYTHONPATH` do not point to an older Spark installation.
 For more details of installing Spark, please refer to [Spark Doc](https://spark.apache.org/docs/latest/api/python/getting_started/install.html).
 
 ```bash
