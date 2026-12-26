@@ -17,6 +17,7 @@ from typing import Callable, List, Optional, Union
 import numpy as np
 
 from flaml import tune
+from flaml.automl.gpu import with_gpu_request
 from flaml.automl.logger import logger, logger_formatter
 from flaml.automl.ml import (
     _validate_resampler,
@@ -251,6 +252,12 @@ def size(learner_classes: dict, config: dict, *, resampling=False) -> float:
 
 # metrics that sklearn only computes for binary targets
 BINARY_ONLY_METRICS = ("roc_auc", "roc_auc_weighted", "ap", "f1")
+
+
+def _keep_own_gpu_request(merged: dict, own: dict):
+    """A learner's own ``gpu_per_trial``, including 0, is more specific than the global one."""
+    if "gpu_per_trial" in own:
+        merged["gpu_per_trial"] = own["gpu_per_trial"]
 
 
 class AutoML(BaseEstimator):
@@ -1333,9 +1340,24 @@ class AutoML(BaseEstimator):
                         lagged features created automatically, while time series native models (prophet,
                         arima, sarimax) use their built-in forecasting capabilities. You do NOT need
                         to manually create lagged features of the target variable.
-                    gpu_per_trial: float, default = 0 | A float of the number of gpus per trial,
-                        only used by TransformersEstimator, XGBoostSklearnEstimator, and
-                        TemporalFusionTransformerEstimator.
+                    gpu_per_trial: float, default = 0 | A float of the number of gpus per trial.
+                        If not set, XGBoost trains on CPU and TemporalFusionTransformer keeps
+                        Lightning's default, which uses a GPU if there is one; 0 selects the CPU.
+                        FLAML consumes it for its own estimators and never forwards it to the
+                        underlying library. It enables GPU training in XGBoostEstimator and
+                        XGBoostSklearnEstimator (including xgb_limitdepth) when a usable CUDA GPU is
+                        available; otherwise, or if XGBoost cannot train on it, a warning is logged and
+                        training runs on CPU. A `device` or `tree_method` you set yourself is kept (a
+                        legacy `gpu_id` is used as the device). TransformersEstimator and
+                        TemporalFusionTransformerEstimator read it directly (the latter rounds a
+                        fractional request up to whole devices; 0 selects the CPU). Other FLAML
+                        estimators ignore it. A custom learner that overrides `fit` receives it
+                        unchanged and must pass it on to `BaseEstimator.fit` or configure the GPU
+                        itself; overriding only `BaseEstimator.gpu_params` has no effect unless
+                        `BaseEstimator.fit` runs. With Ray, a request that no GPU node can host is
+                        dropped with a warning on this machine or a local cluster, and the trials run
+                        on CPU. A cluster that is only connected to (possibly remote or autoscaling)
+                        keeps the request, with a warning. The `ensemble` stage keeps the request.
                     group_ids: list of strings of column names identifying a time series, only
                         used by TemporalFusionTransformerEstimator, required for
                         'ts_forecast_panel' task. `group_ids` is a parameter for TimeSeriesDataSet object
@@ -1397,6 +1419,8 @@ class AutoML(BaseEstimator):
             resampler, groups, False, fit_kwargs, self._state.fit_kwargs_by_estimator, task=task
         )
         self._state.fit_kwargs = fit_kwargs
+        # a copy: the merged settings stored below must not leak into the caller's dictionary or a later call
+        self._state.fit_kwargs_by_estimator = dict(self._state.fit_kwargs_by_estimator)
         task._resampler = resampler
         self.preserve_checkpoint = (
             self._settings.get("preserve_checkpoint") if preserve_checkpoint is None else preserve_checkpoint
@@ -1424,6 +1448,7 @@ class AutoML(BaseEstimator):
                 this_estimator_kwargs.copy()
             )  # make another shallow copy of the value (a dict obj), so user's fit_kwargs_by_estimator won't be updated
             this_estimator_kwargs.update(self._state.fit_kwargs)
+            _keep_own_gpu_request(this_estimator_kwargs, self._state.fit_kwargs_by_estimator[best_estimator])
             self._state.fit_kwargs_by_estimator[best_estimator] = this_estimator_kwargs
         else:
             self._state.fit_kwargs_by_estimator[best_estimator] = self._state.fit_kwargs
@@ -2515,9 +2540,24 @@ class AutoML(BaseEstimator):
                         lagged features created automatically, while time series native models (prophet,
                         arima, sarimax) use their built-in forecasting capabilities. You do NOT need
                         to manually create lagged features of the target variable.
-                    gpu_per_trial: float, default = 0 | A float of the number of gpus per trial,
-                        only used by TransformersEstimator, XGBoostSklearnEstimator, and
-                        TemporalFusionTransformerEstimator.
+                    gpu_per_trial: float, default = 0 | A float of the number of gpus per trial.
+                        If not set, XGBoost trains on CPU and TemporalFusionTransformer keeps
+                        Lightning's default, which uses a GPU if there is one; 0 selects the CPU.
+                        FLAML consumes it for its own estimators and never forwards it to the
+                        underlying library. It enables GPU training in XGBoostEstimator and
+                        XGBoostSklearnEstimator (including xgb_limitdepth) when a usable CUDA GPU is
+                        available; otherwise, or if XGBoost cannot train on it, a warning is logged and
+                        training runs on CPU. A `device` or `tree_method` you set yourself is kept (a
+                        legacy `gpu_id` is used as the device). TransformersEstimator and
+                        TemporalFusionTransformerEstimator read it directly (the latter rounds a
+                        fractional request up to whole devices; 0 selects the CPU). Other FLAML
+                        estimators ignore it. A custom learner that overrides `fit` receives it
+                        unchanged and must pass it on to `BaseEstimator.fit` or configure the GPU
+                        itself; overriding only `BaseEstimator.gpu_params` has no effect unless
+                        `BaseEstimator.fit` runs. With Ray, a request that no GPU node can host is
+                        dropped with a warning on this machine or a local cluster, and the trials run
+                        on CPU. A cluster that is only connected to (possibly remote or autoscaling)
+                        keeps the request, with a warning. The `ensemble` stage keeps the request.
                     group_ids: list of strings of column names identifying a time series, only
                         used by TemporalFusionTransformerEstimator, required for
                         'ts_forecast_panel' task. `group_ids` is a parameter for TimeSeriesDataSet object
@@ -2665,7 +2705,15 @@ class AutoML(BaseEstimator):
         if self._use_ray is not False:
             import ray
 
+            from flaml.automl.gpu import effective_gpu_reservation
+
             n_cpus = _get_ray_n_cpus(ray)
+            # reserving a GPU that does not exist would make Ray wait forever and block the CPU fallback
+            gpu_per_trial = effective_gpu_reservation(gpu_per_trial, ray)
+            if "gpu_per_trial" in fit_kwargs:
+                # if the request was dropped the trials (and the estimators in them) must run on CPU too,
+                # otherwise an estimator could still grab a GPU that was never reserved for it
+                fit_kwargs["gpu_per_trial"] = gpu_per_trial
 
             self._state.resources_per_trial = (
                 # when using gpu, default cpu is 1 per job; otherwise, default cpu is n_cpus / n_concurrent_trials
@@ -2694,6 +2742,17 @@ class AutoML(BaseEstimator):
         fit_kwargs, fit_kwargs_by_estimator = self._validate_resampler(
             resampler, groups, ensemble, fit_kwargs, fit_kwargs_by_estimator, task=task
         )
+        if self._use_ray is not False:
+            # every trial gets the same Ray reservation, so a per-estimator request cannot exceed it
+            fit_kwargs_by_estimator = dict(fit_kwargs_by_estimator)
+            for name, values in fit_kwargs_by_estimator.items():
+                requested = (values or {}).get("gpu_per_trial")
+                if requested and (requested > gpu_per_trial or (requested < 0 and gpu_per_trial >= 0)):
+                    logger.warning(
+                        f"gpu_per_trial={requested} for {name} exceeds the {gpu_per_trial} GPU(s) reserved per Ray "
+                        f"trial; using {gpu_per_trial}. Set the top-level gpu_per_trial to reserve more."
+                    )
+                    fit_kwargs_by_estimator[name] = dict(values, gpu_per_trial=gpu_per_trial)
         task._resampler = resampler
         self._state.log_training_metric = log_training_metric
 
@@ -2984,6 +3043,7 @@ class AutoML(BaseEstimator):
                 this_estimator_kwargs.update(
                     self._state.fit_kwargs
                 )  # update the shallow copy of fit_kwargs to fit_kwargs_by_estimator
+                _keep_own_gpu_request(this_estimator_kwargs, self._state.fit_kwargs_by_estimator[estimator_name])
                 self._state.fit_kwargs_by_estimator[
                     estimator_name
                 ] = this_estimator_kwargs  # set self._state.fit_kwargs_by_estimator[estimator_name] to the update, so only self._state.fit_kwargs_by_estimator will be updated
@@ -3911,6 +3971,17 @@ class AutoML(BaseEstimator):
                 else:
                     final_estimator = self._trained_estimator
                     passthrough = True
+
+                # sklearn's stacking clones its members and fits them without fit kwargs: carry each one's own
+                # GPU request along (fit_kwargs_by_estimator wins over the global setting, as in the search)
+                def gpu_request(name):
+                    kwargs = self._state.fit_kwargs_by_estimator.get(name) or self._state.fit_kwargs
+                    return kwargs.get("gpu_per_trial")
+
+                estimators = [(name, with_gpu_request(est, gpu_request(name))) for name, est in estimators]
+                # a user-supplied final_estimator is not one of the searched learners: it gets the global request
+                final_name = self._best_estimator if final_estimator is self._trained_estimator else None
+                final_estimator = with_gpu_request(final_estimator, gpu_request(final_name))
                 stacker = Stacker(
                     estimators,
                     final_estimator,

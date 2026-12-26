@@ -18,6 +18,7 @@ except ImportError:
     DataFrame = Series = None
 
 from flaml import tune
+from flaml.automl.gpu import trainer_gpu_kwargs
 from flaml.automl.time_series.ts_data import TimeSeriesDataset, _concat_panel_frames
 from flaml.automl.time_series.ts_model import TimeSeriesEstimator
 
@@ -39,6 +40,7 @@ def _ignore_expected_lightning_warnings():
 class TemporalFusionTransformerEstimator(TimeSeriesEstimator):
     """The class for tuning Temporal Fusion Transformer"""
 
+    GPU_PER_TRIAL_PASSTHROUGH = True  # reads gpu_per_trial itself
     _supports_in_sample_prediction = False
 
     @classmethod
@@ -175,17 +177,13 @@ class TemporalFusionTransformerEstimator(TimeSeriesEstimator):
         # PyTorch Lightning >=2.0 replaced `gpus` with `accelerator`/`devices`.
         # Also, passing `gpus=None` is not accepted on newer versions.
         trainer_sig_params = inspect.signature(pl.Trainer.__init__).parameters
-        if torch.cuda.is_available() and "gpus" in trainer_sig_params:
-            gpus = self._kwargs.get("gpu_per_trial", None)
-            if gpus is not None:
-                default_trainer_kwargs["gpus"] = gpus
-        elif torch.cuda.is_available() and "devices" in trainer_sig_params:
-            devices = self._kwargs.get("gpu_per_trial", None)
-            if devices == -1:
-                devices = "auto"
-            if devices is not None:
-                default_trainer_kwargs["accelerator"] = "gpu"
-                default_trainer_kwargs["devices"] = devices
+        # gpu_per_trial arrives in fit's own kwargs: this estimator is a passthrough one, so FLAML leaves it there
+        # (``self._kwargs`` is only ever set by TransformersEstimator and does not exist here).
+        default_trainer_kwargs.update(
+            trainer_gpu_kwargs(kwargs.get("gpu_per_trial"), trainer_sig_params, torch.cuda.is_available())
+        )
+        requested = kwargs.get("gpu_per_trial")
+        self._predict_on_cpu = requested is not None and not requested
         trainer = pl.Trainer(
             **default_trainer_kwargs,
         )
@@ -338,7 +336,14 @@ class TemporalFusionTransformerEstimator(TimeSeriesEstimator):
             requested = decoder.iloc[np.concatenate([positions for positions, _ in groups])]
             subset = data.iloc[np.concatenate([positions for _, positions in groups])]
             prediction_data = self._prediction_dataset(subset, int(horizon))
-            result = self._model.predict(prediction_data, return_index=True)
+            cpu = {}
+            # pytorch-forecasting builds its own Trainer to predict, which would pick a GPU by itself
+            if (
+                getattr(self, "_predict_on_cpu", False)
+                and "trainer_kwargs" in inspect.signature(self._model.predict).parameters
+            ):
+                cpu = {"trainer_kwargs": {"accelerator": "cpu"}}
+            result = self._model.predict(prediction_data, return_index=True, **cpu)
             values, index = (result.output, result.index) if hasattr(result, "output") else result[:2]
             values = values.detach().cpu().numpy() if hasattr(values, "detach") else values
             if len(values) != len(index):
