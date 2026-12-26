@@ -156,6 +156,25 @@ def test_promoted_index_avoids_features_of_existing_dates(name):
     assert name in enriched.columns
 
 
+@pytest.mark.parametrize("name, other", [(0, "0"), ("0", 0)])
+def test_promoted_index_avoids_stringified_datetime_name_collisions(name, other):
+    from flaml.automl.task.time_series_task import TimeSeriesTask
+    from flaml.automl.time_series.ts_data import enrich_dataframe
+
+    dates = pd.date_range("2028-01-01", periods=5, name=name)
+    frame = pd.DataFrame({"feat": range(5), other: dates + pd.Timedelta(days=1)}, index=dates)
+    original = frame.copy(deep=True)
+    promoted, column = TimeSeriesTask._promote_datetime_index_if_needed(frame, time_col="feat", is_inferred=True)
+    enriched = enrich_dataframe(promoted, fourier_degree=2)
+
+    assert column == "0_1"
+    assert enriched.columns.is_unique
+    assert {"0_cos2", "0_1_cos2", "0_month_sin", "0_1_month_sin"} <= set(enriched.columns)
+    np.testing.assert_array_equal(enriched[column], dates)
+    np.testing.assert_array_equal(enriched[other], dates + pd.Timedelta(days=1))
+    pd.testing.assert_frame_equal(frame, original)
+
+
 def test_lgbm_uses_generated_features_when_index_name_collides():
     frame = _make_train_df(periods=40).rename_axis("event_month_sin")
     frame.insert(0, "feat", np.arange(len(frame)))

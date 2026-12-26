@@ -653,6 +653,8 @@ class TimeSeriesTask(Task):
             while (
                 target_col in reserved
                 or has_datetime_feature_name_collision(target_col, reserved)
+                # Generated datetime feature names stringify their column labels.
+                or any(str(col) == str(target_col) for col in datetime_cols)
                 or any(has_datetime_feature_name_collision(col, {target_col}) for col in datetime_cols)
             ):
                 target_col = f"{base_name}_{i}"
