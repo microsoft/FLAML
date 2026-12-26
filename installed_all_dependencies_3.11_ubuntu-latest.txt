@@ -46,7 +46,7 @@ executing==2.3.0
 fastapi==0.168.5
 fastjsonschema==2.22.3
 filelock==4.7.0
--e git+https://github.com/microsoft/FLAML@e02092ab450ab4d0665fd36a1b075029a482e184#egg=FLAML
+-e git+https://github.com/microsoft/FLAML@3c02c5222cc2065db3c593b24534bfab1f4eca11#egg=FLAML
 fonttools==4.69.1
 formulaic==1.2.2
 fqdn==1.6.0
@@ -189,7 +189,7 @@ pytorch-lightning==2.6.6
 PyYAML==6.0.5
 pyzmq==27.3.0
 referencing==0.37.0
-regex==2026.12.23
+regex==2026.12.25
 requests==2.34.2
 rfc3339-validator==0.1.4
 rfc3986-validator==0.1.1
@@ -231,7 +231,7 @@ transformers==5.27.1
 triton==3.9.0
 truststore==0.10.5
 turbohtml==1.18.1
-typer==0.29.5
+typer==0.30.1
 typing-inspection==0.4.5
 typing_extensions==4.16.0
 tzdata==2026.6
