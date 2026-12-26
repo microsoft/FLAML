@@ -697,14 +697,19 @@ def test_sefr_n_jobs(monkeypatch):
 def test_sefr_boost_budget():
     # the trial's time budget stops the boosting rounds; the rounds fitted so far are kept
     X, y = make_classification(300, 8, random_state=0)
-    unbudgeted = SEFRBoostEstimator(task="binary", n_estimators=8)
+    # SAMME also stops by itself once a round's weighted error reaches 0.5. At the default
+    # learning_rate of 1.0 the errors on this data reach 0.5 from the seventh round on,
+    # and rounding then decides between 6, 7 and 8 rounds. At 0.1 (the search space's
+    # initial value) they stay below 0.2 for all 8 rounds, so every platform keeps 8.
+    unbudgeted = SEFRBoostEstimator(task="binary", n_estimators=8, learning_rate=0.1)
     unbudgeted.fit(X, y)
+    assert max(unbudgeted.model.estimator_errors_) < 0.4
     assert len(unbudgeted.model.estimators_) == 8
     assert unbudgeted.params["n_estimators"] == 8
 
     # a budget of 0 (time already used up) keeps only the first round, and the config
     # that FLAML saves for retraining records that one round
-    budgeted = SEFRBoostEstimator(task="binary", n_estimators=8)
+    budgeted = SEFRBoostEstimator(task="binary", n_estimators=8, learning_rate=0.1)
     budgeted.fit(X, y, budget=0)
     assert len(budgeted.model.estimators_) == 1
     assert budgeted.params["n_estimators"] == 1
@@ -753,7 +758,9 @@ def test_sefr_boost_cv_folds_request_the_configured_rounds():
     # CV reuses one estimator for every fold; a fold that keeps fewer rounds must not
     # shrink the rounds the next fold asks for, and the saved count is the most kept
     X, y = make_classification(300, 8, random_state=0)
-    est = SEFRBoostEstimator(task="binary", n_estimators=6)
+    # learning_rate 0.1 keeps every round's error far from 0.5, where SAMME would stop
+    # early on some platforms (see test_sefr_boost_budget)
+    est = SEFRBoostEstimator(task="binary", n_estimators=6, learning_rate=0.1)
     est.fit(X, y, budget=0)
     assert est.params["n_estimators"] == 1
     est.cleanup()
