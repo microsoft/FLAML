@@ -647,9 +647,14 @@ class TimeSeriesTask(Task):
         if is_inferred:
             base_name = "ds" if df.index.name is None else df.index.name
             reserved = set(df.columns).union(reserved_cols or ())
+            datetime_cols = df.select_dtypes(include=["datetime", "datetimetz"]).columns
             target_col = base_name
             i = 1
-            while target_col in reserved or has_datetime_feature_name_collision(target_col, reserved):
+            while (
+                target_col in reserved
+                or has_datetime_feature_name_collision(target_col, reserved)
+                or any(has_datetime_feature_name_collision(col, {target_col}) for col in datetime_cols)
+            ):
                 target_col = f"{base_name}_{i}"
                 i += 1
         else:

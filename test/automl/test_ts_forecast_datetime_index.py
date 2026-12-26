@@ -142,6 +142,35 @@ def test_index_name_collision_resolves_to_unique_column():
     assert automl.data_size_full == len(df)
 
 
+@pytest.mark.parametrize("name", ["event_month_sin", "event_cos1", "event_sin2"])
+def test_promoted_index_avoids_features_of_existing_dates(name):
+    from flaml.automl.task.time_series_task import TimeSeriesTask
+    from flaml.automl.time_series.ts_data import enrich_dataframe
+
+    dates = pd.date_range("2028-01-01", periods=5, name=name)
+    frame = pd.DataFrame({"feat": range(5), "event": dates + pd.Timedelta(days=1)}, index=dates)
+    promoted, column = TimeSeriesTask._promote_datetime_index_if_needed(frame, time_col="feat", is_inferred=True)
+    enriched = enrich_dataframe(promoted, fourier_degree=2)
+    assert column == f"{name}_1"
+    np.testing.assert_array_equal(enriched[column], dates)
+    assert name in enriched.columns
+
+
+def test_lgbm_uses_generated_features_when_index_name_collides():
+    frame = _make_train_df(periods=40).rename_axis("event_month_sin")
+    frame.insert(0, "feat", np.arange(len(frame)))
+    frame["event"] = frame.index + pd.Timedelta(days=1)
+    automl = AutoML()
+    _fit(automl, dataframe=frame.iloc[:-3], period=3, max_iter=1)
+
+    assert automl._state.task.time_col == "event_month_sin_1"
+    assert "event_month_sin" in automl.model.regressors
+    future = frame.drop(columns="y").tail(3)
+    predictions = automl.predict(future)
+    pd.testing.assert_index_equal(predictions.index, future.index)
+    assert np.isfinite(predictions).all()
+
+
 def test_promoted_timestamp_avoids_generated_feature_names():
     df = _make_train_df(periods=40)
     for col in ["ds_month_sin", "ds_1_cos1", "ds_2_weather"]:
@@ -863,6 +892,24 @@ def test_predict_permuted_lgbm_datetime_index_restores_order():
     p_perm = np.asarray(automl.predict(permuted_idx))
 
     np.testing.assert_allclose(p_perm, p_ord[[2, 0, 1]])
+
+
+def test_sklearn_holdout_pairs_steps_with_validation_rows():
+    from flaml.automl.time_series.ts_data import TimeSeriesDataset
+    from flaml.automl.time_series.ts_model import TS_SKLearn
+
+    dates = pd.date_range("2028-01-01", periods=8)
+    train = pd.DataFrame({"ds": dates[:5], "y": range(5)})
+    holdout = pd.DataFrame({"ds": dates[5:], "y": [10, 20, 30]}).iloc[[2, 0, 1]]
+    dataset = TimeSeriesDataset(train, "ds", "y", test_data=holdout)
+    estimator = TS_SKLearn(monthly_fourier_degree=0)
+    estimator.frequency = dataset.frequency
+    estimator.time_col = "ds"
+    estimator.regressors = []
+    estimator.target_names = ["y"]
+    estimator._model = SimpleNamespace(predict=lambda frame: pd.Series([10, 20, 30], index=frame.index))
+
+    pd.testing.assert_series_equal(estimator.predict(dataset), holdout["y"])
 
 
 @pytest.mark.parametrize("order", [[0, 1, 2], [2, 0, 1], [2, 1, 0]])

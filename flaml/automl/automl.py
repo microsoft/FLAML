@@ -139,6 +139,18 @@ _AUTOML_SETTING_KEYS = frozenset(
 )
 
 
+def _get_ray_n_cpus(ray):
+    """The number of free CPUs in the Ray cluster, or the CPUs of its largest node if none is free."""
+    if ray.is_initialized():
+        # Ray leaves out a resource that is fully in use. A trial has to fit on one node once CPUs are free again
+        n_cpus = ray.available_resources().get("CPU") or max(
+            (node["Resources"].get("CPU", 0) for node in ray.nodes() if node["Alive"]), default=0
+        )
+        if n_cpus:
+            return n_cpus
+    return os.cpu_count()
+
+
 def _restore_mlflow_after_fit(fit):
     @wraps(fit)
     def wrapped(self, *args, **kwargs):
@@ -1383,6 +1395,9 @@ class AutoML(BaseEstimator):
         self._state.task = task
         self._estimator_type = "classifier" if task.is_classification() else "regressor"
 
+        # None must not replace a sample_weight given per estimator when the two are merged below
+        if fit_kwargs.get("sample_weight") is None:
+            fit_kwargs.pop("sample_weight", None)
         self._state.fit_kwargs = fit_kwargs
         self._state.custom_hp = custom_hp or self._settings.get("custom_hp")
         self._skip_transform = self._settings.get("skip_transform") if skip_transform is None else skip_transform
@@ -2659,7 +2674,7 @@ class AutoML(BaseEstimator):
         if self._use_ray is not False:
             import ray
 
-            n_cpus = ray.is_initialized() and ray.available_resources()["CPU"] or os.cpu_count()
+            n_cpus = _get_ray_n_cpus(ray)
 
             self._state.resources_per_trial = (
                 # when using gpu, default cpu is 1 per job; otherwise, default cpu is n_cpus / n_concurrent_trials
@@ -3881,7 +3896,7 @@ class AutoML(BaseEstimator):
                 if self._use_ray is not False:
                     import ray
 
-                    n_cpus = ray.is_initialized() and ray.available_resources()["CPU"] or os.cpu_count()
+                    n_cpus = _get_ray_n_cpus(ray)
                 elif self._use_spark:
                     from flaml.tune.spark.utils import get_n_cpus
 

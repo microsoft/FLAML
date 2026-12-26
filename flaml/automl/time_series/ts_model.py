@@ -2,6 +2,7 @@ import logging
 import math
 import os
 import time
+import warnings
 from datetime import datetime
 from typing import List, Optional, Union
 
@@ -43,6 +44,20 @@ from flaml.automl.time_series.ts_data import (
     enrich_dataset,
     normalize_ts_data,
 )
+
+
+def _ignore_expected_statsmodels_warnings():
+    """Hide the statsmodels warnings that are expected while many configurations are tried.
+
+    The filters stay active for the rest of the process, so they only match these messages. Call this after
+    importing the statsmodels model, because that import puts its own "always" filters in front.
+    """
+    for message in (
+        "No frequency information was provided",
+        "(Maximum Likelihood o|O)ptimization failed to converge",
+        "Too few observations to estimate starting parameters",
+    ):
+        warnings.filterwarnings("ignore", message=message)
 
 
 class TimeSeriesEstimator(SKLearnEstimator):
@@ -550,14 +565,12 @@ class ARIMA(StatsModelsEstimator):
         return train_df
 
     def fit(self, X_train, y_train=None, budget=None, **kwargs):
-        import warnings
-
         super().fit(X_train, y_train, budget=budget, **kwargs)
         X_train = self.enrich(X_train, remove_constants=True)
 
-        warnings.filterwarnings("ignore")
         from statsmodels.tsa.arima.model import ARIMA as ARIMA_estimator
 
+        _ignore_expected_statsmodels_warnings()
         current_time = time.time()
 
         if isinstance(X_train, TimeSeriesDataset):
@@ -650,14 +663,12 @@ class SARIMAX(StatsModelsEstimator):
         return space
 
     def fit(self, X_train, y_train=None, budget=None, **kwargs):
-        import warnings
-
         super().fit(X_train, y_train, budget=budget, **kwargs)
         X_train = self.enrich(X_train)
 
-        warnings.filterwarnings("ignore")
         from statsmodels.tsa.statespace.sarimax import SARIMAX as SARIMAX_estimator
 
+        _ignore_expected_statsmodels_warnings()
         current_time = time.time()
 
         if isinstance(X_train, TimeSeriesDataset):
@@ -733,13 +744,11 @@ class HoltWinters(StatsModelsEstimator):
         return space
 
     def fit(self, X_train, y_train, budget=None, free_mem_ratio=0, **kwargs):
-        import warnings
-
-        warnings.filterwarnings("ignore")
         from statsmodels.tsa.holtwinters import (
             ExponentialSmoothing as HWExponentialSmoothing,
         )
 
+        _ignore_expected_statsmodels_warnings()
         current_time = time.time()
         super().fit(X_train, y_train, budget=budget, **kwargs)
         X_train = self.enrich(X_train)
@@ -831,11 +840,9 @@ class SimpleForecaster(StatsModelsEstimator):
         return train_df, target_col
 
     def fit(self, X_train, y_train=None, budget=None, **kwargs):
-        import warnings
-
-        warnings.filterwarnings("ignore")
         from statsmodels.tsa.holtwinters import SimpleExpSmoothing
 
+        _ignore_expected_statsmodels_warnings()
         self.season = self.params.get("season", 1)
         current_time = time.time()
         train_df, target_col = self.joint_preprocess(X_train, y_train)
@@ -991,6 +998,8 @@ class TS_SKLearn(TimeSeriesEstimator):
         else:
             raise ValueError("Unknown X type")
 
+        # Use the generated calendar and Fourier features instead of mixing raw datetimes into numeric lags.
+        self.regressors = [col for col in self.regressors if not pd.api.types.is_datetime64_any_dtype(X_train[col])]
         X_train = self._preprocess(X_train)
 
         est_params = {k: v for k, v in self.params.items() if k not in self.top_search_space().keys()}
@@ -1013,23 +1022,6 @@ class TS_SKLearn(TimeSeriesEstimator):
         return train_time
 
     def predict(self, X, **kwargs):
-        restore_order = None
-        if isinstance(X, DataFrame):
-            requested_dates = None
-            if self.time_col in X.columns:
-                requested_dates = pd.DatetimeIndex(pd.to_datetime(X[self.time_col]))
-            elif isinstance(X.index, pd.DatetimeIndex):
-                requested_dates = X.index
-            descending = self.frequency is not None and pd.tseries.frequencies.to_offset(self.frequency).n < 0
-            if requested_dates is not None and not (
-                requested_dates.is_monotonic_decreasing if descending else requested_dates.is_monotonic_increasing
-            ):
-                order = (
-                    pd.Series(requested_dates).sort_values(ascending=not descending, kind="mergesort").index.to_numpy()
-                )
-                X = X.iloc[order]
-                restore_order = order.argsort()
-
         X = self.enrich(X)
         if isinstance(X, TimeSeriesDataset):
             data = X
@@ -1043,15 +1035,31 @@ class TS_SKLearn(TimeSeriesEstimator):
                 X = data.train_data
 
         if self._model is not None:
+            # The horizon models consume regressors in chronological order, including recursive forecasts.
+            dates = X.get(self.time_col)
+            if dates is None and isinstance(X.index, pd.DatetimeIndex):
+                dates = X.index
+            order = None
+            if not self._task.is_ts_forecastpanel() and dates is not None:
+                dates = pd.DatetimeIndex(pd.to_datetime(dates))
+                descending = self.frequency is not None and pd.tseries.frequencies.to_offset(self.frequency).n < 0
+                if not (dates.is_monotonic_decreasing if descending else dates.is_monotonic_increasing):
+                    order = pd.Series(dates).sort_values(ascending=not descending, kind="mergesort").index.to_numpy()
+            if order is not None:
+                request_index = X.index
+                X = X.iloc[order]
+
             X = X[self.regressors]
             # X = self.transform_X(X)
             X = self._preprocess(X)
             forecast = self._model.predict(X)
-            if restore_order is not None and len(forecast) == len(restore_order):
+            if order is not None:
+                # Restore positions even when timestamps or index labels repeat.
                 if isinstance(forecast, Series):
-                    forecast = forecast.iloc[restore_order]
+                    forecast = forecast.iloc[order.argsort()]
+                    forecast.index = request_index
                 else:
-                    forecast = np.asarray(forecast)[restore_order]
+                    forecast = np.asarray(forecast)[order.argsort()]
             if isinstance(forecast, Series):
                 forecast.name = self.target_names[0]
 
