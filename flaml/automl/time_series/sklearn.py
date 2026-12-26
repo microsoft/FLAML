@@ -11,7 +11,6 @@ except ImportError:
     pd.Series = None
     DataFrame = Series = None
 
-import numpy as np
 from sklearn.decomposition import PCA
 from sklearn.preprocessing import StandardScaler
 
@@ -102,9 +101,7 @@ class SklearnWrapper:
         X_feat = make_lag_features(X, y, self.lags)
         if self.pca_features:
             X_trans = self.norm.fit_transform(X_feat)
-
-            cum_expl_var = np.cumsum(PCA(svd_solver="full").fit(X_trans).explained_variance_ratio_)
-            self.pca = PCA(svd_solver="full", n_components=np.argmax(1 - cum_expl_var < 1e-6))
+            self.pca = PCA(svd_solver="full", n_components=1 - 1e-6)
             X_trans = self.pca.fit_transform(X_trans)
         else:
             X_trans = X_feat

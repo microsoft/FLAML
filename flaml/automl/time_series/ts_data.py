@@ -2,6 +2,7 @@ import copy
 import datetime
 import math
 import time
+import warnings
 from dataclasses import dataclass, field
 from typing import Callable, Dict, Generator, List, Optional, Union
 
@@ -195,42 +196,34 @@ class TimeSeriesDataset:
             ignore_index=True,
         )
 
-        cat_one_hots = pd.get_dummies(
-            combined[self.time_varying_known_categoricals],
-            columns=self.time_varying_known_categoricals,
-            drop_first=drop_first,
-        ).values.astype(float)
-
-        reals = combined[self.time_varying_known_reals].values.astype(float)
-        both = np.concatenate([reals, cat_one_hots], axis=1)
+        features = combined[self.time_varying_known_reals].values.astype(float)
+        if self.time_varying_known_categoricals:
+            cat_one_hots = pd.get_dummies(
+                combined[self.time_varying_known_categoricals],
+                columns=self.time_varying_known_categoricals,
+                drop_first=drop_first,
+            ).values.astype(float)
+            features = np.concatenate([features, cat_one_hots], axis=1)
 
         if train:
-            return both[: len(self.train_data)]
+            return features[: len(self.train_data)]
         else:
-            return both[len(self.train_data) :]
-
-    # def unique_dimension_values(self) -> np.ndarray:
-    #     # this is the same set for train and test data, by construction
-    #     return self.combine_dims(self.train_data).unique()
-    #
-    # def combine_dims(self, df):
-    #     return df.apply(lambda row: tuple([row[d] for d in self.dimensions]), axis=1)
+            return features[len(self.train_data) :]
 
     def to_univariate(self) -> Dict[str, "TimeSeriesDataset"]:
-        """
-        Convert a multivariate TrainingData  to a dict of univariate ones
-        @param df:
-        @return:
-        """
+        """Split a dataset with several targets into one dataset per target.
 
-        train_dims = self.combine_dims(self.train_data)
-        test_dims = self.combine_dims(self.test_data)
-
+        Returns:
+            A dict mapping each target name to a dataset that keeps the time column,
+            the regressors and that target only.
+        """
         out = {}
-        for d in train_dims.unique():
-            out[d] = copy.copy(self)
-            out[d].train_data = self.train_data[train_dims == d]
-            out[d].test_data = self.test_data[test_dims == d]
+        for target in self.target_names:
+            others = [name for name in self.target_names if name != target]
+            out[target] = copy.copy(self)
+            out[target].target_names = [target]
+            out[target].train_data = self.train_data.drop(columns=others)
+            out[target].test_data = self.test_data.drop(columns=others, errors="ignore")
         return out
 
     def move_validation_boundary(self, steps: int) -> "TimeSeriesDataset":
@@ -267,6 +260,9 @@ class TimeSeriesDataset:
         return out
 
     def prettify_prediction(self, y_pred: Union[pd.DataFrame, pd.Series, np.ndarray]):
+        if isinstance(y_pred, pd.DataFrame):
+            y_pred = y_pred.copy(deep=False)
+
         if self.test_data is not None and len(self.test_data):
             assert len(y_pred) == len(self.test_data)
 
@@ -274,8 +270,7 @@ class TimeSeriesDataset:
                 y_pred = pd.DataFrame(data=y_pred, columns=self.target_names, index=self.test_data.index)
             elif isinstance(y_pred, pd.Series):
                 assert len(self.target_names) == 1, "Not enough columns in y_pred"
-                y_pred.name = self.target_names[0]
-                y_pred = pd.DataFrame(y_pred)
+                y_pred = y_pred.to_frame(name=self.target_names[0])
                 y_pred.index = self.test_data.index
             elif isinstance(y_pred, pd.DataFrame):
                 y_pred.index = self.test_data.index
@@ -581,6 +576,13 @@ class DataTransformerTS:
             else:
                 self.num_columns.append(column)
 
+        self._cat_dtypes = {}
+        for column in self.cat_columns if not preserve_features else []:
+            values = X[column].astype("category")
+            if "__NAN__" not in values.cat.categories:
+                values = values.cat.add_categories("__NAN__")
+            self._cat_dtypes[column] = values.dtype
+
         if self.num_columns:
             imputer_kwargs = {"keep_empty_features": True} if preserve_features else {}
             self.transformer = ColumnTransformer(
@@ -643,9 +645,27 @@ class DataTransformerTS:
 
         X.drop(columns=self.drop_columns, inplace=True)
 
+        # Pickles from older versions have no `_cat_dtypes` and fall back to inferring categories from X.
+        cat_dtypes = getattr(self, "_cat_dtypes", {})
         for col in self.cat_columns:
             if getattr(self, "_preserve_features", False):
+                # AutoFE encodes by value and tells unseen values from missing ones, so do not pin here.
                 X[col] = X[col].astype("category")
+            elif col in cat_dtypes:
+                # Pin codes to the categories seen at fit time, as DataTransformer does (see issue #1101).
+                values = X[col].astype(object)
+                known = values.isin(cat_dtypes[col].categories)
+                unseen = values[~known & values.notna()]
+                if len(unseen):
+                    samples = sorted({str(v) for v in unseen.unique()})[:5]
+                    warnings.warn(
+                        f"Column '{col}' contains values unseen at fit time "
+                        f"(e.g. {samples}); these rows will be encoded as '__NAN__' "
+                        "and predictions may be unreliable.",
+                        UserWarning,
+                        stacklevel=2,
+                    )
+                X[col] = values.where(known, "__NAN__").astype(cat_dtypes[col])
             elif X[col].dtype.name == "category":
                 if "__NAN__" not in X[col].cat.categories:
                     X[col] = X[col].cat.add_categories("__NAN__").fillna("__NAN__")
@@ -717,6 +737,9 @@ def normalize_ts_data(X_train_all, target_names, time_col, y_train_all=None):
                 columns=target_names,
                 index=X_train_all.index,
             )
+        elif isinstance(y_train_all, pd.DataFrame) and not y_train_all.index.equals(X_train_all.index):
+            # Pair targets by position, as for Series and arrays, before concat aligns labels.
+            y_train_all = y_train_all.set_axis(X_train_all.index, axis=0)
         elif isinstance(y_train_all, pd.Series):
             y_train_all = pd.DataFrame(y_train_all)
             y_train_all.index = X_train_all.index

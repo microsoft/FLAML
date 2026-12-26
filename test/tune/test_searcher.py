@@ -370,5 +370,36 @@ def test_flow2_reach_mixed_type_incumbents():
     assert f1.reach(f2) is False
 
 
+def test_optuna_convert_search_space_integer_upper_bounds():
+    """convert_search_space must keep the same integer upper bounds as define_by_run_func.
+
+    qrandint and qlograndint include their upper bound, randint and lograndint exclude it.
+    """
+    import optuna
+
+    from flaml import tune
+    from flaml.tune.searcher.suggestion import OptunaSearch
+    from flaml.tune.space import define_by_run_func
+
+    space = {
+        "randint": tune.randint(1, 8),
+        "lograndint": tune.lograndint(1, 8),
+        "qrandint": tune.qrandint(1, 8, 1),
+        "qlograndint": tune.qlograndint(1, 8, 1),
+    }
+    converted = OptunaSearch.convert_search_space(space)
+    assert {key: (dist.low, dist.high) for key, dist in converted.items()} == {
+        "randint": (1, 7),
+        "lograndint": (1, 7),
+        "qrandint": (1, 8),
+        "qlograndint": (1, 8),
+    }
+
+    trial = optuna.create_study().ask()
+    define_by_run_func(trial, space)
+    for key, dist in converted.items():
+        assert (dist.low, dist.high) == (trial.distributions[key].low, trial.distributions[key].high), key
+
+
 if __name__ == "__main__":
     test_unresolved_search_space(None)
