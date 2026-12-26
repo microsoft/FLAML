@@ -1515,3 +1515,29 @@ def test_cpu_retry_keeps_what_the_successful_fit_recorded(monkeypatch):
     estimator.fit(None, None, gpu_per_trial=1)
     assert estimator.params["n_estimators"] == 3
     assert estimator.params["gpu_id"] == 0 and "device" not in estimator.params
+
+
+def test_cpu_retry_does_not_compare_array_parameters(monkeypatch):
+    monkeypatch.setattr(flaml_model, "cuda_available", lambda: True)
+    weights = np.arange(3)
+    attempts = []
+
+    class ArrayParams(flaml_model.BaseEstimator):
+        __module__ = "flaml.test_only"
+
+        @classmethod
+        def gpu_params(cls, gpu_per_trial):
+            return {"use_gpu": True}
+
+        def _recover_from_gpu_failure(self, exc):
+            return True
+
+        def fit(self, X_train, y_train, budget=None, **kwargs):
+            attempts.append(None)
+            if len(attempts) == 1:
+                raise RuntimeError("gpu")
+            return 0.0
+
+    estimator = ArrayParams(task="binary", weights=weights)
+    estimator.fit(None, None, gpu_per_trial=1)
+    assert len(attempts) == 2 and estimator.params["weights"] is weights

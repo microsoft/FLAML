@@ -187,7 +187,7 @@ def _consume_gpu_per_trial(fit):
             cpu_only = [
                 key
                 for key in {*before, *self.params}
-                if (key in before) != (key in self.params) or before.get(key) != self.params.get(key)
+                if (key in before) != (key in self.params) or before.get(key) is not self.params.get(key)
             ]
             # the failed attempt counts: retry with what is left of the budget and report the total time
             spent = time.time() - start
