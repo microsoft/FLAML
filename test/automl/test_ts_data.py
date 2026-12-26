@@ -406,6 +406,39 @@ def test_prettify_prediction_preserves_timezone_across_dst():
     pd.testing.assert_series_equal(result["ds"], pd.Series(expected, index=[10, 11], name="ds"))
 
 
+@pytest.mark.parametrize("last_day", ["2024-03-10", "2024-11-03", "2024-02-15"])
+@pytest.mark.parametrize("timezone", ["America/New_York", "UTC", None])
+def test_prettify_daily_prediction_continues_local_calendar(last_day, timezone):
+    times = pd.date_range(end=last_day, periods=6, freq="D", tz=timezone)
+    train = pd.DataFrame({"ds": times, "y": np.arange(len(times), dtype=float)})
+    dataset = TimeSeriesDataset(train, time_col="ds", target_names="y")
+    assert dataset.frequency == "D"
+
+    result = dataset.prettify_prediction(np.arange(3))
+    expected = pd.date_range(times[-1], periods=4, freq="D")[1:]
+    pd.testing.assert_series_equal(result["ds"], pd.Series(expected, name="ds"))
+    assert result["y"].tolist() == [0, 1, 2]
+
+
+@pytest.mark.parametrize("frequency", ["D", "2D"])
+@pytest.mark.parametrize("last_day", ["2024-03-09", "2024-03-10", "2024-11-02", "2024-11-03"])
+def test_create_forward_frame_keeps_daily_wall_time(frequency, last_day):
+    last = pd.Timestamp(last_day, tz="America/New_York")
+    expected = pd.date_range(last, periods=4, freq=frequency)[1:]
+    frame = create_forward_frame(frequency, 3, last, "ds")
+    pd.testing.assert_series_equal(frame["ds"], pd.Series(expected, name="ds"))
+    empty = create_forward_frame(frequency, 0, last, "ds")
+    assert empty.empty
+    assert empty["ds"].dtype == frame["ds"].dtype
+
+
+def test_create_forward_frame_preserves_elapsed_hour_offsets():
+    last = pd.Timestamp("2024-03-10", tz="America/New_York")
+    frame = create_forward_frame("24h", 3, last, "ds")
+    expected = pd.date_range(last + pd.Timedelta(hours=24), periods=3, freq="24h")
+    pd.testing.assert_series_equal(frame["ds"], pd.Series(expected, name="ds"))
+
+
 def test_prettify_prediction_generates_monthly_timestamps_without_test_data():
     train_data = pd.DataFrame(
         {
