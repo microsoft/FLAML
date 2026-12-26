@@ -547,6 +547,32 @@ def test_automl_with_losses_that_do_not_mix(ensemble):
     assert automl.best_loss == Decimal("1.125")
 
 
+def test_search_continues_when_loss_differences_overflow():
+    # inf / inf gave a NaN weight for selecting the learner, which ended the search
+    losses = []
+
+    def metric(X_val, y_val, estimator, *args, **kwargs):
+        losses.append(1.7e308 if "Extra" in type(estimator).__name__ else -1.7e308)
+        return losses[-1], {}
+
+    X = np.random.default_rng(0).normal(size=(60, 2))
+    AutoML().fit(
+        X,
+        X[:, 0],
+        task="regression",
+        metric=metric,
+        estimator_list=["rf", "extra_tree"],
+        max_iter=8,
+        time_budget=-1,
+        eval_method="holdout",
+        retrain_full=False,
+        n_jobs=1,
+        verbose=0,
+    )
+    assert len(set(losses)) == 2
+    assert len(losses) == 8
+
+
 def test_retained_model_is_checked_like_the_selection(monkeypatch):
     # a logged metric named trained_estimator is looked up in metric_for_logging for both
     from types import SimpleNamespace

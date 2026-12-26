@@ -149,8 +149,8 @@ def _lexico_bound(values, metric, mode, objectives):
     """The largest of the minimized ``values`` of ``metric`` that counts as good as the best one.
 
     The sum of the best value and the tolerance is exact, with every number read as the decimal it prints
-    as: 0.4 is within 0.3 of 0.1. Without a tolerance, all numbers are compared as they are. A single bound for values of all types makes sure that whatever is better
-    than a value within the tolerance is within it too.
+    as: 0.4 is within 0.3 of 0.1. Without a tolerance, all numbers are compared as they are. A single bound
+    for values of all types makes sure that whatever is better than a value within the tolerance is within it too.
     """
     # like np.min, a NaN if there is one
     best = min(values, key=lambda value: (value == value, value))

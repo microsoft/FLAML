@@ -4154,7 +4154,9 @@ class AutoML(BaseEstimator):
                     delta_loss = (_to_float(search_state.best_loss_old) - best_loss) or best_loss
                     delta_time = (search_state.total_time_used - search_state.time_best_found_old) or 1e-10
                     speed = delta_loss / delta_time
-                    if speed:
+                    # differences of very large losses overflow, and inf / inf would be a NaN weight, with which
+                    # no estimator is selected and the search ends
+                    if speed and np.isfinite(speed):
                         estimated_cost = max(2 * gap / speed, estimated_cost)
                 estimated_cost = estimated_cost or 1e-9
                 inv.append(1 / estimated_cost)
