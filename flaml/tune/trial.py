@@ -15,12 +15,18 @@
 # This source file is adapted here because ray does not fully support Windows.
 
 # Copyright (c) Microsoft Corporation.
+import math
+import operator
 import time
 import uuid
 from collections import Counter, OrderedDict, defaultdict, deque
+from decimal import Decimal
+from fractions import Fraction
 from numbers import Number
 
 import numpy as np
+
+from ._objectives import _compare, _is_finite, _to_exact
 
 
 def _copy_result(value, memo=None):
@@ -91,6 +97,33 @@ def unflatten_dict(dt, delimiter="/"):
     return out
 
 
+def _infinite_beyond_float(value):
+    """``value`` as a float, which is infinite if a finite ``value`` is beyond the float range."""
+    try:
+        return float(value)
+    except OverflowError:
+        return math.inf if value > 0 else -math.inf
+
+
+def _average(formula, values, exact_formula=None):
+    """``formula(values)``, and the exact average if that has to be used instead, otherwise None.
+
+    It is used if the values don't mix, like a Decimal and a float, or if the average is beyond the float
+    range. The first value returned is then its float, which is infinite in the second case.
+    """
+    try:
+        average = formula(values)
+        # an average of np.timedelta64 values keeps its unit
+        if isinstance(average, np.timedelta64) or math.isfinite(average) or not all(map(_is_finite, values)):
+            return average, None
+    except (ArithmeticError, TypeError):
+        finite = [_is_finite(value) for value in values]
+        if not all(finite):
+            return formula([0.0 if is_finite else float(value) for value, is_finite in zip(values, finite)]), None
+    exact = (exact_formula or formula)([Fraction(_to_exact(value)) for value in values])
+    return _infinite_beyond_float(exact), exact
+
+
 class Trial:
     """A trial object holds the state for one model training run.
     Trials are themselves managed by the TrialRunner class, which implements
@@ -129,6 +162,9 @@ class Trial:
 
         for metric, value in flatten_dict(result).items():
             if isinstance(value, Number):
+                if isinstance(value, Decimal) and value.is_nan():
+                    # a signaling NaN can't be converted to a float
+                    value = math.nan
                 # Accumulate in Python arithmetic so narrow NumPy scalars do not overflow before division.
                 # np.timedelta64 is an integer subclass, but its averages must retain the duration units.
                 sample = value
@@ -151,19 +187,28 @@ class Trial:
                 else:
                     self.metric_n_reports[metric] += 1
                     step = self.metric_n_reports[metric]
-                    self.metric_analysis[metric]["max"] = max(value, self.metric_analysis[metric]["max"])
-                    self.metric_analysis[metric]["min"] = min(value, self.metric_analysis[metric]["min"])
-                    self.metric_analysis[metric]["avg"] = (
-                        1 / step * (sample + (step - 1) * self.metric_analysis[metric]["avg"])
+                    # like max() and min() of floats, also for a NaN after a Decimal, or for types that don't mix
+                    for scope, is_better in (("max", operator.gt), ("min", operator.lt)):
+                        if not _compare(is_better, self.metric_analysis[metric][scope], value):
+                            self.metric_analysis[metric][scope] = value
+                    # the last average is kept exact if it is beyond the float range: later reports can bring it back
+                    average, exact = _average(
+                        lambda values: 1 / step * (values[0] + (step - 1) * values[1]),
+                        (sample, self._exact_averages.pop(metric, self.metric_analysis[metric]["avg"])),
+                        lambda values: (values[0] + (step - 1) * values[1]) / step,
                     )
+                    self.metric_analysis[metric]["avg"] = average
+                    if exact is not None and math.isinf(average):
+                        self._exact_averages[metric] = exact
                     self.metric_analysis[metric]["last"] = value
 
                     for n in self.n_steps:
                         key = f"last-{n:d}-avg"
-                        self.metric_n_steps[metric][str(n)].append(sample)
-                        self.metric_analysis[metric][key] = sum(self.metric_n_steps[metric][str(n)]) / len(
-                            self.metric_n_steps[metric][str(n)]
-                        )
+                        window = self.metric_n_steps[metric][str(n)]
+                        window.append(sample)
+                        self.metric_analysis[metric][key] = _average(lambda values: sum(values) / len(values), window)[
+                            0
+                        ]
 
     def set_status(self, status):
         """Sets the status of the trial."""

@@ -827,7 +827,7 @@ class OptunaSearch(Searcher):
             )
             return
         metric = result.get(self.metric)
-        if not _is_valid_score(metric):
+        if not _is_valid_score(metric, float_finite=True):
             return
         step = result[TRAINING_ITERATION]
         ot_trial = self._ot_trials[trial_id]
@@ -854,7 +854,7 @@ class OptunaSearch(Searcher):
             values = val if isinstance(val, list) else [val]
             if any(value is None for value in values):
                 val, ot_trial_state = None, OptunaTrialState.PRUNED
-            elif not all(_is_valid_score(value) for value in values):
+            elif not all(_is_valid_score(value, float_finite=True) for value in values):
                 val, ot_trial_state = None, OptunaTrialState.FAIL
         self._ot_study.tell(ot_trial, val, state=ot_trial_state)
         self._completed_trials.add(trial_id)

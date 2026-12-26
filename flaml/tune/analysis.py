@@ -16,11 +16,12 @@
 
 # Copyright (c) Microsoft Corporation.
 import logging
+import operator
 from typing import Dict, Optional
 
 import numpy as np
 
-from ._objectives import _is_valid_score
+from ._objectives import _compare, _is_valid_score
 from .trial import Trial, flatten_dict
 
 logger = logging.getLogger(__name__)
@@ -153,10 +154,10 @@ class ExperimentAnalysis:
                 best_trial = trial
                 continue
 
-            if (mode == "max") and (best_metric_score < metric_score):
+            if (mode == "max") and _compare(operator.lt, best_metric_score, metric_score):
                 best_metric_score = metric_score
                 best_trial = trial
-            elif (mode == "min") and (best_metric_score > metric_score):
+            elif (mode == "min") and _compare(operator.gt, best_metric_score, metric_score):
                 best_metric_score = metric_score
                 best_trial = trial
         if not best_trial:
