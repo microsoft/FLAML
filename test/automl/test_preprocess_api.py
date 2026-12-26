@@ -294,6 +294,123 @@ class TestCategoricalEncodingStability(unittest.TestCase):
         self.assertTrue((unseen_rows == nan_code).all())
 
 
+def _array_with_strings():
+    """A numpy array with a string column, and labels that depend on that column only."""
+    rng = np.random.RandomState(0)
+    color = rng.choice(["blue", "green", "red"], 300)
+    X = np.empty((300, 2), dtype=object)
+    X[:, 0], X[:, 1] = color, rng.rand(300)
+    return X, (color != "blue").astype(int)
+
+
+def _small_estimator(name):
+    from flaml.automl import model
+
+    if name == "CatBoostEstimator":
+        pytest.importorskip("catboost")
+    params = {} if name == "KNeighborsEstimator" else {"n_estimators": 4}
+    if name == "RandomForestEstimator":
+        params["criterion"] = "gini"
+    return getattr(model, name)(task="binary", **params)
+
+
+@pytest.mark.parametrize(
+    "learner", ["lgbm", "xgboost", "xgb_limitdepth", "catboost", "rf", "extra_tree", "histgb", "lrl1", "svc", "sgd"]
+)
+def test_numpy_predictions_do_not_depend_on_the_batch(learner):
+    """DataTransformer does not change numpy arrays, so each estimator encodes their string columns.
+    As in #1101, the code of a value must not depend on the other values in the batch."""
+    if learner == "catboost":
+        pytest.importorskip("catboost")
+    X, y = _array_with_strings()
+    red = X[:, 0] == "red"
+    automl = AutoML(task="classification", metric="accuracy", max_iter=2, n_jobs=1, verbose=0, mlflow_logging=False)
+    # The validation data has only one of the three categories.
+    automl.fit(X, y, X_val=X[red], y_val=y[red], estimator_list=[learner])
+
+    assert automl.best_loss == 0
+    np.testing.assert_array_equal(automl.predict(X), y)
+    np.testing.assert_array_equal(automl.predict(X[red]), y[red])
+    np.testing.assert_array_equal([automl.predict(X[[i]])[0] for i in range(20)], y[:20])
+    # This is an array of strings: numpy converts the number too.
+    np.testing.assert_array_equal(automl.predict(np.array([["red", 0.5]])), [1])
+
+
+@pytest.mark.parametrize("name", ["LGBMEstimator", "RandomForestEstimator", "CatBoostEstimator"])
+def test_numpy_string_codes(name):
+    X, y = _array_with_strings()
+    estimator = _small_estimator(name)
+
+    def codes(*values):
+        return estimator.preprocess(np.array([[value, 0.5] for value in values], dtype=object))[:, 0].tolist()
+
+    estimator.fit(X, y)
+    np.testing.assert_array_equal(estimator.preprocess(X)[:, 0], pd.Categorical(X[:, 0]).codes)
+    assert codes("red") == [2]
+    # Missing and unseen values
+    assert codes(None, "red", "pink", np.nan) == [-1, 2, -1, -1]
+    assert codes(None) == [-1]
+    # score() passes the output of _preprocess() to predict(), which preprocesses it again.
+    encoded = estimator.preprocess(X[X[:, 0] == "red"])
+    np.testing.assert_array_equal(estimator.preprocess(encoded), encoded)
+
+    # A column with strings and numbers; fitting again replaces the categories.
+    X[X[:, 0] == "blue", 0] = 7
+    X[0, 0] = "red"
+    estimator.fit(X, y)
+    assert codes(7) == [0]
+    assert codes(7, "red", "blue") == [0, 2, -1]
+
+    # Estimators pickled by earlier versions have no categories. They encode each batch by itself, as before.
+    del estimator._string_categories
+    assert codes("red") == [0]
+
+
+@pytest.mark.parametrize("name", ["LGBMEstimator", "RandomForestEstimator", "CatBoostEstimator", "KNeighborsEstimator"])
+def test_numpy_string_column_with_missing_first_value(name):
+    X, y = _array_with_strings()
+    X[0, 0] = None
+    estimator = _small_estimator(name)
+    estimator.fit(X, y)
+    np.testing.assert_array_equal(estimator.predict(X[:50]), estimator.predict(X)[:50])
+
+
+def test_numpy_string_codes_with_custom_preprocessing():
+    """The categories must belong to the columns that are encoded, not to the columns of the raw data."""
+    from flaml.automl.model import LGBMEstimator
+
+    class WithoutFirstColumn(LGBMEstimator):
+        def _preprocess(self, X):
+            return super()._preprocess(X[:, 1:])
+
+    X, y = _array_with_strings()
+    red = X[:, 0] == "red"
+    X = np.column_stack([[f"id{i}" for i in range(len(X))], X])
+    estimator = WithoutFirstColumn(task="binary", n_estimators=4)
+    estimator.fit(X, y)
+    np.testing.assert_array_equal(estimator.predict(X), y)
+    np.testing.assert_array_equal(estimator.predict(X[red]), y[red])
+
+
+def test_numpy_string_in_column_without_training_values():
+    X, y = _array_with_strings()
+    X = np.column_stack([X, np.full(len(X), None)])
+    estimator = _small_estimator("LGBMEstimator")
+    estimator.fit(X, y)
+    row = X[[0]]
+    row[0, 2] = "text"
+    np.testing.assert_array_equal(estimator.predict(row), y[:1])
+
+
+def test_zero_shot_numpy_string_codes():
+    from flaml.default import preprocess_and_suggest_hyperparams
+
+    X, y = _array_with_strings()
+    red = X[:, 0] == "red"
+    _, _, X_train, _, feature_transformer, _ = preprocess_and_suggest_hyperparams("classification", X, y, "lgbm")
+    np.testing.assert_array_equal(feature_transformer.transform(X[red]), X_train[red])
+
+
 @pytest.mark.parametrize("task", ["classification", "regression"])
 def test_prediction_apis_accept_estimators_without_autofe(task):
     X = np.random.RandomState(7).normal(size=(40, 3))

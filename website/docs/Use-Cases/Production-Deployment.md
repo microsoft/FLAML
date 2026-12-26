@@ -144,6 +144,8 @@ X_pred = transformer.transform(predict_df.copy())
 
 The time series tasks use a separate transformer, `DataTransformerTS`, which pins categories in the same way and emits the same warning for unseen values (section 3.3). When AutoFE is active (`featurization`), it does not pin them, because the default AutoFE encoder works by value and handles unseen values itself.
 
+When `X` is a NumPy array, `DataTransformer` does not change it, and the estimators encode its string columns. They also re-use the categories of their training data. Missing and unseen values both get the code `-1`, and there is no warning for unseen values.
+
 ### 3.3 Unseen categories
 
 If predict-time data contains values that were not seen at fit time, FLAML now emits a `UserWarning` and encodes those rows as the `"__NAN__"` sentinel. Consume the warning category in your serving code and decide how to react (log, alert, reject the batch, etc.).
