@@ -124,40 +124,24 @@ class SklearnWrapper:
         if y_train is None:
             y_train = self._y
 
-        X_train = X_train.reset_index(drop=True)
-        X_train[self._y.name] = y_train.values
-        Xall = pd.concat([X_train, X], axis=0).reset_index(drop=True)
-        y = Xall.pop(self._y.name)
+        # Each block needs only the previous lags and the next row's regressors.
+        # Roll the forecast forward without allocating a call frame per horizon.
+        Xall = pd.concat([X_train.tail(self.lags), X], ignore_index=True)
+        history = y_train.tail(self.lags).tolist()
+        predictions = []
+        for start in range(0, len(X), self.horizon):
+            window = Xall.iloc[start : start + self.lags + 1]
+            # make_lag_features shifts the target by one row before using it.
+            target = pd.Series(history + [None], name=self._y.name)
+            features = make_lag_features(window, target, self.lags)
+            if self.pca_features:
+                features = self.pca.transform(self.norm.transform(features))
 
-        X_feat = make_lag_features(Xall[: len(X_train) + 1], y[: len(X_train) + 1], self.lags)
-        if self.pca_features:
-            X_trans = self.pca.transform(self.norm.transform(X_feat))
-        else:
-            X_trans = X_feat
-        # predict all horizons from the latest features vector
-        preds = pd.Series([m.predict(X_trans[-1:])[0] for m in self.models])
-        if len(preds) < len(X):
-            # recursive call if len(X) > trained horizon
-            y_train = pd.concat([y_train, preds], axis=0, ignore_index=True)
-            preds = pd.concat(
-                [
-                    preds,
-                    self.predict(
-                        X=Xall[len(y_train) :],
-                        X_train=Xall[: len(y_train)],
-                        y_train=y_train,
-                    ),
-                ],
-                axis=0,
-                ignore_index=True,
-            )
-        if len(preds) > len(X):
-            preds = preds[: len(X)]
+            block = [model.predict(features)[0] for model in self.models]
+            predictions.extend(block)
+            history = (history + block)[-self.lags :]
 
-        preds.index = X.index
-        # TODO: do we want auto-clipping?
-        # return self._clip_predictions(preds)
-        return preds
+        return pd.Series(predictions[: len(X)], index=X.index, dtype=None if predictions else float)
 
     # TODO: fix
     # @staticmethod
