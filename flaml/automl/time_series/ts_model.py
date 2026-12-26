@@ -241,6 +241,8 @@ class Orbit(TimeSeriesEstimator):
                     }
                 )
             )
+            if hasattr(X, "index") and len(out) == len(X.index):
+                out.index = X.index
 
             return out
         else:
@@ -336,10 +338,23 @@ class Prophet(TimeSeriesEstimator):
 
         X = X.rename(columns={self.time_col: "ds"})
         if self._model is not None:
+            input_index = X.index.copy()
+            input_times = pd.Index(pd.to_datetime(X["ds"])) if "ds" in X.columns else None
             X = self._preprocess(X)
             forecast = self._model.predict(X, **kwargs)
             out = forecast["yhat"]
+            if input_times is not None and "ds" in forecast.columns:
+                forecast_times = pd.Index(pd.to_datetime(forecast["ds"]))
+                if not forecast_times.equals(input_times):
+                    if not forecast_times.is_unique or not input_times.is_unique:
+                        raise ValueError("Prophet cannot restore prediction order for duplicate timestamps.")
+                    positions = forecast_times.get_indexer(input_times)
+                    if (positions < 0).any():
+                        raise ValueError("Prophet forecast timestamps do not match prediction input timestamps.")
+                    out = out.iloc[positions]
             out.name = self.target_names[0]
+            if len(out) == len(input_index):
+                out.index = input_index
             return out
 
         else:
@@ -348,6 +363,8 @@ class Prophet(TimeSeriesEstimator):
 
 
 class StatsModelsEstimator(TimeSeriesEstimator):
+    _requires_ordered_history = False
+
     def _target_name(self) -> str:
         # ``self.target_names`` is set either as a string (e.g., ARIMA.fit
         # at line 447) or as a list (the TimeSeriesEstimator default), so
@@ -406,12 +423,18 @@ class StatsModelsEstimator(TimeSeriesEstimator):
             if X.shape[0] == 0:
                 return pd.Series([], name=self._target_name(), dtype=float)
             requested_dates = pd.DatetimeIndex(X[self.time_col])
-            if requested_dates.hasnans or not requested_dates.is_unique or not requested_dates.is_monotonic_increasing:
+            if (
+                requested_dates.hasnans
+                or not requested_dates.is_unique
+                or (self._requires_ordered_history and not requested_dates.is_monotonic_increasing)
+            ):
                 raise ValueError(
                     "Prediction timestamps must be unique, increasing, and aligned with the training frequency."
                 )
-            start, end = requested_dates[0], requested_dates[-1]
+            start, end = requested_dates.min(), requested_dates.max()
             exog = self._preprocess(X[self.regressors]).values if len(self.regressors) else None
+            if exog is not None and train_end_date is not None and end <= train_end_date:
+                exog = exog[requested_dates.argsort(kind="stable")]
             if train_end_date is not None and start > train_end_date:
                 # A regular CV training fold can have a different calendar from the full dataset.
                 frequency = self._forecast_frequency()
@@ -480,14 +503,14 @@ class StatsModelsEstimator(TimeSeriesEstimator):
                     forecast = self._model.predict(start=start, end=end, exog=exog, **kwargs)
                 else:
                     forecast = self._model.predict(start=start, end=end, **kwargs)
-                # The model predicts every period from start to end; keep only the requested timestamps
-                positions = pd.DatetimeIndex(forecast.index).get_indexer(requested_dates)
-                if (positions < 0).any() or (positions[1:] <= positions[:-1]).any():
-                    raise ValueError(
-                        "Prediction timestamps must be unique, increasing, and aligned with the training frequency."
-                    )
-                if len(positions) != len(forecast):
-                    forecast = forecast.iloc[positions]
+                forecast_dates = forecast.index
+                if not isinstance(forecast_dates, pd.DatetimeIndex):
+                    forecast_dates = pd.date_range(start=start, periods=len(forecast), freq=self._forecast_frequency())
+                positions = forecast_dates.get_indexer(requested_dates)
+                if (positions < 0).any():
+                    raise ValueError("Prediction timestamps are not covered by the model forecast.")
+                forecast = forecast.iloc[positions]
+                forecast.index = requested_dates
         else:
             raise ValueError(
                 "X needs to be either a pandas Dataframe with dates as the first column"
@@ -780,6 +803,8 @@ class HoltWinters(StatsModelsEstimator):
 class SimpleForecaster(StatsModelsEstimator):
     """Base class for Naive Forecaster like Seasonal Naive, Naive, Seasonal Average, Average"""
 
+    _requires_ordered_history = True
+
     @classmethod
     def _search_space(cls, data: TimeSeriesDataset, task: Task, pred_horizon: int, **params):
         # A season cannot be longer than the training history; with holdout, data.train_data
@@ -973,6 +998,8 @@ class TS_SKLearn(TimeSeriesEstimator):
         else:
             raise ValueError("Unknown X type")
 
+        # Use the generated calendar and Fourier features instead of mixing raw datetimes into numeric lags.
+        self.regressors = [col for col in self.regressors if not pd.api.types.is_datetime64_any_dtype(X_train[col])]
         X_train = self._preprocess(X_train)
 
         est_params = {k: v for k, v in self.params.items() if k not in self.top_search_space().keys()}
@@ -1010,9 +1037,15 @@ class TS_SKLearn(TimeSeriesEstimator):
         if self._model is not None:
             # The horizon models consume regressors in chronological order, including recursive forecasts.
             dates = X.get(self.time_col)
+            if dates is None and isinstance(X.index, pd.DatetimeIndex):
+                dates = X.index
             order = None
-            if not self._task.is_ts_forecastpanel() and dates is not None and not dates.is_monotonic_increasing:
-                order = dates.array.argsort(kind="stable")
+            if not self._task.is_ts_forecastpanel() and dates is not None:
+                dates = pd.DatetimeIndex(pd.to_datetime(dates))
+                descending = self.frequency is not None and pd.tseries.frequencies.to_offset(self.frequency).n < 0
+                if not (dates.is_monotonic_decreasing if descending else dates.is_monotonic_increasing):
+                    order = pd.Series(dates).sort_values(ascending=not descending, kind="mergesort").index.to_numpy()
+            if order is not None:
                 request_index = X.index
                 X = X.iloc[order]
 
@@ -1021,9 +1054,12 @@ class TS_SKLearn(TimeSeriesEstimator):
             X = self._preprocess(X)
             forecast = self._model.predict(X)
             if order is not None:
-                # Restore request positions even when the caller's index has duplicate labels.
-                forecast = forecast.iloc[order.argsort()]
-                forecast.index = request_index
+                # Restore positions even when timestamps or index labels repeat.
+                if isinstance(forecast, Series):
+                    forecast = forecast.iloc[order.argsort()]
+                    forecast.index = request_index
+                else:
+                    forecast = np.asarray(forecast)[order.argsort()]
             if isinstance(forecast, Series):
                 forecast.name = self.target_names[0]
 

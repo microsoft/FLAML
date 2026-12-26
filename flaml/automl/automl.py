@@ -1071,9 +1071,18 @@ class AutoML(BaseEstimator):
         if isinstance(y_pred, np.ndarray) and y_pred.ndim > 1 and isinstance(y_pred, np.ndarray):
             y_pred = y_pred.flatten()
         if self.label_transformer:
-            return self.label_transformer.inverse_transform(Series(y_pred.astype(int)))
-        else:
-            return y_pred
+            y_pred = self.label_transformer.inverse_transform(Series(y_pred.astype(int)))
+        orig_index = getattr(original_X, "index", None)
+        if (
+            isinstance(orig_index, pd.DatetimeIndex)
+            and self._state.task.is_ts_forecast()
+            and not self._state.task.is_ts_forecastpanel()
+            and isinstance(y_pred, (Series, DataFrame))
+            and len(y_pred) == len(orig_index)
+        ):
+            y_pred = y_pred.copy()
+            y_pred.index = orig_index
+        return y_pred
 
     def predict_proba(self, X, **pred_kwargs):
         """Predict the probability of each class from features, only works for

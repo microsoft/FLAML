@@ -1,4 +1,5 @@
 import copy
+import datetime
 import logging
 import time
 from typing import List
@@ -21,6 +22,7 @@ from flaml.automl.task.task import (
 from flaml.automl.time_series.ts_data import (
     DataTransformerTS,
     TimeSeriesDataset,
+    has_datetime_feature_name_collision,
     normalize_ts_data,
 )
 
@@ -140,13 +142,16 @@ class TimeSeriesTask(Task):
             else:
                 target_names = label
 
-            if getattr(self, "time_col", None) is None:
+            time_col_inferred = getattr(self, "time_col", None) is None
+            if time_col_inferred:
+                self.time_col = None
                 if isinstance(X_train_all, pd.DataFrame):
                     assert dataframe is None, "One of dataframe and X arguments must be None"
-                    self.time_col = X_train_all.columns[0]
+                    if len(X_train_all.columns) > 0:
+                        self.time_col = X_train_all.columns[0]
                 elif dataframe is not None:
                     assert X_train_all is None, "One of dataframe and X arguments must be None"
-                    self.time_col = dataframe.columns[0]
+                    self.time_col = next((col for col in dataframe.columns if col not in target_names), None)
                 else:
                     self.time_col = "ds"
 
@@ -155,14 +160,65 @@ class TimeSeriesTask(Task):
             if X_train_all is not None:
                 assert y_train_all is not None, "If X_train_all is not None, y_train_all must also be"
                 assert dataframe is None, "If X_train_all is provided, dataframe must be None"
+                if isinstance(X_train_all, pd.DataFrame):
+                    needs_promotion = self._needs_datetime_index_promotion(
+                        X_train_all,
+                        time_col=self.time_col,
+                        is_inferred=time_col_inferred,
+                        allow_index_fallback=False,
+                    )
+                    X_train_all, y_train_all = self._align_y_to_X_and_promote(
+                        X_train_all,
+                        y_train_all,
+                        needs_promotion=needs_promotion,
+                    )
+                    if needs_promotion:
+                        X_train_all, promoted_time_col = self._promote_datetime_index_if_needed(
+                            X_train_all,
+                            time_col=self.time_col,
+                            is_inferred=time_col_inferred,
+                            allow_index_fallback=False,
+                            reserved_cols=target_names,
+                        )
+                        if promoted_time_col is not None:
+                            self.time_col = promoted_time_col
+                            if isinstance(y_train_all, (pd.DataFrame, pd.Series)):
+                                y_train_all = y_train_all.reset_index(drop=True)
+                    if not time_col_inferred and self.time_col not in X_train_all.columns:
+                        raise ValueError(
+                            f"For '{TS_FORECAST}' task, time column {self.time_col} must contain timestamp values."
+                        )
                 dataframe = TimeSeriesDataset.to_dataframe(X_train_all, y_train_all, target_names, self.time_col)
 
             elif dataframe is not None:
                 assert label is not None, "A label or list of labels must be provided."
                 assert isinstance(dataframe, pd.DataFrame), "dataframe must be a pandas DataFrame"
                 assert label in dataframe.columns, f"{label} must a column name in dataframe"
+                needs_promotion = self._needs_datetime_index_promotion(
+                    dataframe,
+                    time_col=self.time_col,
+                    is_inferred=time_col_inferred,
+                    allow_index_fallback=False,
+                )
+                if needs_promotion:
+                    dataframe, promoted_time_col = self._promote_datetime_index_if_needed(
+                        dataframe,
+                        time_col=self.time_col,
+                        is_inferred=time_col_inferred,
+                        allow_index_fallback=False,
+                        reserved_cols=target_names,
+                    )
+                    if promoted_time_col is not None:
+                        self.time_col = promoted_time_col
+                if not time_col_inferred and self.time_col not in dataframe.columns:
+                    raise ValueError(
+                        f"For '{TS_FORECAST}' task, time column {self.time_col} must contain timestamp values."
+                    )
             else:
                 raise ValueError("Must supply either X_train_all and y_train_all, or dataframe and label")
+
+            if self.time_col is None:
+                raise ValueError(f"For '{TS_FORECAST}' task, a timestamp column or DatetimeIndex is required.")
 
             dataframe = dataframe.copy()
             try:
@@ -180,6 +236,33 @@ class TimeSeriesTask(Task):
 
             if X_val is not None:
                 assert y_val is not None, "If X_val is not None, y_val must also be"
+                if isinstance(X_val, pd.DataFrame):
+                    needs_promotion_val = self._needs_datetime_index_promotion(
+                        X_val,
+                        time_col=self.time_col,
+                        is_inferred=False,
+                        allow_index_fallback=True,
+                    )
+                    X_val, y_val = self._align_y_to_X_and_promote(
+                        X_val,
+                        y_val,
+                        needs_promotion=needs_promotion_val,
+                    )
+                    if needs_promotion_val:
+                        X_val, promoted_time_col_val = self._promote_datetime_index_if_needed(
+                            X_val,
+                            time_col=self.time_col,
+                            is_inferred=False,
+                            allow_index_fallback=True,
+                            reserved_cols=target_names,
+                        )
+                        if promoted_time_col_val is not None:
+                            if isinstance(y_val, (pd.DataFrame, pd.Series)):
+                                y_val = y_val.reset_index(drop=True)
+                    if self.time_col not in X_val.columns:
+                        raise ValueError(
+                            f"For '{TS_FORECAST}' task, time column {self.time_col} must contain timestamp values."
+                        )
                 val_df = TimeSeriesDataset.to_dataframe(X_val, y_val, target_names, self.time_col)
                 val_df = val_df.copy()
                 val_df[self.time_col] = pd.to_datetime(val_df[self.time_col])
@@ -421,9 +504,11 @@ class TimeSeriesTask(Task):
                 X = pd.DataFrame(
                     dict(
                         [
-                            (transformer._str_columns[idx], X[idx])
-                            if isinstance(X[0], List)
-                            else (transformer._str_columns[idx], [X[idx]])
+                            (
+                                (transformer._str_columns[idx], X[idx])
+                                if isinstance(X[0], List)
+                                else (transformer._str_columns[idx], [X[idx]])
+                            )
                             for idx in range(len(X))
                         ]
                     )
@@ -440,10 +525,184 @@ class TimeSeriesTask(Task):
             X = transformer.transform(X)
         return X
 
+    @staticmethod
+    def _is_valid_timestamp_col(df, col):
+        """Check if col in df is a valid datetime-like column without numeric nanosecond coercion."""
+        if col is None or not isinstance(df, pd.DataFrame) or col not in df.columns:
+            return False
+        series = df[col]
+        if pd.api.types.is_datetime64_any_dtype(series):
+            return True
+        if pd.api.types.is_numeric_dtype(series) or pd.api.types.is_bool_dtype(series):
+            return False
+        non_null = series.dropna()
+        if non_null.empty:
+            return False
+        first_val = non_null.iloc[0]
+        if not isinstance(first_val, (str, datetime.date, datetime.datetime, pd.Timestamp, np.datetime64)):
+            return False
+        try:
+            import warnings
+
+            with warnings.catch_warnings():
+                warnings.simplefilter("ignore")
+                converted = pd.to_datetime(series, errors="raise")
+            return not converted.isna().all()
+        except Exception:
+            return False
+
+    @classmethod
+    def _needs_datetime_index_promotion(cls, df, time_col=None, is_inferred=False, allow_index_fallback=False):
+        """Determine whether df's DatetimeIndex needs to be promoted to a column."""
+        if not isinstance(df, pd.DataFrame) or not isinstance(df.index, pd.DatetimeIndex):
+            return False
+        if allow_index_fallback:
+            return time_col is not None and time_col not in df.columns
+        if is_inferred:
+            if time_col is not None and cls._is_valid_timestamp_col(df, time_col):
+                return False
+            return True
+        return False
+
+    @classmethod
+    def _align_y_to_X_and_promote(cls, X, y, needs_promotion=False):
+        """Align y to X before index promotion or dataset construction.
+
+        When needs_promotion is True, X's DatetimeIndex will be promoted to the time column.
+        In that case, if y also has a DatetimeIndex, validate that index labels match and
+        align y to X by label. If y has a RangeIndex (or is a Series without DatetimeIndex),
+        pair y with X positionally.
+
+        When needs_promotion is False (e.g. X already has a valid timestamp column),
+        preserve the baseline positional contract for Series (y.index = X.index).
+        For DataFrame targets, align by label if unique labels match, or raise ValueError.
+        """
+        if not isinstance(X, pd.DataFrame) or not isinstance(y, (pd.DataFrame, pd.Series)):
+            return X, y
+
+        if len(X) != len(y):
+            raise ValueError(f"Target length ({len(y)}) does not match feature length ({len(X)}).")
+
+        # When X's DatetimeIndex is being promoted to the time column:
+        if needs_promotion:
+            if isinstance(X.index, pd.DatetimeIndex) and isinstance(y.index, pd.DatetimeIndex):
+                if not y.index.equals(X.index):
+                    if not X.index.is_unique or not y.index.is_unique:
+                        raise ValueError("Duplicate index labels are not supported.")
+                    try:
+                        if not X.index.difference(y.index).empty or not y.index.difference(X.index).empty:
+                            raise ValueError("Target index labels do not match feature index labels.")
+                    except TypeError:
+                        raise ValueError("Target index labels do not match feature index labels.")
+                    y = y.reindex(X.index)
+                return X, y
+            # Positional pairing when promotion is needed and y has RangeIndex / non-DatetimeIndex
+            y = y.copy()
+            y.index = X.index
+            return X, y
+
+        # When promotion is NOT needed (e.g. X already has a timestamp column):
+        if isinstance(y, pd.Series):
+            y = y.copy()
+            y.index = X.index
+            return X, y
+        elif isinstance(y, pd.DataFrame):
+            if not y.index.equals(X.index):
+                if not X.index.is_unique or not y.index.is_unique:
+                    raise ValueError("Duplicate index labels are not supported.")
+                try:
+                    if not X.index.difference(y.index).empty or not y.index.difference(X.index).empty:
+                        raise ValueError("Target index labels do not match feature index labels.")
+                except TypeError:
+                    raise ValueError("Target index labels do not match feature index labels.")
+                y = y.reindex(X.index)
+            return X, y
+
+        return X, y
+
+    @classmethod
+    def _promote_datetime_index_if_needed(
+        cls, df, time_col=None, is_inferred=False, allow_index_fallback=False, reserved_cols=None
+    ):
+        """Promote a DatetimeIndex to a guaranteed-unique column if needed.
+
+        Args:
+            df: A pandas DataFrame.
+            time_col: The current timestamp column name (if known).
+            is_inferred: Whether time_col was inferred rather than explicitly specified.
+            allow_index_fallback: Whether to allow falling back to df.index when time_col is absent.
+            reserved_cols: Additional column names to avoid colliding with (e.g. target names).
+
+        Returns:
+            Tuple of (df_processed, promoted_col_name or None).
+        """
+        if not cls._needs_datetime_index_promotion(
+            df,
+            time_col=time_col,
+            is_inferred=is_inferred,
+            allow_index_fallback=allow_index_fallback,
+        ):
+            return df, None
+
+        if is_inferred:
+            base_name = "ds" if df.index.name is None else df.index.name
+            reserved = set(df.columns).union(reserved_cols or ())
+            datetime_cols = df.select_dtypes(include=["datetime", "datetimetz"]).columns
+            target_col = base_name
+            i = 1
+            while (
+                target_col in reserved
+                or has_datetime_feature_name_collision(target_col, reserved)
+                # Generated datetime feature names stringify their column labels.
+                or any(str(col) == str(target_col) for col in datetime_cols)
+                or any(has_datetime_feature_name_collision(col, {target_col}) for col in datetime_cols)
+            ):
+                target_col = f"{base_name}_{i}"
+                i += 1
+        else:
+            target_col = time_col
+
+        df_out = df.copy()
+        df_out.insert(0, target_col, df.index)
+        df_out = df_out.reset_index(drop=True)
+        logger.info(f"Timestamp column not found, promoted DataFrame index as '{target_col}'.")
+        return df_out, target_col
+
     def preprocess(self, X, transformer=None):
+        orig_index = getattr(X, "index", None)
+        if isinstance(X, pd.DataFrame):
+            X, _ = self._promote_datetime_index_if_needed(
+                X,
+                time_col=self.time_col,
+                is_inferred=False,
+                allow_index_fallback=True,
+                reserved_cols=self.target_names,
+            )
         if isinstance(X, (pd.DataFrame, np.ndarray, pd.Series)):
             X = normalize_ts_data(X.copy(), self.target_names, self.time_col)
-            return self._preprocess(X, transformer)
+            if (
+                isinstance(X, pd.DataFrame)
+                and self.time_col in X.columns
+                and not pd.api.types.is_datetime64_any_dtype(X[self.time_col])
+                and self._is_valid_timestamp_col(X, self.time_col)
+            ):
+                X = X.copy()
+                X[self.time_col] = pd.to_datetime(X[self.time_col])
+            X = self._preprocess(X, transformer)
+            if (
+                isinstance(X, pd.DataFrame)
+                and self.time_col in X.columns
+                and not pd.api.types.is_datetime64_any_dtype(X[self.time_col])
+                and self._is_valid_timestamp_col(X, self.time_col)
+            ):
+                X = X.copy()
+                X[self.time_col] = pd.to_datetime(X[self.time_col])
+            if orig_index is not None and isinstance(X, pd.DataFrame) and len(X) == len(orig_index):
+                if orig_index.name is not None and orig_index.name in X.columns:
+                    X.index = orig_index.rename(None)
+                else:
+                    X.index = orig_index
+            return X
         elif isinstance(X, int):
             return X
         else:

@@ -1,6 +1,7 @@
 import copy
 import datetime
 import math
+import re
 import time
 import warnings
 from dataclasses import dataclass, field
@@ -416,6 +417,17 @@ def enrich_dataframe(
     return pd.concat([df] + new_cols, axis=1, verify_integrity=True)
 
 
+def has_datetime_feature_name_collision(column, existing_columns):
+    """Check the calendar and monthly Fourier feature names for a datetime column."""
+    calendar_names = date_feature_dict(pd.Series(dtype="datetime64[ns]", name=column))
+    if not existing_columns.isdisjoint(calendar_names):
+        return True
+
+    # The estimator can configure the monthly Fourier degree.
+    monthly_pattern = re.compile(rf"{re.escape(str(column))}_(?:sin|cos)[1-9][0-9]*")
+    return any(isinstance(name, str) and monthly_pattern.fullmatch(name) for name in existing_columns)
+
+
 def enrich_dataset(
     X: TimeSeriesDataset,
     fourier_degree: int = 0,
@@ -730,6 +742,8 @@ def normalize_ts_data(X_train_all, target_names, time_col, y_train_all=None):
     if y_train_all is None:
         return X_train_all
     else:
+        if len(y_train_all) != len(X_train_all):
+            raise ValueError(f"Target length ({len(y_train_all)}) does not match feature length ({len(X_train_all)}).")
         if isinstance(y_train_all, np.ndarray):
             # TODO: will need to revisit this when doing multivariate y
             y_train_all = pd.DataFrame(
