@@ -1,6 +1,7 @@
 """Shared score eligibility and lexicographic comparison rules."""
 
 import math
+from collections import Counter
 from decimal import Decimal
 from fractions import Fraction
 from numbers import Integral, Number, Real
@@ -75,6 +76,19 @@ def _exact(x):
     except (OverflowError, TypeError, ValueError):
         pass
     return None
+
+
+def _same_metric_constraints(constraints, others):
+    """Whether both have the same constraints, in any order. The thresholds are compared exactly, like
+    the trials are checked against them: np.float32(0.1) isn't 0.1, but Fraction(1, 2) is 0.5."""
+
+    def key(constraint):
+        name, sign, threshold = constraint
+        threshold = _scalar(threshold)
+        exact = _exact(threshold)
+        return name, sign, float(threshold) if exact is None else exact  # None for an infinite one
+
+    return Counter(map(key, constraints or ())) == Counter(map(key, others or ()))
 
 
 def _difference(a, b):

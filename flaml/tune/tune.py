@@ -39,6 +39,7 @@ from ._objectives import (
     _is_valid_score,
     _lexico_best_index,
     _metric_constraint_violations,
+    _same_metric_constraints,
     _with_lexico_defaults,
 )
 from .analysis import ExperimentAnalysis as LocalExperimentAnalysis
@@ -887,8 +888,8 @@ def run(
     if metric_constraints is None:
         # Constraints configured on a supplied CFO/BlendSearch instance also apply to the analysis.
         metric_constraints = searcher_constraints
-    elif hasattr(configured_searcher, "_metric_constraints") and sorted(map(tuple, metric_constraints)) != sorted(
-        map(tuple, searcher_constraints or ())
+    elif hasattr(configured_searcher, "_metric_constraints") and not _same_metric_constraints(
+        metric_constraints, searcher_constraints
     ):
         # the searcher penalizes only its own constraints, so explicit ones must be the same
         raise ValueError(

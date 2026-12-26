@@ -1085,6 +1085,42 @@ def test_metric_constraints_must_match_search_alg():
 
 
 @pytest.mark.parametrize(
+    "constraints, others, same",
+    [
+        # np.longdouble can't be compared with a Decimal, so these can't be sorted by threshold
+        (
+            [("m", "<=", np.longdouble(1)), ("m", "<=", Decimal("0.5"))],
+            [("m", "<=", Fraction(1, 2)), ("m", "<=", 1)],
+            True,
+        ),
+        ([("m", "<=", math.inf)], [("m", "<=", Decimal("Infinity"))], True),
+        ([("m", "<=", math.inf)], [("m", "<=", 10**400)], False),
+        # equal in NumPy 2, but 0.1000000005 satisfies only the first one
+        ([("m", "<=", np.float32(0.1))], [("m", "<=", 0.1)], False),
+        ([("m", "<=", 2**53)], [("m", "<=", np.int64(2**53 + 1))], False),
+    ],
+    ids=["mixed_types", "infinite", "beyond_float", "float32", "large_int"],
+)
+def test_constraints_of_searcher_and_run_are_compared_exactly(constraints, others, same):
+    from flaml import CFO, tune
+
+    def run():
+        tune.run(
+            lambda config: {"loss": config["x"], "m": config["x"]},
+            config={"x": tune.uniform(0, 1)},
+            search_alg=CFO(metric="loss", mode="min", metric_constraints=constraints),
+            num_samples=1,
+            metric_constraints=others,
+        )
+
+    if same:
+        run()
+    else:
+        with pytest.raises(ValueError, match="differs from the metric_constraints"):
+            run()
+
+
+@pytest.mark.parametrize(
     "constraint, message",
     [
         (("loss", "=>", 0), "must be '<=' or '>='"),
