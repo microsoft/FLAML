@@ -393,26 +393,49 @@ def enrich_dataframe(
     fourier_degree: int,
     remove_constants: bool = False,
     fourier_time: bool = True,
+    input_columns=None,
+    required_columns=(),
 ) -> pd.DataFrame:
+    """Add calendar features for each datetime column of df.
+
+    input_columns are the columns given to train a model, by default those of df. A calendar feature
+    never takes the name of one: it keeps its values, and when it is missing (a regressor or label at
+    prediction time), it isn't silently replaced by calendar values. Any other column of df doesn't
+    stand in for the calendar feature of its name, but is replaced by it. required_columns are features
+    a fitted model needs: those that only the encoding used before raw calendar values produced are
+    added back, so models saved with fourier_time=False keep predicting.
+    """
     if isinstance(df, pd.Series):
         df = pd.DataFrame(df)
 
+    taken = set(df.columns if input_columns is None else input_columns)
     new_cols = []
     for col in df.columns:
         if is_datetime64_any_dtype is not None and is_datetime64_any_dtype(df[col]):
             extras = monthly_fourier_features(df[col], fourier_degree)
             extras.columns = [f"{col}_{c}" for c in extras.columns]
             extras.index = df.index
+            extras = extras[[c for c in extras.columns if c not in taken]]
+            taken.update(extras.columns)
             new_cols.append(extras)
-            date_feat = date_feature_dict_fourier(df[col]) if fourier_time else date_feature_dict(df[col])
+            calendar = date_feature_dict_fourier(df[col]) if fourier_time else date_feature_dict(df[col])
+            date_feat = {k: v for k, v in calendar.items() if k not in taken}
+            if not fourier_time:
+                # only a model saved before the calendar values were raw needs any of these
+                needed = [k for k in required_columns if k not in taken]
+                legacy = _legacy_date_feature_dict(calendar, needed)
+                date_feat.update({k: legacy[k] for k in needed if k in legacy})
             if remove_constants:
                 re_date_feat = {k: v for k, v in date_feat.items() if v.nunique(dropna=False) >= 2}
             else:
                 re_date_feat = date_feat
+            taken.update(re_date_feat)
 
             date_feat = pd.DataFrame(re_date_feat, index=df.index)
             new_cols.append(date_feat)
 
+    generated = {c for features in new_cols for c in features.columns}
+    df = df[[c for c in df.columns if c not in generated]]
     return pd.concat([df] + new_cols, axis=1, verify_integrity=True)
 
 
@@ -421,11 +444,23 @@ def enrich_dataset(
     fourier_degree: int = 0,
     remove_constants: bool = False,
     fourier_time: bool = True,
+    input_columns=None,
+    required_columns=(),
 ) -> TimeSeriesDataset:
-    new_train = enrich_dataframe(X.train_data, fourier_degree, remove_constants, fourier_time)
-    new_test = (
-        None if X.test_data is None else enrich_dataframe(X.test_data, fourier_degree, remove_constants, fourier_time)
-    )
+    """Add calendar features to both partitions, see enrich_dataframe.
+
+    By default, input_columns are the columns of both partitions, so that a feature which only one
+    of them has isn't silently a calendar feature in the other. The targets always count as input columns.
+    """
+    if input_columns is None:
+        input_columns = [*X.train_data.columns, *(() if X.test_data is None else X.test_data.columns)]
+    input_columns = [*input_columns, *X.target_names]
+
+    def enrich(df):
+        return enrich_dataframe(df, fourier_degree, remove_constants, fourier_time, input_columns, required_columns)
+
+    new_train = enrich(X.train_data)
+    new_test = None if X.test_data is None else enrich(X.test_data)
     return TimeSeriesDataset(
         train_data=new_train,
         time_col=X.time_col,
@@ -450,10 +485,30 @@ def date_feature_dict(timestamps: pd.Series) -> dict:
         f"{column}_quarter": tmp_dt.quarter,
     }
 
-    new_columns_dict = {}
-    for k, v in pre_columns_dict.items():
-        new_columns_dict.update(fourier_series(v, k))
+    # The raw calendar values, as floats: fourier_series expects values in [0, 1), and maps every
+    # integer to sin 0 and cos 1, so the integers can't go through it. Floats keep the columns in
+    # TimeSeriesDataset.time_varying_known_reals, which TCN uses as its features; integer columns
+    # would become categoricals instead.
+    return {k: v.astype(float) for k, v in pre_columns_dict.items()}
 
+
+def _legacy_generated_columns(column, fourier_degree: int) -> set:
+    """Names of the features enrichment added for a datetime column before it kept raw calendar values:
+    the monthly Fourier features and the sin and cos of each calendar value, with either encoding."""
+    timestamps = pd.Series(pd.DatetimeIndex([]), name=column)
+    names = {f"{column}_{c}" for c in monthly_fourier_features(timestamps, fourier_degree).columns}
+    names.update(_legacy_date_feature_dict(date_feature_dict(timestamps)))
+    return names
+
+
+def _legacy_date_feature_dict(calendar: dict, needed=None) -> dict:
+    # what date_feature_dict returned before it kept the raw values: fourier_series of the integer
+    # calendar values (sin and cos of whole turns), which models saved then still ask for by name.
+    # Computes only the pairs of which needed has a name, by default all of them
+    new_columns_dict = {}
+    for k, v in calendar.items():
+        if needed is None or f"{k}_sin" in needed or f"{k}_cos" in needed:
+            new_columns_dict.update(fourier_series(v, k))
     return new_columns_dict
 
 
