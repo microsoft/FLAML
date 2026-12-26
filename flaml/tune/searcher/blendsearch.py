@@ -24,7 +24,12 @@ except (ImportError, AssertionError):
 import logging
 
 from .. import INCUMBENT_RESULT
-from .._objectives import _lexico_best_index, _with_lexico_defaults
+from .._objectives import (
+    _check_metric_constraints,
+    _lexico_best_index,
+    _metric_constraint_violations,
+    _with_lexico_defaults,
+)
 from ..result import TIME_TOTAL_S
 from ..space import add_cost_to_space, define_by_run_func, indexof, normalize
 from ..trial import flatten_dict, unflatten_dict
@@ -36,11 +41,19 @@ PENALTY = 1e10  # penalty term for constraints
 logger = logging.getLogger(__name__)
 
 
+class _PlaceholderCost(float):
+    """The cost assumed for a result that doesn't report one. It isn't a value for the metric constraints."""
+
+
 class BlendSearch(Searcher):
     """class for BlendSearch algorithm."""
 
     lagrange = "_lagrange"  # suffix for lagrange-modified metric
     LocalSearch = FLOW2
+    # the trial being completed from a reward alone, see _complete_from_reward
+    _reward_only_trial = None
+    # metric constraints already warned about as missing from a result
+    _unreported_metric_constraints = frozenset()
 
     def __init__(
         self,
@@ -90,6 +103,10 @@ class BlendSearch(Searcher):
                 as a list so the optimiser can be told the results without
                 needing to re-compute the trial. Must be the same or shorter length than
                 points_to_evaluate. When provided, `mode` must be specified.
+                With metric_constraints, these points can start a local search, but they only
+                count as satisfying the constraints if every constraint is on the metric itself,
+                since a reward has no other values. The search starts from the best reward that
+                satisfies the constraints on the metric, or violates them the least if none does.
             time_budget_s: int or float | Time budget in seconds.
             num_samples: int | The number of configs to try. -1 means no limit on the
                 number of configs to try.
@@ -110,7 +127,10 @@ class BlendSearch(Searcher):
                 needed for a config.
                 It is used to skip configs which do not fit in memory.
             metric_constraints: A list of metric constraints to be satisfied.
-                E.g., `['precision', '>=', 0.9]`. The sign can be ">=" or "<=".
+                E.g., `[("precision", ">=", 0.9)]`. The sign can be ">=" or "<=".
+                A nested metric is named by its keys joined with "/", e.g., "val/precision".
+                A trial that reports NaN for a constrained metric, or no numeric value for it,
+                is treated as violating the constraint.
             seed: An integer of the random seed.
             cost_attr: None or str to specify the attribute to evaluate the cost of different trials.
                 Default is "auto", which means that we will automatically choose the cost attribute to use (depending
@@ -176,17 +196,33 @@ class BlendSearch(Searcher):
             )
         if evaluated_rewards:
             assert mode, "mode must be specified when evaluted_rewards is provided."
+            num_points = len(points_to_evaluate or ())
+            if len(evaluated_rewards) > num_points:
+                raise ValueError(
+                    f"evaluated_rewards has more rewards ({len(evaluated_rewards)}) "
+                    f"than points_to_evaluate has points ({num_points})."
+                )
             self._points_to_evaluate = []
             self._evaluated_rewards = []
-            n = len(evaluated_rewards)
-            self._evaluated_points = points_to_evaluate[:n]
-            new_points_to_evaluate = points_to_evaluate[n:]
+            new_points_to_evaluate = points_to_evaluate[len(evaluated_rewards) :]
             self._all_rewards = evaluated_rewards
-            best = max(evaluated_rewards) if mode == "max" else min(evaluated_rewards)
+            # a point without a finite reward failed, so it is no start point, whatever the constraints say. The
+            # global search doesn't get it either: Optuna rejects a NaN, and takes an infinite reward for a result
+            evaluated = [(p, r) for p, r in zip(points_to_evaluate, evaluated_rewards) if FLOW2._valid_objective(r)]
+            self._evaluated_points = [p for p, _ in evaluated]
+            evaluated_rewards = [r for _, r in evaluated]
+            # how much each reward violates the constraints on the metric itself; it can't show the other ones
+            violations = [
+                sum(max(v or 0, 0) for v in _metric_constraint_violations({metric: r}, metric_constraints or ()))
+                for _, r in evaluated
+            ]
+            # the best reward that satisfies them, or that violates them the least if none does
+            smallest = min(violations, default=None)
+            candidates = [r for (_, r), violation in zip(evaluated, violations) if violation == smallest]
+            best = (max if mode == "max" else min)(candidates, default=None)
             # only keep the best points as start points
-            for i, r in enumerate(evaluated_rewards):
+            for p, r in evaluated:
                 if r == best:
-                    p = points_to_evaluate[i]
                     self._points_to_evaluate.append(p)
                     self._evaluated_rewards.append(r)
             self._points_to_evaluate.extend(new_points_to_evaluate)
@@ -196,8 +232,8 @@ class BlendSearch(Searcher):
             self._evaluated_rewards = evaluated_rewards or []
         self._config_constraints = config_constraints
         self._metric_constraints = metric_constraints
+        _check_metric_constraints(metric_constraints)
         if metric_constraints:
-            assert all(x[1] in ["<=", ">="] for x in metric_constraints), "sign of metric constraints must be <= or >=."
             # metric modified by lagrange
             metric += self.lagrange
         self._cat_hp_cost = cat_hp_cost or {}
@@ -359,7 +395,13 @@ class BlendSearch(Searcher):
                 if self._input_cost_attr == "auto" and self._time_budget_s:
                     self.cost_attr = self._ls.cost_attr = TIME_TOTAL_S
             if "metric_target" in spec:
-                self._metric_target = spec.get("metric_target")
+                metric_target = spec.get("metric_target")
+                # a bare target, like the best loss of AutoML, doesn't tell whether it satisfies the constraints,
+                # unless it is the one that a result has already set and verified
+                verified = getattr(self, "_metric_target_unverified", None) is False
+                if not verified or metric_target != self._metric_target:
+                    self._metric_target_unverified = bool(self._metric_constraints)
+                self._metric_target = metric_target
             num_samples = spec.get("num_samples")
             if num_samples is not None:
                 self._num_samples = (
@@ -388,6 +430,9 @@ class BlendSearch(Searcher):
         self._is_ls_ever_converged = False
         self._subspace = {}  # the subspace for each trial id
         self._metric_target = np.inf * self._ls.metric_op
+        # whether the target comes from a result that isn't known to satisfy the metric constraints: one that
+        # violates them, or only a reward, without a value for each of them; None before any result
+        self._metric_target_unverified = None
         self._search_thread_pool = {
             # id: int -> thread: SearchThread
             0: SearchThread(self._ls.mode, self._gs, self.cost_attr, self._eps)
@@ -478,6 +523,15 @@ class BlendSearch(Searcher):
     def metric_target(self):
         return self._metric_target
 
+    def _improves_metric_target(self, objective, unverified):
+        """Whether a result improves the target: a result known to satisfy the metric constraints goes
+        before one that violates them or has no value for one, then the better penalized objective wins."""
+        target_unverified = getattr(self, "_metric_target_unverified", None)
+        if target_unverified is not None and unverified != target_unverified:
+            return target_unverified
+        # compared directly in the direction of the mode, without subtracting the float inf placeholder
+        return objective > self._metric_target if self._ls.metric_op < 0 else objective < self._metric_target
+
     @property
     def is_ls_ever_converged(self):
         return self._is_ls_ever_converged
@@ -514,26 +568,55 @@ class BlendSearch(Searcher):
         if (error or not result) and reserved_signature is not None and not self._result.get(reserved_signature):
             self._result.pop(reserved_signature, None)
         metric_constraint_satisfied = True
+        # whether the result has only a reward and doesn't show if each metric constraint holds
+        metric_constraint_unknown = False
         if result and not error and self._metric_constraints and FLOW2._valid_objective(result.get(self._metric)):
             # account for metric constraints if any
             objective = result[self._metric]
-            for i, constraint in enumerate(self._metric_constraints):
-                metric_constraint, sign, threshold = constraint
-                value = result.get(metric_constraint)
-                if value:
-                    sign_op = 1 if sign == "<=" else -1
-                    violation = (value - threshold) * sign_op
-                    if violation > 0:
-                        # add penalty term to the metric
-                        objective += self._metric_constraint_penalty[i] * violation * self._ls.metric_op
-                        metric_constraint_satisfied = False
+            # the largest penalty term, for a missing or infinite value. It is the same for every trial,
+            # so a trial with a worse objective and a larger violation never scores better, and it keeps
+            # the penalized objective finite. A violating trial can then still score better than a
+            # feasible one when its objective is far better; _metric_target prefers the feasible one
+            cap = self.penalty**2
+            reported = {key: value for key, value in result.items() if not isinstance(value, _PlaceholderCost)}
+            violations = _metric_constraint_violations(reported, self._metric_constraints)
+            for i, violation in enumerate(violations):
+                if violation is None:
+                    if trial_id == self._reward_only_trial:
+                        # the result can still start a local search
+                        metric_constraint_unknown = True
+                        continue
+                    name = self._metric_constraints[i][0]
+                    if name not in self._unreported_metric_constraints:
+                        logger.warning(
+                            f"Trial result has no numeric value for {name!r} in metric constraints; "
+                            "treating it as violated."
+                        )
+                        self._unreported_metric_constraints |= {name}
+                    violation = np.inf
+                if violation > 0:
+                    if np.isfinite(violation):
+                        # add penalty term to the metric; it grows with the violation but never
+                        # exceeds the term for a missing or infinite value, also when the product overflows
+                        term = self._metric_constraint_penalty[i] * violation
+                        if term <= cap:
+                            # this form keeps a tiny term, for which cap / term would overflow
+                            objective += term / (1 + term / cap) * self._ls.metric_op
+                        else:
+                            objective += cap / (1 + cap / term) * self._ls.metric_op
                         if self._metric_constraint_penalty[i] < self.penalty:
                             self._metric_constraint_penalty[i] += violation
+                    else:
+                        # a missing, NaN or infinite value adds a fixed large term, which keeps the
+                        # penalized objective finite, so the global search still learns from the trial
+                        objective += cap * self._ls.metric_op
+                    metric_constraint_satisfied = False
             result[self._metric + self.lagrange] = objective
-            if metric_constraint_satisfied and not self._metric_constraint_satisfied:
-                # found a feasible point
-                self._metric_constraint_penalty = [1 for _ in self._metric_constraints]
-            self._metric_constraint_satisfied |= metric_constraint_satisfied
+            if metric_constraint_satisfied and not metric_constraint_unknown:
+                if not self._metric_constraint_satisfied:
+                    # found a feasible point
+                    self._metric_constraint_penalty = [1 for _ in self._metric_constraints]
+                self._metric_constraint_satisfied = True
         thread_id = self._trial_proposed_by.get(trial_id)
         if thread_id in self._search_thread_pool:
             self._search_thread_pool[thread_id].on_trial_complete(trial_id, result, error)
@@ -551,8 +634,11 @@ class BlendSearch(Searcher):
                 # update target metric if improved
                 objective = result.get(self._ls.metric)
                 valid_result = self._valid_result(result)
-                if valid_result and (objective - self._metric_target) * self._ls.metric_op < 0:
+                # an unverified result guides the search until one is known to satisfy the constraints
+                unverified = metric_constraint_unknown or not metric_constraint_satisfied
+                if valid_result and self._improves_metric_target(objective, unverified):
                     self._metric_target = objective
+                    self._metric_target_unverified = unverified
                     if self._ls.resource:
                         self._best_resource = config[self._ls.resource_attr]
                 if thread_id:
@@ -594,6 +680,18 @@ class BlendSearch(Searcher):
             self._candidate_start_points and trial_id in self._candidate_start_points
         ):
             del self._subspace[trial_id]
+
+    def _complete_from_reward(self, trial_id: str, result: Dict):
+        """Complete a trial whose result has only the reward, e.g., from evaluated_rewards.
+
+        The reward can only show whether a metric constraint on the metric itself holds. With any other
+        constraint, the result can start a local search but doesn't count as satisfying the constraints.
+        """
+        self._reward_only_trial = trial_id
+        try:
+            self.on_trial_complete(trial_id, result)
+        finally:
+            self._reward_only_trial = None
 
     def _create_thread(self, config, result, space):
         if self.lexico_objectives is None:
@@ -876,9 +974,10 @@ class BlendSearch(Searcher):
             self._search_thread_pool[0].running += 1
             self._subspace[trial_id] = space
             if reward is not None:
-                result = {self._metric: reward, self.cost_attr: 1, "config": config}
+                # the reward goes last, as the metric can be the cost itself
+                result = {self.cost_attr: _PlaceholderCost(1), self._metric: reward, "config": config}
                 # result = self._result[config_signature]
-                self.on_trial_complete(trial_id, result)
+                self._complete_from_reward(trial_id, result)
                 return
         if self._use_incumbent_result_in_evaluation:
             if self._trial_proposed_by[trial_id] > 0:
@@ -1087,15 +1186,22 @@ class BlendSearchTuner(BlendSearch, NNITuner):
             parameters: object created by `generate_parameters()`.
             value: final metrics of the trial, including default metric.
         """
+        reported = value if isinstance(value, dict) else {}
         result = {
+            # other reported metrics, e.g., for metric constraints
+            **reported,
             "config": parameters,
-            self._metric: extract_scalar_reward(value),
-            self.cost_attr: 1 if isinstance(value, float) else value.get(self.cost_attr, value.get("sequence", 1)),
             # if nni does not report training cost,
             # using sequence as an approximation.
             # if no sequence, using a constant 1
+            self.cost_attr: reported.get(self.cost_attr, _PlaceholderCost(reported.get("sequence", 1))),
+            # the reward goes last, as the metric can be the cost itself
+            self._metric: extract_scalar_reward(value),
         }
-        self.on_trial_complete(str(parameter_id), result)
+        if isinstance(value, dict):
+            self.on_trial_complete(str(parameter_id), result)
+        else:
+            self._complete_from_reward(str(parameter_id), result)
 
     ...
 

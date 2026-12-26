@@ -161,6 +161,46 @@ def test_metric_constraints_custom():
         print(analysis.trials[-1])
 
 
+def test_metric_constraints_on_metrics_to_log():
+    # AutoML reports the metrics_to_log of a custom metric under "metric_for_logging"
+    from sklearn.datasets import make_classification
+    from sklearn.metrics import log_loss
+
+    X, y = make_classification(n_samples=300, n_features=10, random_state=0)
+    n_trees = []
+
+    def metric(X_val, y_val, estimator, labels, X_train, y_train, *args):
+        n_trees.append(estimator.params["n_estimators"])
+        return log_loss(y_val, estimator.predict_proba(X_val), labels=labels), {"n_trees": n_trees[-1]}
+
+    def search(metric_constraints):
+        n_trees.clear()
+        automl = AutoML()
+        automl.fit(
+            X,
+            y,
+            task="classification",
+            metric=metric,
+            estimator_list=["lgbm"],
+            eval_method="holdout",
+            max_iter=10,
+            n_jobs=1,
+            seed=1,
+            verbose=0,
+            metric_constraints=metric_constraints,
+            keep_search_state=True,
+        )
+        return automl._search_states["lgbm"].search_alg.searcher, list(n_trees)
+
+    _, unconstrained = search([])
+    # a constraint that every trial satisfies leaves the search as it was
+    assert search([("n_trees", ">=", 1)])[1] == unconstrained
+    # the low-cost start has too few trees, later trials have enough
+    searcher, trials = search([("n_trees", ">=", 5)])
+    assert trials[0] < 5 <= max(trials)
+    assert searcher._metric_constraint_satisfied
+
+
 def test_pred_time_limit_does_not_change_metric_constraints():
     from sklearn.datasets import make_classification
 

@@ -121,6 +121,10 @@ class ExperimentAnalysis:
                 values are disregarded and these trials are never selected as
                 the best trial.
         """
+        return self._best_trial_among(self.trials, metric, mode, scope, filter_nan_and_inf)
+
+    def _best_trial_among(self, trials, metric, mode, scope, filter_nan_and_inf, warn=True):
+        """Return the best of ``trials``; see ``get_best_trial``. Warns if ``warn`` and none is found."""
         metric = self._validate_metric(metric)
         mode = self._validate_mode(mode)
         if scope not in ["all", "last", "avg", "last-5-avg", "last-10-avg"]:
@@ -133,7 +137,7 @@ class ExperimentAnalysis:
             )
         best_trial = None
         best_metric_score = None
-        for trial in self.trials:
+        for trial in trials:
             if getattr(trial, "status", None) == Trial.ERROR:
                 continue
             if scope == "last":
@@ -159,7 +163,7 @@ class ExperimentAnalysis:
             elif (mode == "min") and (best_metric_score > metric_score):
                 best_metric_score = metric_score
                 best_trial = trial
-        if not best_trial:
+        if not best_trial and warn:
             logger.warning("Could not find best trial. Did you pass the correct `metric` " "parameter?")
         return best_trial
 
