@@ -32,6 +32,8 @@ def flamlize_estimator(super_class, name: str, task: str, alternatives=None):
     To pickle the estimators, assign the returned class at the top level of the module that calls
     this function, to a variable with the same name as `super_class`. To load them from another
     script, make that call in an importable module rather than in `__main__`.
+    When using `cloudpickle` to send the estimators to workers, make sure the module can be imported
+    there, or call `cloudpickle.register_pickle_by_value(module)` before saving.
     """
 
     class EstimatorClass(super_class):
