@@ -1,3 +1,4 @@
+import sys
 from functools import wraps
 
 from flaml.automl._lightgbm_compat import patch_lightgbm_sklearn_validation
@@ -27,6 +28,12 @@ def flamlize_estimator(super_class, name: str, task: str, alternatives=None):
         alternatives: (Optional) a list for alternative estimator names. For example,
             ```[("max_depth", 0, "xgboost")]``` means if the "max_depth" is set to 0
             in the constructor, then look for the learned defaults for estimator "xgboost".
+
+    To pickle the estimators, assign the returned class at the top level of the module that calls
+    this function, to a variable with the same name as `super_class`. To load them from another
+    script, make that call in an importable module rather than in `__main__`.
+    When using `cloudpickle` to send the estimators to workers, make sure the module can be imported
+    there, or call `cloudpickle.register_pickle_by_value(module)` before saving.
     """
 
     class EstimatorClass(super_class):
@@ -169,7 +176,12 @@ def flamlize_estimator(super_class, name: str, task: str, alternatives=None):
                 return y_pred
 
     EstimatorClass.__doc__ += " " + super_class.__doc__
-    EstimatorClass.__name__ = super_class.__name__
+    EstimatorClass.__name__ = EstimatorClass.__qualname__ = super_class.__name__
+    # pickle looks up the class by name in the module that calls this function, as for namedtuple
+    try:
+        EstimatorClass.__module__ = sys._getframe(1).f_globals.get("__name__", __name__)
+    except (AttributeError, ValueError):  # no Python caller frame
+        pass
     return EstimatorClass
 
 
