@@ -202,6 +202,12 @@ def test_nanosecond_span_and_index_overflow_are_lossless():
     assert result["time_idx"].dtype == object
 
 
+def test_wide_nanosecond_span_uses_calendar_day_coordinates():
+    dates = pd.DatetimeIndex(["1700-01-01", "1900-02-02", "2100-01-05"], dtype="datetime64[ns]")
+    result = add_time_idx_col(pd.DataFrame({"ds": dates}))
+    assert result["time_idx"].tolist() == [0, 73080, 146101]
+
+
 @pytest.mark.parametrize("frequency", ["MS", "BMS", "BYS", "BYE"])
 def test_regular_calendar_frequencies_follow_public_step_indexing(frequency):
     dates = pd.date_range("2020-01-01", periods=8, freq=frequency)
