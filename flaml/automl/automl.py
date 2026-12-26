@@ -254,6 +254,12 @@ def size(learner_classes: dict, config: dict, *, resampling=False) -> float:
 BINARY_ONLY_METRICS = ("roc_auc", "roc_auc_weighted", "ap", "f1")
 
 
+def _keep_own_gpu_request(merged: dict, own: dict):
+    """A learner's own ``gpu_per_trial``, including 0, is more specific than the global one."""
+    if "gpu_per_trial" in own:
+        merged["gpu_per_trial"] = own["gpu_per_trial"]
+
+
 class AutoML(BaseEstimator):
     """The AutoML class.
     Example:
@@ -1335,6 +1341,8 @@ class AutoML(BaseEstimator):
                         arima, sarimax) use their built-in forecasting capabilities. You do NOT need
                         to manually create lagged features of the target variable.
                     gpu_per_trial: float, default = 0 | A float of the number of gpus per trial.
+                        If not set, XGBoost trains on CPU and TemporalFusionTransformer keeps
+                        Lightning's default, which uses a GPU if there is one; 0 selects the CPU.
                         FLAML consumes it for its own estimators and never forwards it to the
                         underlying library. It enables GPU training in XGBoostEstimator and
                         XGBoostSklearnEstimator (including xgb_limitdepth) when a usable CUDA GPU is
@@ -1435,6 +1443,7 @@ class AutoML(BaseEstimator):
                 this_estimator_kwargs.copy()
             )  # make another shallow copy of the value (a dict obj), so user's fit_kwargs_by_estimator won't be updated
             this_estimator_kwargs.update(self._state.fit_kwargs)
+            _keep_own_gpu_request(this_estimator_kwargs, self._state.fit_kwargs_by_estimator[best_estimator])
             self._state.fit_kwargs_by_estimator[best_estimator] = this_estimator_kwargs
         else:
             self._state.fit_kwargs_by_estimator[best_estimator] = self._state.fit_kwargs
@@ -2527,6 +2536,8 @@ class AutoML(BaseEstimator):
                         arima, sarimax) use their built-in forecasting capabilities. You do NOT need
                         to manually create lagged features of the target variable.
                     gpu_per_trial: float, default = 0 | A float of the number of gpus per trial.
+                        If not set, XGBoost trains on CPU and TemporalFusionTransformer keeps
+                        Lightning's default, which uses a GPU if there is one; 0 selects the CPU.
                         FLAML consumes it for its own estimators and never forwards it to the
                         underlying library. It enables GPU training in XGBoostEstimator and
                         XGBoostSklearnEstimator (including xgb_limitdepth) when a usable CUDA GPU is
@@ -3027,6 +3038,7 @@ class AutoML(BaseEstimator):
                 this_estimator_kwargs.update(
                     self._state.fit_kwargs
                 )  # update the shallow copy of fit_kwargs to fit_kwargs_by_estimator
+                _keep_own_gpu_request(this_estimator_kwargs, self._state.fit_kwargs_by_estimator[estimator_name])
                 self._state.fit_kwargs_by_estimator[
                     estimator_name
                 ] = this_estimator_kwargs  # set self._state.fit_kwargs_by_estimator[estimator_name] to the update, so only self._state.fit_kwargs_by_estimator will be updated

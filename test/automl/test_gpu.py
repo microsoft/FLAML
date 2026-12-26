@@ -8,6 +8,7 @@ import types
 from types import SimpleNamespace
 
 import numpy as np
+import pandas as pd
 import pytest
 from scipy.sparse import csr_matrix
 from sklearn.base import clone
@@ -1140,13 +1141,19 @@ def test_a_cpu_failure_after_the_retry_is_reported(monkeypatch):
     """If the CPU attempt fails too, that error is the one the caller sees."""
     h = Harness(monkeypatch, "sklearn", fail=XGBoostError("XGBoost is not compiled with CUDA support."))
 
+    attempts = []
+
     class Broken(h.backend):
         def fit(self, X, y, **kwargs):
+            attempts.append(None)
+            if len(attempts) == 1:
+                raise XGBoostError("XGBoost is not compiled with CUDA support.")
             raise ValueError("the data are bad")
 
     h.est.estimator_class = Broken
     with pytest.raises(ValueError, match="the data are bad"):
         h.fit(monkeypatch, 1, cuda=True)
+    assert len(attempts) == 2
 
 
 @pytest.mark.skipif(
@@ -1399,3 +1406,91 @@ def test_ray_address_local_is_judged_by_this_machine(monkeypatch):
     monkeypatch.setattr(gpu, "cuda_device_count", lambda: 0)
     ray = SimpleNamespace(is_initialized=lambda: False)
     assert gpu.effective_gpu_reservation(1, ray) == 0
+
+
+@pytest.mark.parametrize("global_gpu, own", [(1, 0), (0, 1)])
+def test_a_learners_own_gpu_request_wins(monkeypatch, data, global_gpu, own):
+    X, y = data
+    requests = []
+    original = flaml_model.BaseEstimator._apply_gpu_params
+
+    def spy(self, kwargs):
+        requests.append(kwargs.get("gpu_per_trial"))
+        return original(self, kwargs)
+
+    monkeypatch.setattr(flaml_model.BaseEstimator, "_apply_gpu_params", spy)
+    monkeypatch.setattr(flaml_model, "cuda_available", lambda: False)
+    automl = AutoML()
+    settings = {"xgboost": {"gpu_per_trial": own}}
+    automl.fit(
+        X,
+        y,
+        task="classification",
+        estimator_list=["xgboost"],
+        max_iter=2,
+        verbose=0,
+        gpu_per_trial=global_gpu,
+        fit_kwargs_by_estimator=settings,
+    )
+    assert requests and set(requests) == {own}
+    assert settings == {"xgboost": {"gpu_per_trial": own}}
+
+
+@pytest.mark.parametrize("version", ["1.7.6", "2.1.4"])
+def test_cpu_retry_ignores_the_callers_gpu_id(monkeypatch, version):
+    monkeypatch.setattr(flaml_model, "xgboost_version", version)
+    monkeypatch.setattr(flaml_model, "cuda_available", lambda: True)
+    seen = []
+
+    class Flaky(XGBoostSklearnEstimator):
+        __module__ = "flaml.test_only"
+
+        def fit(self, X_train, y_train, budget=None, **kwargs):
+            seen.append(dict(self.params))
+            if len(seen) == 1:
+                raise XGBoostError("CUDA error: out of memory")
+            return 0.0
+
+    estimator = Flaky(task="binary", n_estimators=4, gpu_id=0)
+    estimator.fit(None, None, gpu_per_trial=1)
+    assert "gpu_id" not in seen[1] and seen[1].get("device") in (None, "cpu")
+    assert seen[1]["tree_method"] != "gpu_hist"
+    assert estimator.params["gpu_id"] == 0  # the caller's setting is back afterwards
+
+
+def test_custom_learner_gets_the_remembered_request():
+    seen = []
+
+    class Custom(flaml_model.BaseEstimator):
+        def fit(self, X_train, y_train, **kwargs):
+            seen.append(kwargs.get("gpu_per_trial"))
+            return 0.0
+
+    clone(Custom(task="binary")._with_gpu_request(1)).fit(None, None)
+    Custom(task="binary").fit(None, None)
+    assert seen == [1, None]
+
+
+@pytest.mark.parametrize("learner", ["xgboost", "xgb_limitdepth"])
+def test_forecasting_passes_the_request_on(monkeypatch, learner):
+    requests = []
+    original = flaml_model.BaseEstimator._apply_gpu_params
+
+    def spy(self, kwargs):
+        requests.append((type(self).__name__, kwargs.get("gpu_per_trial")))
+        return original(self, kwargs)
+
+    monkeypatch.setattr(flaml_model.BaseEstimator, "_apply_gpu_params", spy)
+    monkeypatch.setattr(flaml_model, "cuda_available", lambda: False)
+    frame = pd.DataFrame({"ds": pd.date_range("2020-01-01", periods=80), "y": np.arange(80.0)})
+    AutoML().fit(
+        dataframe=frame,
+        label="y",
+        period=3,
+        task="ts_forecast",
+        estimator_list=[learner],
+        max_iter=2,
+        gpu_per_trial=1,
+        verbose=0,
+    )
+    assert any(name.startswith("XGBoost") and gpu_request == 1 for name, gpu_request in requests)

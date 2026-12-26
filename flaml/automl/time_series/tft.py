@@ -182,6 +182,8 @@ class TemporalFusionTransformerEstimator(TimeSeriesEstimator):
         default_trainer_kwargs.update(
             trainer_gpu_kwargs(kwargs.get("gpu_per_trial"), trainer_sig_params, torch.cuda.is_available())
         )
+        requested = kwargs.get("gpu_per_trial")
+        self._predict_on_cpu = requested is not None and not requested
         trainer = pl.Trainer(
             **default_trainer_kwargs,
         )
@@ -334,7 +336,14 @@ class TemporalFusionTransformerEstimator(TimeSeriesEstimator):
             requested = decoder.iloc[np.concatenate([positions for positions, _ in groups])]
             subset = data.iloc[np.concatenate([positions for _, positions in groups])]
             prediction_data = self._prediction_dataset(subset, int(horizon))
-            result = self._model.predict(prediction_data, return_index=True)
+            cpu = {}
+            # pytorch-forecasting builds its own Trainer to predict, which would pick a GPU by itself
+            if (
+                getattr(self, "_predict_on_cpu", False)
+                and "trainer_kwargs" in inspect.signature(self._model.predict).parameters
+            ):
+                cpu = {"trainer_kwargs": {"accelerator": "cpu"}}
+            result = self._model.predict(prediction_data, return_index=True, **cpu)
             values, index = (result.output, result.index) if hasattr(result, "output") else result[:2]
             values = values.detach().cpu().numpy() if hasattr(values, "detach") else values
             if len(values) != len(index):

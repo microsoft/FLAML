@@ -182,6 +182,7 @@ def _consume_gpu_per_trial(fit):
             self._restore_gpu_params()
             self.params.clear()
             self.params.update(before)
+            self._select_cpu()  # the caller's own parameters may point at the GPU
             # the failed attempt counts: retry with what is left of the budget and report the total time
             spent = time.time() - start
             budget = args[2] if len(args) > 2 else kwargs.get("budget")
@@ -191,13 +192,34 @@ def _consume_gpu_per_trial(fit):
                     args = (*args[:2], remaining, *args[3:])
                 else:
                     kwargs["budget"] = remaining
-            train_time = fit(self, *args, **kwargs)
+            try:
+                train_time = fit(self, *args, **kwargs)
+            finally:
+                self.params.clear()
+                self.params.update(before)
             return train_time + spent if isinstance(train_time, (int, float)) else train_time
         finally:
             self._restore_gpu_params()
             self._gpu_fit_active = False
 
     wrapper._gpu_wrapped = True
+    return wrapper
+
+
+def _forward_gpu_per_trial(fit):
+    """For a ``fit`` defined outside FLAML: only hand it the remembered ``gpu_per_trial``, which sklearn's stacking
+    does not pass. Nothing else is changed."""
+    parameters = inspect.signature(fit).parameters.values()
+    if not any(p.name == "gpu_per_trial" or p.kind == p.VAR_KEYWORD for p in parameters):
+        return fit
+
+    @wraps(fit)
+    def wrapper(self, *args, **kwargs):
+        default = getattr(self, "_gpu_per_trial_default", None)
+        if "gpu_per_trial" not in kwargs and default is not None and not self.__dict__.get("_gpu_fit_active"):
+            kwargs["gpu_per_trial"] = default
+        return fit(self, *args, **kwargs)
+
     return wrapper
 
 
@@ -230,6 +252,8 @@ class BaseEstimator(sklearn.base.ClassifierMixin, sklearn.base.BaseEstimator):
         # ``super().fit`` into) ``BaseEstimator.fit``, which is wrapped as well.
         if fit is not None and cls.__module__.startswith("flaml.") and not getattr(fit, "_gpu_wrapped", False):
             cls.fit = _consume_gpu_per_trial(fit)
+        elif fit is not None and not cls.__module__.startswith("flaml."):
+            cls.fit = _forward_gpu_per_trial(fit)
 
     def __init__(self, task="binary", **config):
         """Constructor.
@@ -397,6 +421,9 @@ class BaseEstimator(sklearn.base.ClassifierMixin, sklearn.base.BaseEstimator):
         """Whether ``exc``, raised while training with GPU parameters, means that the GPU cannot be used. If
         so the fit is retried on the CPU. Unrelated errors must return ``False`` so that they propagate."""
         return False
+
+    def _select_cpu(self):
+        """Change ``self.params`` so that the retry after a GPU failure cannot use the GPU."""
 
     def _with_gpu_request(self, gpu_per_trial):
         """A shallow copy that remembers a GPU request. Its clones keep it, which is how an ensemble's members
@@ -1932,9 +1959,24 @@ def _xgboost_gpu_params(gpu_per_trial) -> dict:
     return {"tree_method": "gpu_hist"}
 
 
+def _xgboost_select_cpu(params):
+    """Remove every XGBoost setting that selects a GPU."""
+    had_gpu_id = params.pop("gpu_id", None) is not None
+    if str(params.get("tree_method")).startswith("gpu_"):
+        params["tree_method"] = "hist"
+    if str(params.get("predictor")).startswith("gpu"):
+        params.pop("predictor")
+    if version_tuple(xgboost_version) >= (2,) and (had_gpu_id or "device" in params):
+        params["device"] = "cpu"
+
+
 def _xgboost_params_for_fit(self, gpu_per_trial) -> dict:
     gpu_params = self.gpu_params(gpu_per_trial)  # not the module helper: subclasses may override this
     gpu_id = self.params.get("gpu_id")
+    if not gpu_params and gpu_marked_unusable("xgboost") and gpu_id is not None:
+        cpu = dict(self.params)
+        _xgboost_select_cpu(cpu)
+        return {**{k: v for k, v in cpu.items() if self.params.get(k) != v}, "gpu_id": _DROP_PARAM}
     if str(gpu_id) == "-1" and gpu_params.get("tree_method") == "gpu_hist":
         return {}  # xgboost < 2: the user asked for the CPU
     if gpu_params.get("device") == "cuda" and gpu_id is not None and self.params.get("device") is None:
@@ -1954,6 +1996,10 @@ _XGBOOST_GPU_PERMANENT_ERROR = re.compile(
     r"not compiled with (cuda|gpu)|no visible gpu|no cuda-capable device|CUDA_ERROR_NO_DEVICE|Invalid Input: 'gpu_hist'",
     re.IGNORECASE,
 )
+
+
+def _xgboost_select_cpu_params(self):
+    _xgboost_select_cpu(self.params)
 
 
 def _xgboost_recover_from_gpu_failure(self, exc) -> bool:
@@ -1976,6 +2022,7 @@ class XGBoostEstimator(SKLearnEstimator):
     _GPU_INCOMPATIBLE = _XGBOOST_GPU_INCOMPATIBLE
     _gpu_params_for_fit = _xgboost_params_for_fit
     _recover_from_gpu_failure = _xgboost_recover_from_gpu_failure
+    _select_cpu = _xgboost_select_cpu_params
 
     @classmethod
     def gpu_params(cls, gpu_per_trial) -> dict:
@@ -2132,6 +2179,7 @@ class XGBoostSklearnEstimator(SKLearnEstimator, LGBMEstimator):
     _GPU_INCOMPATIBLE = _XGBOOST_GPU_INCOMPATIBLE
     _gpu_params_for_fit = _xgboost_params_for_fit
     _recover_from_gpu_failure = _xgboost_recover_from_gpu_failure
+    _select_cpu = _xgboost_select_cpu_params
 
     @classmethod
     def gpu_params(cls, gpu_per_trial) -> dict:
