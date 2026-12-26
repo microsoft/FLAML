@@ -1494,3 +1494,24 @@ def test_forecasting_passes_the_request_on(monkeypatch, learner):
         verbose=0,
     )
     assert any(name.startswith("XGBoost") and gpu_request == 1 for name, gpu_request in requests)
+
+
+def test_cpu_retry_keeps_what_the_successful_fit_recorded(monkeypatch):
+    monkeypatch.setattr(flaml_model, "xgboost_version", "2.1.4")
+    monkeypatch.setattr(flaml_model, "cuda_available", lambda: True)
+    attempts = []
+
+    class EarlyStopped(XGBoostSklearnEstimator):
+        __module__ = "flaml.test_only"
+
+        def fit(self, X_train, y_train, budget=None, **kwargs):
+            attempts.append(None)
+            if len(attempts) == 1:
+                raise XGBoostError("CUDA error: out of memory")
+            self.params["n_estimators"] = 3  # like XGBoostEstimator.fit after stopping early
+            return 0.0
+
+    estimator = EarlyStopped(task="binary", n_estimators=50, gpu_id=0)
+    estimator.fit(None, None, gpu_per_trial=1)
+    assert estimator.params["n_estimators"] == 3
+    assert estimator.params["gpu_id"] == 0 and "device" not in estimator.params

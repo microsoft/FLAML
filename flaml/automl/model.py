@@ -183,6 +183,12 @@ def _consume_gpu_per_trial(fit):
             self.params.clear()
             self.params.update(before)
             self._select_cpu()  # the caller's own parameters may point at the GPU
+            # only these are temporary: what the retry itself records (e.g. the rounds trained) must stay
+            cpu_only = [
+                key
+                for key in {*before, *self.params}
+                if (key in before) != (key in self.params) or before.get(key) != self.params.get(key)
+            ]
             # the failed attempt counts: retry with what is left of the budget and report the total time
             spent = time.time() - start
             budget = args[2] if len(args) > 2 else kwargs.get("budget")
@@ -195,8 +201,11 @@ def _consume_gpu_per_trial(fit):
             try:
                 train_time = fit(self, *args, **kwargs)
             finally:
-                self.params.clear()
-                self.params.update(before)
+                for key in cpu_only:
+                    if key in before:
+                        self.params[key] = before[key]
+                    else:
+                        self.params.pop(key, None)
             return train_time + spent if isinstance(train_time, (int, float)) else train_time
         finally:
             self._restore_gpu_params()
