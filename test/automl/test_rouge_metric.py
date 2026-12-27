@@ -6,7 +6,7 @@ import numpy as np
 import pytest
 from rouge_score.scoring import AggregateScore, Score
 
-from flaml.automl.ml import metric_loss_score
+from flaml.automl.ml import is_min_metric, metric_loss_score
 
 
 @pytest.fixture
@@ -59,6 +59,34 @@ def test_non_rouge_metric_keeps_its_loss_direction(metric_modules):
     evaluate_module.load = Mock(return_value=metric)
 
     assert metric_loss_score("wer", ["a prediction"], ["a reference"]) == pytest.approx(0.25)
+
+
+# rounded results of evaluate for "the cat sat on the mat today" and the reference "the cat sat on a mat today",
+# except for rouge, whose scores are made up so that each key differs
+@pytest.mark.parametrize(
+    "metric_name, result, expected",
+    [
+        ("wer", 1 / 7, 1 / 7),
+        ("cer", 3 / 26, 3 / 26),
+        ("ter", {"score": 100 / 7, "num_edits": 1, "ref_length": 7.0}, 1 / 7),
+        ("chrf", {"score": 77.09, "char_order": 6, "word_order": 0, "beta": 2}, 1 - 0.7709),
+        ("sacrebleu", {"score": 48.89, "bp": 1.0, "sys_len": 7, "ref_len": 7}, 1 - 0.4889),
+        ("bleu", {"bleu": 0.4889, "brevity_penalty": 1.0}, 1 - 0.4889),
+        ("rouge", {"rouge1": 0.9, "rouge2": 0.5, "rougeL": 0.7, "rougeLsum": 0.6}, 0.1),
+    ],
+)
+def test_huggingface_result_formats(metric_modules, metric_name, result, expected):
+    _, evaluate_module = metric_modules
+    metric = Mock()
+    metric.compute.return_value = result
+    evaluate_module.load = Mock(return_value=metric)
+
+    assert metric_loss_score(metric_name, ["a prediction"], ["a reference"]) == pytest.approx(expected)
+
+
+@pytest.mark.parametrize("metric_name, is_min", [("wer", True), ("cer", True), ("ter", True), ("chrf", False)])
+def test_huggingface_metric_direction(metric_name, is_min):
+    assert is_min_metric(metric_name) == is_min
 
 
 def test_missing_huggingface_dependency_keeps_helpful_error(monkeypatch):

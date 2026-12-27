@@ -393,6 +393,19 @@ def test_prettify_prediction_generates_timestamps_without_test_data():
         assert prediction["y"].tolist() == [5.0, 6.0]
 
 
+def test_prettify_prediction_preserves_timezone_across_dst():
+    # A New York closing price forecast over the spring DST weekend.
+    times = pd.bdate_range("2024-03-01", "2024-03-08", tz="America/New_York") + pd.Timedelta(hours=16)
+    train = pd.DataFrame({"ds": times, "price": np.arange(len(times), dtype=float)})
+    dataset = TimeSeriesDataset(train, time_col="ds", target_names="price")
+    forecast = pd.DataFrame({"price": [6.0, 7.0]}, index=[10, 11])
+
+    result = dataset.prettify_prediction(forecast)
+
+    expected = pd.date_range("2024-03-11 16:00", periods=2, freq="B", tz="America/New_York")
+    pd.testing.assert_series_equal(result["ds"], pd.Series(expected, index=[10, 11], name="ds"))
+
+
 def test_prettify_prediction_generates_monthly_timestamps_without_test_data():
     train_data = pd.DataFrame(
         {
@@ -561,3 +574,28 @@ def test_panel_time_index_remains_integer_during_search_refit_and_prediction(
     assert fitted_rows[-1] == (16 if explicit_validation else 20)
     assert len(automl.predict(validation.drop(columns="target"))) == len(validation)
     pd.testing.assert_frame_equal(frame, original)
+
+
+@pytest.mark.parametrize("holdout", [0, 2])
+def test_to_univariate_splits_targets(holdout):
+    df = pd.DataFrame(
+        {
+            "ds": pd.date_range("2025-01-01", periods=8),
+            "price": np.arange(8.0),
+            "sales": range(8),
+            "orders": range(10, 18),
+        }
+    )
+    train = df.iloc[: len(df) - holdout]
+    test = df.iloc[len(df) - holdout :] if holdout else None
+    data = TimeSeriesDataset(train, "ds", ["sales", "orders"], test_data=test)
+
+    out = data.to_univariate()
+
+    assert list(out) == ["sales", "orders"]
+    for target, other in (("sales", "orders"), ("orders", "sales")):
+        assert out[target].target_names == [target]
+        assert out[target].regressors == ["price"]
+        pd.testing.assert_frame_equal(out[target].train_data, train.drop(columns=other))
+        pd.testing.assert_frame_equal(out[target].test_data, data.test_data.drop(columns=other))
+    assert data.target_names == ["sales", "orders"]

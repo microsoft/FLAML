@@ -895,6 +895,8 @@ class GenericTask(Task):
         *,
         replay_explicit_validation=False,
     ) -> int:
+        if state.fit_kwargs.get("sample_weight") is None:
+            state.fit_kwargs.pop("sample_weight", None)
         X_val, y_val = state.X_val, state.y_val
         if issparse(X_val):
             X_val = X_val.tocsr()

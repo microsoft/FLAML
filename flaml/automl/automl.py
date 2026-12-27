@@ -21,6 +21,7 @@ from flaml.automl.logger import logger, logger_formatter
 from flaml.automl.ml import (
     _validate_resampler,
     huggingface_metric_to_mode,
+    is_max_huggingface_metric,
     sklearn_metric_name_set,
     spark_metric_name_dict,
     train_estimator,
@@ -136,6 +137,18 @@ _AUTOML_SETTING_KEYS = frozenset(
         "entrypoint",
     }
 )
+
+
+def _get_ray_n_cpus(ray):
+    """The number of free CPUs in the Ray cluster, or the CPUs of its largest node if none is free."""
+    if ray.is_initialized():
+        # Ray leaves out a resource that is fully in use. A trial has to fit on one node once CPUs are free again
+        n_cpus = ray.available_resources().get("CPU") or max(
+            (node["Resources"].get("CPU", 0) for node in ray.nodes() if node["Alive"]), default=0
+        )
+        if n_cpus:
+            return n_cpus
+    return os.cpu_count()
 
 
 def _restore_mlflow_after_fit(fit):
@@ -1373,6 +1386,9 @@ class AutoML(BaseEstimator):
         self._state.task = task
         self._estimator_type = "classifier" if task.is_classification() else "regressor"
 
+        # None must not replace a sample_weight given per estimator when the two are merged below
+        if fit_kwargs.get("sample_weight") is None:
+            fit_kwargs.pop("sample_weight", None)
         self._state.fit_kwargs = fit_kwargs
         self._state.custom_hp = custom_hp or self._settings.get("custom_hp")
         self._skip_transform = self._settings.get("skip_transform") if skip_transform is None else skip_transform
@@ -2649,7 +2665,7 @@ class AutoML(BaseEstimator):
         if self._use_ray is not False:
             import ray
 
-            n_cpus = ray.is_initialized() and ray.available_resources()["CPU"] or os.cpu_count()
+            n_cpus = _get_ray_n_cpus(ray)
 
             self._state.resources_per_trial = (
                 # when using gpu, default cpu is 1 per job; otherwise, default cpu is n_cpus / n_concurrent_trials
@@ -2840,7 +2856,7 @@ class AutoML(BaseEstimator):
         self._state.metric = metric
 
         # TODO pull this to task
-        def is_to_reverse_metric(metric, task):
+        def is_to_reverse_metric(metric):
             if metric.startswith("ndcg"):
                 return True, f"1-{metric}"
             if metric in [
@@ -2858,15 +2874,12 @@ class AutoML(BaseEstimator):
                 "macro_f1",
             ]:
                 return True, f"1-{metric}"
-            if task.is_nlp():
-                from flaml.automl.ml import huggingface_metric_to_mode
-
-                if metric in huggingface_metric_to_mode and huggingface_metric_to_mode[metric] == "max":
-                    return True, f"-{metric}"
+            if is_max_huggingface_metric(metric):
+                return True, f"1-{metric}"
             return False, None
 
         if isinstance(metric, str):
-            is_reverse, reverse_metric = is_to_reverse_metric(metric, task)
+            is_reverse, reverse_metric = is_to_reverse_metric(metric)
             if is_reverse:
                 error_metric = reverse_metric
             else:
@@ -3874,7 +3887,7 @@ class AutoML(BaseEstimator):
                 if self._use_ray is not False:
                     import ray
 
-                    n_cpus = ray.is_initialized() and ray.available_resources()["CPU"] or os.cpu_count()
+                    n_cpus = _get_ray_n_cpus(ray)
                 elif self._use_spark:
                     from flaml.tune.spark.utils import get_n_cpus
 
