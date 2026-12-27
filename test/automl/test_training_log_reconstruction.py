@@ -1,3 +1,5 @@
+import json
+
 import numpy as np
 import pandas as pd
 import pytest
@@ -5,7 +7,7 @@ from sklearn.ensemble import RandomForestRegressor
 from sklearn.pipeline import Pipeline
 
 from flaml import AutoML
-from flaml.automl.training_log import training_log_writer
+from flaml.automl.training_log import training_log_reader, training_log_writer
 from flaml.fabric.autofe import Featurization
 
 
@@ -35,3 +37,51 @@ def test_logged_estimator_preserves_unfitted_featurization(tmp_path, with_featur
     if with_featurization:
         assert featurization.__sklearn_is_fitted__()
         np.testing.assert_allclose(featurization.transform(X).mean(), 0, atol=1e-12)
+
+
+@pytest.mark.parametrize("previous_fit", [False, True])
+@pytest.mark.parametrize("record_id", [-1, 0])
+def test_retrain_from_log_sets_best_properties(tmp_path, previous_fit, record_id):
+    X = np.random.RandomState(0).normal(size=(80, 3))
+    y = X[:, 0] - X[:, 1]
+    settings = {"task": "regression", "n_jobs": 1, "verbose": 0, "mlflow_logging": False}
+    path = str(tmp_path / "training.log")
+    source = AutoML()
+    source.fit(X, y, max_iter=4, estimator_list=["rf"], log_file_name=path, log_type="all", **settings)
+
+    retrained = AutoML()
+    if previous_fit:
+        retrained.fit(X, y, max_iter=2, estimator_list=["lgbm", "extra_tree"], **settings)
+    retrained.retrain_from_log(path, X_train=X, y_train=y, task="regression", n_jobs=1, record_id=record_id)
+
+    if record_id == -1:
+        assert retrained.best_loss == source.best_loss
+        assert retrained.best_config == source.best_config
+        assert retrained.best_config_per_estimator == source.best_config_per_estimator
+    with training_log_reader(path) as reader:
+        records = list(reader.records())
+    record = records[0] if record_id == 0 else min(records, key=lambda r: r.validation_loss)
+    assert retrained.best_estimator == "rf"
+    assert retrained.best_config == record.config
+    assert retrained.best_loss == record.validation_loss
+    assert retrained.best_loss_per_estimator == {"rf": record.validation_loss}
+    assert retrained.metrics_for_best_config == (record.validation_loss, record.logged_metric)
+    assert retrained.best_iteration is None
+    assert retrained.best_model_for_estimator("rf") is retrained.model
+    assert retrained.search_space["learner"] == "rf"
+
+    saved = tmp_path / "best.json"
+    retrained.save_best_config(str(saved))
+    assert json.loads(saved.read_text())["class"] == "rf"
+    retrained.pickle(str(tmp_path / "automl.pkl"))
+    assert AutoML.load_pickle(str(tmp_path / "automl.pkl")).best_config == record.config
+
+
+def test_retrain_from_log_without_eligible_record_has_no_best(tmp_path):
+    path = str(tmp_path / "training.log")
+    with training_log_writer(path) as writer:
+        writer.append(0, 0.1, 0.1, 5.0, 0.1, {"n_estimators": 4}, "rf", 40)
+    automl = AutoML()
+    automl.retrain_from_log(path, X_train=np.ones((40, 2)), y_train=np.ones(40), task="regression", time_budget=1)
+    assert automl.best_estimator is None and automl.best_config is None and automl.best_iteration is None
+    assert automl.best_loss == np.inf and automl.best_config_per_estimator == {}

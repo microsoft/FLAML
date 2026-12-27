@@ -755,7 +755,8 @@ class AutoML(BaseEstimator):
     @property
     def best_iteration(self):
         """An integer of the iteration number where the best
-        config is found."""
+        config is found. None after `retrain_from_log`, because the log
+        does not record it."""
         return self._best_iteration
 
     @property
@@ -1403,6 +1404,10 @@ class AutoML(BaseEstimator):
         )
         logger.info(f"log file name {log_file_name}")
 
+        self._search_states = {}
+        self._best_estimator = None
+        self._best_iteration = None  # the log does not record the global iteration number
+        self._state.best_loss = float("+inf")
         if best is None:
             logger.warning(f"No estimator found within time_budget={time_budget}")
             from .model import BaseEstimator as Estimator
@@ -1505,8 +1510,39 @@ class AutoML(BaseEstimator):
             best_config,
             sample_size=sample_size,
         )[0]
+        self._set_best_from_log_record(best)
         logger.info("retrain from log succeeded")
         return training_duration
+
+    def _set_best_from_log_record(self, record):
+        estimator = record.learner
+        if estimator not in self._state.learner_classes:
+            self.add_learner(estimator, self._state.task.estimator_class_from_str(estimator))
+        custom_hp = self._state.custom_hp
+        state = SearchState(
+            learner_class=self._state.learner_classes[estimator],
+            data=self._state.X_train,
+            task=self._state.task,
+            period=self._state.fit_kwargs.get("period"),
+            custom_hp=custom_hp and custom_hp.get(estimator),
+            budget=self._state.time_budget,
+            featurization=self._featurization,
+            estimator_name=estimator,
+        )
+        state.best_config = record.config
+        state.best_loss = record.validation_loss
+        state.best_config_sample_size = record.sample_size
+        state.best_result = {
+            "config": record.config,
+            "val_loss": record.validation_loss,
+            "metric_for_logging": record.logged_metric,
+            "time_total_s": record.trial_time,
+            "wall_clock_time": record.wall_clock_time,
+        }
+        self.estimator_list = [estimator]
+        self._search_states = {estimator: state}
+        self._best_estimator = estimator
+        self._state.best_loss = record.validation_loss
 
     def _decide_eval_method(self, eval_method, time_budget):
         if not isinstance(self._split_type, str):
