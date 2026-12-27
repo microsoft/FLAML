@@ -155,6 +155,9 @@ class FLOW2(Searcher):
                     sampler = sampler.get_sampler()
                     if str(sampler) == "Uniform":
                         self._step_lb = min(self._step_lb, q / (domain.upper - domain.lower + 1))
+                    elif str(sampler) == "Normal":
+                        # normalize() scales by sd
+                        self._step_lb = min(self._step_lb, q / sampler.sd)
                 elif isinstance(domain, sample.Integer) and str(sampler) == "Uniform":
                     if domain.upper - domain.lower > 1:
                         self._step_lb = min(self._step_lb, 1.0 / (domain.upper - domain.lower))
