@@ -108,3 +108,76 @@ def test_choices_that_are_not_nested_spaces_stay_the_same_objects():
     )
     assert tried[0] is models[1]
     assert all(any(model is known for known in models) for model in tried)
+
+
+def test_search_domain_as_low_cost_choice():
+    domain = tune.uniform(0, 1)
+    space = {"h": tune.choice([domain, 2])}
+    for _ in range(2):
+        alg = CFO(metric="loss", mode="min", space=space, low_cost_partial_config={"h": domain})
+        assert alg._ls.init_config["h"] is domain
+        assert alg._ls.space["h"].categories[0] is domain
+
+
+@pytest.mark.parametrize("searcher", [CFO, BlendSearch])
+@pytest.mark.parametrize("set_space_later", [False, True])
+def test_low_cost_points_shared_with_points_to_evaluate(searcher, set_space_later):
+    if searcher is BlendSearch:
+        pytest.importorskip("optuna")
+        if set_space_later:
+            pytest.skip("BlendSearch cannot take a nested space after it has been created")
+    space, cat_hp_cost, low_cost_partial_config = _nested()
+    points_to_evaluate = [low_cost_partial_config]
+    for _ in range(2):
+        kwargs = {
+            "cat_hp_cost": cat_hp_cost,
+            "low_cost_partial_config": low_cost_partial_config,
+            "points_to_evaluate": points_to_evaluate,
+        }
+        if set_space_later:
+            alg = searcher(**kwargs)
+            alg.set_search_properties(metric="loss", mode="min", config=space)
+        else:
+            alg = searcher(metric="loss", mode="min", space=space, **kwargs)
+        assert alg.suggest("t0")["model"]["m"] == 2
+        assert points_to_evaluate == [{"model": [{"n": 1}, {"m": 2}, 1]}]
+
+
+@pytest.mark.parametrize("define_by_run", [False, True])
+def test_custom_global_search_uses_the_same_order(define_by_run):
+    pytest.importorskip("optuna")
+    from functools import partial
+
+    from flaml.tune.searcher.suggestion import OptunaSearch
+    from flaml.tune.space import define_by_run_func
+
+    space = _space()
+    runs = []
+    for _ in range(2):
+        global_search = OptunaSearch(
+            space=partial(define_by_run_func, space=space) if define_by_run else space,
+            metric="loss",
+            mode="min",
+            seed=1,
+        )
+        global_search.space = space
+        alg = BlendSearch(
+            metric="loss",
+            mode="min",
+            space=space,
+            cat_hp_cost={"algo": [9, 1, 3]},
+            low_cost_partial_config={"algo": "fast"},
+            global_search_alg=global_search,
+        )
+        assert global_search.space is alg._ls.space
+        if define_by_run:
+            assert global_search._space.keywords["space"] is alg._ls.space
+        runs.append([])
+        for i in range(20):
+            config = alg.suggest(f"t{i}")
+            runs[-1].append(config)
+            if config is not None:
+                result = {f"config/{key}": value for key, value in config.items()}
+                alg.on_trial_complete(f"t{i}", {"loss": config["x"], "time_total_s": 1, **result})
+        assert space["algo"].categories == ["slow", "fast", "mid"]
+    assert runs[0] == runs[1]

@@ -4,6 +4,7 @@
 #  * project root for license information.
 import pickle
 import time
+from functools import partial
 from typing import Callable, Dict, List, Optional, Tuple, Union
 
 import numpy as np
@@ -183,6 +184,10 @@ class BlendSearch(Searcher):
         self._use_incumbent_result_in_evaluation = use_incumbent_result_in_evaluation
         self.lexico_objectives = _with_lexico_defaults(lexico_objectives)
         init_config = low_cost_partial_config or {}
+        original_space = space
+        if space:
+            # the choices are sorted in place: leave the caller's space and points as they are for the next search
+            space, init_config, points_to_evaluate = copy_space(space, init_config, points_to_evaluate)
         if not init_config:
             logger.info(
                 "No low-cost partial config given to the search algorithm. "
@@ -219,8 +224,6 @@ class BlendSearch(Searcher):
             metric += self.lagrange
         self._cat_hp_cost = cat_hp_cost or {}
         if space:
-            # the choices are sorted in place: leave the caller's space as it is for the next search
-            space, init_config = copy_space(space, init_config)
             add_cost_to_space(space, init_config, self._cat_hp_cost)
         self._ls = self.LocalSearch(
             init_config,
@@ -239,6 +242,12 @@ class BlendSearch(Searcher):
         self._ls.lexico_objectives = self.lexico_objectives
         if global_search_alg is not None:
             self._gs = global_search_alg
+            if space and getattr(self._gs, "space", None) is original_space:
+                # the global search has to see the choices in the same order as the local search
+                gs_space = getattr(self._gs, "_space", None)
+                if isinstance(gs_space, partial) and gs_space.keywords.get("space") is original_space:
+                    self._gs._space = partial(gs_space, space=space)
+                self._gs.space = space
         elif getattr(self, "__name__", None) != "CFO":
             # Use define-by-run for OptunaSearch when needed:
             # - Hierarchical/conditional spaces are best supported via define-by-run.
@@ -258,8 +267,6 @@ class BlendSearch(Searcher):
 
             self._use_define_by_run = use_define_by_run
             if use_define_by_run:
-                from functools import partial
-
                 gs_space = partial(define_by_run_func, space=space)
                 evaluated_rewards = None  # not supported by define-by-run
             else:
@@ -334,7 +341,9 @@ class BlendSearch(Searcher):
     ) -> bool:
         if config and not self._ls.space:
             # as in __init__, leave the caller's space as it is
-            config, self._ls.init_config = copy_space(config, self._ls.init_config)
+            config, self._ls.init_config, self._points_to_evaluate = copy_space(
+                config, self._ls.init_config, self._points_to_evaluate
+            )
             self._ls.best_config = flatten_dict(self._ls.init_config)
         metric_changed = mode_changed = False
         if metric and self._metric != metric:

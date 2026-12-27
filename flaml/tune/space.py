@@ -205,35 +205,43 @@ def unflatten_hierarchical(config: Dict, space: Dict) -> Tuple[Dict, Dict]:
     return hier, subspace
 
 
-def copy_space(space: Dict, low_cost_point: Dict) -> Tuple[Dict, Dict]:
-    """Copy the parts of space and low_cost_point which add_cost_to_space() updates in place.
+def copy_space(
+    space: Dict, low_cost_point: Dict, points_to_evaluate: Optional[List[Dict]] = None
+) -> Tuple[Dict, Dict, Optional[List[Dict]]]:
+    """Copy the parts of space and of the points in it which a search updates in place.
 
     A search algorithm orders the choices in its own copy, so that the caller can use the same
-    space and low-cost point again. A nested space which appears in both stays shared by the copies.
-    The choices themselves are not copied, unless they are nested spaces.
+    space and points again. What the arguments share, such as a nested space or a list of
+    low-cost points, is also shared by the copies. Search domains in the points and choices
+    which are not nested spaces are not copied.
 
     Returns:
-        The copies of space and low_cost_point.
+        The copies of space, low_cost_point and points_to_evaluate.
     """
     copies = {}
 
     def copy_part(part):
-        is_domain = isinstance(part, sample.Domain)
-        if not is_domain and not isinstance(part, (dict, list)):
+        if not isinstance(part, (dict, sample.Domain)):
             return part
-        if id(part) in copies:
-            return copies[id(part)]
-        copies[id(part)] = new = copy.copy(part)
-        if isinstance(part, dict):
-            for key, value in part.items():
-                new[key] = copy_part(value)
-        elif isinstance(part, list):
-            new[:] = [copy_part(item) for item in part]
-        elif isinstance(part, sample.Categorical):
-            new.categories = [copy_part(cat) if isinstance(cat, dict) else cat for cat in part.categories]
-        return new
+        if id(part) not in copies:
+            copies[id(part)] = new = copy.copy(part)
+            if isinstance(part, dict):
+                for key, value in part.items():
+                    new[key] = copy_part(value)
+            elif isinstance(part, sample.Categorical):
+                new.categories = [copy_part(cat) if isinstance(cat, dict) else cat for cat in part.categories]
+        return copies[id(part)]
 
-    return copy_part(space), copy_part(low_cost_point)
+    def copy_point(part):
+        if not isinstance(part, (dict, list)):
+            return part
+        if id(part) not in copies:
+            copies[id(part)] = new = copy.copy(part)
+            for key, value in part.items() if isinstance(part, dict) else enumerate(part):
+                new[key] = copy_point(value)
+        return copies[id(part)]
+
+    return copy_part(space), copy_point(low_cost_point), copy_point(points_to_evaluate)
 
 
 def add_cost_to_space(space: Dict, low_cost_point: Dict, choice_cost: Dict):
