@@ -918,7 +918,7 @@ class AutoML(BaseEstimator):
     @property
     def best_config_train_time(self):
         """A float of the seconds taken by training the best config."""
-        return getattr(self._search_states[self._best_estimator], "best_config_train_time", None)
+        return getattr(self._search_states.get(self._best_estimator), "best_config_train_time", None)
 
     def save_best_config(self, filename):
         best = {
@@ -1404,12 +1404,11 @@ class AutoML(BaseEstimator):
         )
         logger.info(f"log file name {log_file_name}")
 
-        self._search_states = {}
-        self._best_estimator = None
-        self._best_iteration = None  # the log does not record the global iteration number
-        self._state.best_loss = float("+inf")
         if best is None:
             logger.warning(f"No estimator found within time_budget={time_budget}")
+            self._search_states = getattr(self, "_search_states", {})
+            self._best_estimator = self._best_iteration = None
+            self._state.best_loss = float("+inf")
             from .model import BaseEstimator as Estimator
 
             self._trained_estimator = Estimator()
@@ -1542,6 +1541,7 @@ class AutoML(BaseEstimator):
         self.estimator_list = [estimator]
         self._search_states = {estimator: state}
         self._best_estimator = estimator
+        self._best_iteration = None  # the log does not record the global iteration number
         self._state.best_loss = record.validation_loss
 
     def _decide_eval_method(self, eval_method, time_budget):

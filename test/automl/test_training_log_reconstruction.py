@@ -85,3 +85,25 @@ def test_retrain_from_log_without_eligible_record_has_no_best(tmp_path):
     automl.retrain_from_log(path, X_train=np.ones((40, 2)), y_train=np.ones(40), task="regression", time_budget=1)
     assert automl.best_estimator is None and automl.best_config is None and automl.best_iteration is None
     assert automl.best_loss == np.inf and automl.best_config_per_estimator == {}
+
+
+def test_unsuccessful_retrain_from_log_keeps_search_states(tmp_path):
+    X = np.random.RandomState(0).normal(size=(80, 3))
+    y = X[:, 0] - X[:, 1]
+    path = str(tmp_path / "training.log")
+    automl = AutoML()
+    automl.fit(X, y, task="regression", max_iter=3, estimator_list=["rf"], n_jobs=1, verbose=0, log_file_name=path)
+    names = ["best_estimator", "best_config", "best_loss", "best_iteration", "best_config_per_estimator"]
+    fitted = {name: getattr(automl, name) for name in names}
+    search_space = automl.search_space
+
+    with pytest.raises(Exception):
+        automl.retrain_from_log(path, X_train=X, y_train=y[:5], task="regression", n_jobs=1)
+    assert {name: getattr(automl, name) for name in names} == fitted
+    assert automl.search_space.keys() == search_space.keys()
+
+    automl.retrain_from_log(path, X_train=X, y_train=y, task="regression", n_jobs=1, time_budget=1e-9)
+    assert automl.best_estimator is None and automl.best_config is None and automl.best_iteration is None
+    assert automl.best_loss == np.inf and automl.best_config_train_time is None
+    assert automl.search_space.keys() == search_space.keys()
+    assert automl.best_config_per_estimator == fitted["best_config_per_estimator"]
