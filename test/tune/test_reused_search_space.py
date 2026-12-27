@@ -1,0 +1,110 @@
+import pytest
+
+from flaml import CFO, BlendSearch, tune
+
+COST = {"slow": 9, "fast": 1, "mid": 3}
+
+
+def _space():
+    return {
+        "algo": tune.choice(["slow", "fast", "mid"]),
+        "x": tune.uniform(0, 1),
+        "y": tune.uniform(0, 1),
+    }
+
+
+def _nested():
+    space = {
+        "model": tune.choice(
+            [
+                {"kind": tune.choice(["slow", "fast", "mid"]), "n": tune.randint(1, 9)},
+                {"m": tune.randint(2, 9)},
+            ]
+        )
+    }
+    cat_hp_cost = {"model": [{"kind": [9, 1, 3]}, {}, [5, 1]]}
+    # one low-cost point for each choice, then the index of the cheapest choice
+    low_cost_partial_config = {"model": [{"n": 1}, {"m": 2}, 1]}
+    return space, cat_hp_cost, low_cost_partial_config
+
+
+def _run(space, search_alg="CFO", seed=None, **kwargs):
+    def evaluate(config):
+        return {"loss": (config["x"] - 0.7) ** 2 + (config["y"] - 0.2) ** 2}
+
+    if seed is not None:
+        searcher = {"CFO": CFO, "BlendSearch": BlendSearch}[search_alg]
+        kwargs = {"search_alg": searcher(metric="loss", mode="min", space=space, seed=seed, **kwargs)}
+    else:
+        kwargs.update(search_alg=search_alg, config=space)
+    analysis = tune.run(evaluate, metric="loss", mode="min", num_samples=25, verbose=0, use_ray=False, **kwargs)
+    return [trial.config for trial in analysis.trials]
+
+
+@pytest.mark.parametrize("search_alg", ["CFO", "BlendSearch"])
+def test_same_trials_when_space_is_reused(search_alg):
+    if search_alg == "BlendSearch":
+        pytest.importorskip("optuna")
+    settings = {"cat_hp_cost": {"algo": [9, 1, 3]}, "low_cost_partial_config": {"algo": "fast"}}
+    for seed in (None, 20, 21, 22, 23, 24):
+        space = _space()
+        runs = [_run(space, search_alg, seed, **settings) for _ in range(3)]
+        assert runs[0] == runs[1] == runs[2]
+
+
+# BlendSearch cannot take a nested space after it has been created
+@pytest.mark.parametrize("searcher, set_space_later", [(CFO, False), (CFO, True), (BlendSearch, False)])
+def test_choices_are_ordered_by_cost_every_time(searcher, set_space_later):
+    if searcher is BlendSearch:
+        pytest.importorskip("optuna")
+    space, cat_hp_cost, low_cost_partial_config = _nested()
+    for _ in range(3):
+        kwargs = {"cat_hp_cost": cat_hp_cost, "low_cost_partial_config": low_cost_partial_config}
+        if set_space_later:
+            alg = searcher(**kwargs)
+            alg.set_search_properties(metric="loss", mode="min", config=space)
+        else:
+            alg = searcher(metric="loss", mode="min", space=space, **kwargs)
+        model = alg._ls.space["model"]
+        assert list(model.choice_cost) == [1, 5]
+        assert ["m" in choice for choice in model.categories] == [True, False]
+        assert model.categories[1]["kind"].categories == ["fast", "mid", "slow"]
+        assert alg._ls.init_config == {"model": [{"m": 2}, {"n": 1}, 0]}
+        assert alg._ls.best_config == {"model": [{"m": 2}, {"n": 1}, 0]}
+
+
+def test_search_does_not_change_its_inputs():
+    space, cat_hp_cost, low_cost_partial_config = _nested()
+    model = space["model"]
+    choices = list(model.categories)
+    CFO(
+        metric="loss",
+        mode="min",
+        space=space,
+        cat_hp_cost=cat_hp_cost,
+        low_cost_partial_config=low_cost_partial_config,
+    )
+    assert space["model"] is model
+    assert all(now is before for now, before in zip(model.categories, choices))
+    assert choices[0]["kind"].categories == ["slow", "fast", "mid"]
+    assert low_cost_partial_config == {"model": [{"n": 1}, {"m": 2}, 1]}
+
+
+def test_choices_that_are_not_nested_spaces_stay_the_same_objects():
+    models = [lambda x: x, lambda x: x**2]
+    space = {"model": tune.choice(models), "x": tune.uniform(0, 1)}
+    tried = []
+    tune.run(
+        lambda config: tried.append(config["model"]) or {"loss": config["x"]},
+        config=space,
+        cat_hp_cost={"model": [2, 1]},
+        low_cost_partial_config={"model": models[1]},
+        metric="loss",
+        mode="min",
+        search_alg="CFO",
+        num_samples=10,
+        verbose=0,
+        use_ray=False,
+    )
+    assert tried[0] is models[1]
+    assert all(any(model is known for known in models) for model in tried)

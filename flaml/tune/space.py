@@ -11,6 +11,7 @@ try:
 except (ImportError, AssertionError):
     from . import sample
     from .searcher.variant_generator import generate_variants
+import copy
 import logging
 from typing import Any, Dict, Generator, List, Optional, Tuple, Union
 
@@ -202,6 +203,37 @@ def unflatten_hierarchical(config: Dict, space: Dict) -> Tuple[Dict, Dict]:
                             value = domain.cast(value)
             hier[key] = value
     return hier, subspace
+
+
+def copy_space(space: Dict, low_cost_point: Dict) -> Tuple[Dict, Dict]:
+    """Copy the parts of space and low_cost_point which add_cost_to_space() updates in place.
+
+    A search algorithm orders the choices in its own copy, so that the caller can use the same
+    space and low-cost point again. A nested space which appears in both stays shared by the copies.
+    The choices themselves are not copied, unless they are nested spaces.
+
+    Returns:
+        The copies of space and low_cost_point.
+    """
+    copies = {}
+
+    def copy_part(part):
+        is_domain = isinstance(part, sample.Domain)
+        if not is_domain and not isinstance(part, (dict, list)):
+            return part
+        if id(part) in copies:
+            return copies[id(part)]
+        copies[id(part)] = new = copy.copy(part)
+        if isinstance(part, dict):
+            for key, value in part.items():
+                new[key] = copy_part(value)
+        elif isinstance(part, list):
+            new[:] = [copy_part(item) for item in part]
+        elif isinstance(part, sample.Categorical):
+            new.categories = [copy_part(cat) if isinstance(cat, dict) else cat for cat in part.categories]
+        return new
+
+    return copy_part(space), copy_part(low_cost_point)
 
 
 def add_cost_to_space(space: Dict, low_cost_point: Dict, choice_cost: Dict):

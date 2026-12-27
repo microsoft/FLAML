@@ -26,7 +26,7 @@ import logging
 from .. import INCUMBENT_RESULT
 from .._objectives import _lexico_best_index, _with_lexico_defaults
 from ..result import TIME_TOTAL_S
-from ..space import add_cost_to_space, define_by_run_func, indexof, normalize
+from ..space import add_cost_to_space, copy_space, define_by_run_func, indexof, normalize
 from ..trial import flatten_dict, unflatten_dict
 from .flow2 import FLOW2
 from .search_thread import SearchThread
@@ -219,6 +219,8 @@ class BlendSearch(Searcher):
             metric += self.lagrange
         self._cat_hp_cost = cat_hp_cost or {}
         if space:
+            # the choices are sorted in place: leave the caller's space as it is for the next search
+            space, init_config = copy_space(space, init_config)
             add_cost_to_space(space, init_config, self._cat_hp_cost)
         self._ls = self.LocalSearch(
             init_config,
@@ -330,6 +332,10 @@ class BlendSearch(Searcher):
         config: Optional[Dict] = None,
         **spec,
     ) -> bool:
+        if config and not self._ls.space:
+            # as in __init__, leave the caller's space as it is
+            config, self._ls.init_config = copy_space(config, self._ls.init_config)
+            self._ls.best_config = flatten_dict(self._ls.init_config)
         metric_changed = mode_changed = False
         if metric and self._metric != metric:
             metric_changed = True
