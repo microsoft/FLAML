@@ -217,6 +217,47 @@ def test_explicit_hourly_frequency_distinguishes_repeated_dst_hour():
     assert result["time_idx"].tolist() == [0, 1]
 
 
+@pytest.mark.parametrize("minutes", [[0, 60], [0, 45, 75]])
+@pytest.mark.parametrize(
+    "offset", [pd.DateOffset(days=1, hours=-23), pd.DateOffset(days=1, minutes=-1425), pd.DateOffset(days=1, hour=1)]
+)
+def test_explicit_calendar_offsets_reject_repeated_or_reversed_wall_times(minutes, offset):
+    start = pd.Timestamp("2021-11-07 05:00", tz="UTC")
+    dates = (start + pd.to_timedelta(minutes, unit="min")).tz_convert("America/New_York")
+    frame = pd.DataFrame({"ds": [*dates, pd.NaT, dates[0]]})
+    with pytest.raises(ValueError, match="do not align"):
+        add_time_idx_col(frame, freq=offset)
+
+    elapsed = add_time_idx_col(frame, freq=pd.DateOffset(minutes=15))
+    assert elapsed["time_idx"].tolist() == [*(minute // 15 for minute in minutes), pd.NA, 0]
+
+
+@pytest.mark.parametrize(
+    "start,offset",
+    [
+        ("2023-02-01", pd.DateOffset(months=1, days=-28, microseconds=1)),
+        ("2024-01-01", pd.DateOffset(months=1, days=-31, nanoseconds=1)),
+    ],
+)
+def test_explicit_cancelling_calendar_offsets_bound_missing_steps(monkeypatch, start, offset):
+    import flaml.automl.data as data
+
+    original = data._add_offset_once
+    calls = 0
+    monkeypatch.setattr(data, "_MAX_MISSING_OFFSET_STEPS", 8)
+
+    def bounded_add(*args):
+        nonlocal calls
+        calls += 1
+        assert calls <= 10
+        return original(*args)
+
+    monkeypatch.setattr(data, "_add_offset_once", bounded_add)
+    dates = pd.date_range(start, periods=2, freq="D")
+    with pytest.raises(ValueError, match="too many missing steps"):
+        add_time_idx_col(pd.DataFrame({"ds": dates}), freq=offset)
+
+
 def test_explicit_nanosecond_frequency_uses_bounded_indexing(monkeypatch):
     timestamps = pd.DatetimeIndex([pd.Timestamp("2024-01-01"), pd.Timestamp("2024-01-01 01:00")])
     real_date_range = pd.date_range
@@ -228,9 +269,10 @@ def test_explicit_nanosecond_frequency_uses_bounded_indexing(monkeypatch):
         return real_date_range(*args, **kwargs)
 
     monkeypatch.setattr(pd, "date_range", recording_date_range)
-    result = add_time_idx_col(pd.DataFrame({"ds": timestamps}), freq="ns")
-    assert result["time_idx"].tolist() == [0, 3_600_000_000_000]
-    assert result["time_idx"].dtype == pd.Int64Dtype()
+    for offset in ("ns", pd.DateOffset(nanoseconds=1)):
+        result = add_time_idx_col(pd.DataFrame({"ds": timestamps}), freq=offset)
+        assert result["time_idx"].tolist() == [0, 3_600_000_000_000]
+        assert result["time_idx"].dtype == pd.Int64Dtype()
 
 
 def test_explicit_custom_business_day_preserves_holidays():
@@ -495,6 +537,67 @@ def test_explicit_fractional_calendar_offset_uses_original_arithmetic(offset):
     assert result["time_idx"].tolist() == [0, 1, 2, 3]
 
 
+@pytest.mark.parametrize(
+    "offset,hours",
+    [
+        (pd.DateOffset(days=0.5), 12),
+        (pd.DateOffset(days=1.5), 36),
+        (pd.DateOffset(weeks=0.5), 84),
+        (pd.DateOffset(days=1.5, hours=1.5), 37.5),
+    ],
+)
+def test_explicit_fractional_days_preserve_wall_clock_duration(offset, hours):
+    start = pd.DatetimeIndex(["2024-01-01 00:00", "2024-01-01 12:34"])
+    second = start + offset
+    third = second + offset
+    assert (second - start == pd.Timedelta(hours=hours)).all()
+    for dates in zip(start, second, third):
+        result = add_time_idx_col(pd.DataFrame({"ds": dates}), freq=offset)
+        assert result["time_idx"].tolist() == [0, 1, 2]
+        off_grid = [dates[0], dates[0] + pd.Timedelta(hours=int(hours) - 1)]
+        with pytest.raises(ValueError, match="do not align"):
+            add_time_idx_col(pd.DataFrame({"ds": off_grid}), freq=offset)
+
+
+@pytest.mark.parametrize(
+    "offset",
+    [
+        pd.DateOffset(days=1, weekday=0),
+        pd.DateOffset(days=1, hour=9),
+        pd.DateOffset(hours=1, minute=0),
+        pd.DateOffset(days=1, normalize=True),
+        pd.offsets.BusinessDay(offset=pd.Timedelta(minutes=30)),
+        pd.offsets.BusinessDay(offset=pd.Timedelta(hours=1)),
+        pd.offsets.BusinessDay(offset=pd.Timedelta(days=1)),
+    ],
+)
+def test_explicit_offsets_preserve_repeated_pandas_arithmetic(offset):
+    start = pd.Timestamp("2024-01-01 12:34")
+    dates = [start]
+    for _ in range(5):
+        dates.append(dates[-1] + offset)
+    frame = pd.DataFrame({"ds": [dates[2], pd.NaT, dates[0], dates[5], dates[2], dates[1]]})
+    result = add_time_idx_col(frame, freq=offset)
+    assert result["time_idx"].tolist() == [2, pd.NA, 0, 5, 2, 1]
+
+    off_grid = pd.DataFrame({"ds": [start, dates[1] + pd.Timedelta(minutes=1)]})
+    with pytest.raises(ValueError, match="do not align"):
+        add_time_idx_col(off_grid, freq=offset)
+
+
+def test_explicit_offset_rejects_invalid_replacements_and_anchors():
+    monday = pd.Timestamp("2024-01-01")
+    with pytest.raises(ValueError, match="do not align"):
+        frame = pd.DataFrame({"ds": [monday, monday + pd.Timedelta(days=1)]})
+        add_time_idx_col(frame, freq=pd.DateOffset(days=1, weekday=0))
+    with pytest.raises(ValueError, match="do not align"):
+        add_time_idx_col(frame, freq=pd.DateOffset(days=1.5))
+    with pytest.raises(ValueError, match="positive indexing interval"):
+        add_time_idx_col(pd.DataFrame({"ds": [monday]}), freq=pd.DateOffset(hours=1, normalize=True))
+    with pytest.raises(ValueError, match="do not align"):
+        add_time_idx_col(pd.DataFrame({"ds": [pd.Timestamp("2024-01-06")]}), freq="B+1h")
+
+
 def test_explicit_generic_hour_offset_preserves_dst_instants():
     dates = pd.date_range("2021-11-07 00:00", periods=5, freq="h", tz="America/New_York")
     result = add_time_idx_col(pd.DataFrame({"ds": dates}), freq=pd.DateOffset(hours=1))
@@ -590,7 +693,7 @@ def test_explicit_generic_combined_month_and_day_offset_is_sequential():
 @pytest.mark.parametrize(
     "frequency",
     [
-        "ME",
+        pd.offsets.MonthEnd().freqstr,
         pd.offsets.MonthEnd(),
         pd.offsets.BMonthEnd(),
         pd.offsets.QuarterEnd(),

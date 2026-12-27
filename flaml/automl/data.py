@@ -532,8 +532,12 @@ def _fixed_duration_steps(dates, step_ns, freq_label):
     return positions
 
 
-def _wall_fixed_duration_steps(dates, step_ns, freq_label):
-    return _fixed_duration_steps(_wall_datetime(dates), step_ns, freq_label)
+def _strict_wall_dates(dates, freq_label):
+    # Distinct instants may coincide or run backwards across a DST fold.
+    wall = _wall_datetime(dates)
+    if not wall.is_unique or not wall.is_monotonic_increasing:
+        raise _frequency_alignment_error(freq_label)
+    return wall
 
 
 def _calendar_day_offset_steps(dates, step, freq_label):
@@ -578,6 +582,10 @@ def _date_offset_units(offset):
         "microseconds",
         "nanoseconds",
     )
+    # Singular keys replace fields (including zero values such as minute=0).
+    # Neither replacement nor normalization is a fixed additive displacement.
+    if offset.normalize or any(key not in units for key in kwds):
+        return None
     return {unit: n * (kwds.get(unit, 0) or 0) for unit in units}
 
 
@@ -605,14 +613,23 @@ def _generic_date_offset_steps(dates, offset, freq_label):
     rounding and mixed calendar/duration semantics are preserved.
     """
     units = _date_offset_units(offset)
+    if units is None:
+        return _sequential_offset_steps(dates, offset, freq_label, floor=False)
     if any(not _is_whole_offset_component(value) for value in units.values()):
         months = 12 * units["years"] + units["months"]
         days = units["days"] + 7 * units["weeks"]
-        has_subday = any(
-            units[unit] for unit in ("hours", "minutes", "seconds", "milliseconds", "microseconds", "nanoseconds")
-        )
+        if not months and not _is_whole_offset_component(days):
+            # Scalar DateOffset addition can truncate fractional days, unlike
+            # DatetimeIndex addition. Keep the entire wall-clock duration.
+            wall = _strict_wall_dates(dates, freq_label)
+            duration = {key: value for key, value in units.items() if key not in ("years", "months")}
+            try:
+                step_ns = pd.Timedelta(**duration).value
+            except (TypeError, ValueError, OverflowError) as exc:
+                raise _frequency_alignment_error(freq_label) from exc
+            return _fixed_duration_steps(wall, step_ns, freq_label)
         if months or days:
-            return _sequential_offset_steps(dates, offset, freq_label, floor=not has_subday)
+            return _sequential_offset_steps(dates, offset, freq_label, floor=False)
         return _fractional_subday_offset_steps(dates, offset, freq_label)
 
     months = int(12 * units["years"] + units["months"])
@@ -630,7 +647,8 @@ def _generic_date_offset_steps(dates, offset, freq_label):
     if not days and subday_ns:
         return _fixed_duration_steps(dates, subday_ns, freq_label)
     if days and subday_ns:
-        return _wall_fixed_duration_steps(dates, days * 86400 * 10**9 + subday_ns, freq_label)
+        wall = _strict_wall_dates(dates, freq_label)
+        return _fixed_duration_steps(wall, days * 86400 * 10**9 + subday_ns, freq_label)
     raise ValueError("Distinct timestamps must have a positive indexing interval.")
 
 
@@ -642,33 +660,40 @@ def _add_offset_once(value, offset):
     return None if pd.isna(candidate) else candidate
 
 
+# Allow long sparse calendar histories, but bound the extra work when opposing
+# components cancel to a tiny step. Observed timestamps do not consume this budget.
+_MAX_MISSING_OFFSET_STEPS = 10_000
+
+
 def _sequential_offset_steps(dates, offset, freq_label, *, floor):
     """Monotonic single-pass stepping for offsets whose multiplication is not
     equivalent to repeated application."""
-    wall = _wall_datetime(dates)
+    wall = _strict_wall_dates(dates, freq_label)
     base = _floor_wall_dates(wall) if floor else wall
-    if not base.is_unique:
+    if floor and not base.is_unique:
         raise _frequency_alignment_error(freq_label)
-    candidate = _add_offset_once(base[0], offset)
-    if candidate is None:
-        raise _frequency_alignment_error(freq_label)
-    if candidate <= base[0]:
-        raise ValueError("Distinct timestamps must have a positive indexing interval.")
+
+    def advance(current):
+        candidate = _add_offset_once(current, offset)
+        if candidate is None:
+            raise _frequency_alignment_error(freq_label)
+        if candidate <= current:
+            raise ValueError("Distinct timestamps must have a positive indexing interval.")
+        return candidate
+
+    # Even a singleton must reject a nonadvancing frequency.
+    first = advance(base[0])
     if floor and not _same_time_of_day(wall):
         raise _frequency_alignment_error(freq_label)
     positions = [0]
     current = base[0]
-    if len(base) == 1:
-        return positions
     position = 0
+    limit = len(base) - 1 + _MAX_MISSING_OFFSET_STEPS
     for target in base[1:]:
         while current < target:
-            candidate = _add_offset_once(current, offset)
-            if candidate is None:
-                raise _frequency_alignment_error(freq_label)
-            if candidate <= current:
-                raise ValueError("Distinct timestamps must have a positive indexing interval.")
-            current = candidate
+            if position >= limit:
+                raise ValueError(f"Frequency {freq_label!r} requires too many missing steps to validate sequentially.")
+            current = advance(current) if position else first
             position += 1
         if current != target:
             raise _frequency_alignment_error(freq_label)
@@ -729,7 +754,18 @@ def _calendar_offset_steps(dates, offset, freq_label):
     n = getattr(offset, "n", 1)
     if n is not None and n <= 0:
         raise ValueError("Distinct timestamps must have a positive indexing interval.")
-    if _is_intraday_calendar_offset(offset):
+    # Validate the actual anchor, without constructing a nanosecond range or
+    # requiring an out-of-bounds successor for a singleton.
+    try:
+        aligned = offset.is_on_offset(dates[0])
+    except (TypeError, ValueError, OverflowError) as exc:
+        raise _frequency_alignment_error(freq_label) from exc
+    if not aligned:
+        raise _frequency_alignment_error(freq_label)
+    if offset.kwds.get("offset"):
+        # Multiplication scales the business-day count but not the extra duration.
+        return _sequential_offset_steps(dates, offset, freq_label, floor=False)
+    if _is_intraday_calendar_offset(offset) or offset.normalize:
         base = dates
     else:
         wall = _wall_datetime(dates)
@@ -738,17 +774,7 @@ def _calendar_offset_steps(dates, offset, freq_label):
         base = _floor_wall_dates(wall)
     if not base.is_unique:
         raise _frequency_alignment_error(freq_label)
-    try:
-        anchor = pd.date_range(base[0], periods=2, freq=offset)[0]
-    except (TypeError, ValueError, OverflowError) as exc:
-        raise ValueError(f"Invalid frequency {freq_label!r} for {TS_TIMESTAMP_COL!r}.") from exc
-    if anchor != base[0]:
-        raise _frequency_alignment_error(freq_label)
-    successor = _add_offset_once(anchor, offset)
-    if successor is None:
-        raise _frequency_alignment_error(freq_label)
-    if successor <= anchor:
-        raise ValueError("Distinct timestamps must have a positive indexing interval.")
+    anchor = base[0]
     positions = [0]
     previous = 0
     for target in base[1:]:
