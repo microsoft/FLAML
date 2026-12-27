@@ -158,17 +158,52 @@ def test_synapse_joblib_constraints(python_version, maximum):
 
 
 @pytest.mark.parametrize("extra", ["spark", "synapse", "test"])
-def test_python_314_uses_the_compatible_spark_backend(extra):
+@pytest.mark.parametrize("python_version", ["3.14", "3.15"])
+def test_modern_python_uses_the_compatible_spark_backend(extra, python_version):
     legacy = requirements_for(extra, "3.13")
     assert "joblibspark" in legacy and "joblibspark-fabric" not in legacy
 
-    dependencies = requirements_for(extra, "3.14")
+    dependencies = requirements_for(extra, python_version)
     assert "joblibspark-fabric" in dependencies and "joblibspark" not in dependencies
+    backend = dependencies["joblibspark-fabric"].specifier
+    assert "0.7.2" in backend
+    assert ("0.7.1" in backend) is (python_version == "3.14")
     assert "1.3.2" not in dependencies["joblib"].specifier
     if extra != "test":
         spark = dependencies["pyspark"].specifier
         assert "4.0.1" not in spark
-        assert "4.2.1" in spark and "4.3.0" in spark
+        assert ("4.1.0" in spark) is (python_version == "3.14")
+        assert "4.3.0" in spark
+        assert ("4.2.1" in spark) is (python_version == "3.14")
+        pandas = dependencies["pandas"].specifier
+        assert ("2.3.3" in pandas) is (python_version == "3.14")
+        assert "3.0.5" not in pandas
+        assert ("3.0.6" in pandas) is (python_version == "3.15")
+        assert "3.1.0" not in pandas
+        if python_version == "3.15":
+            arrow = dependencies["pyarrow"].specifier
+            assert "17.0.0" not in arrow and "18.0.0" in arrow
+        elif extra == "spark":
+            assert "pyarrow" not in dependencies
+
+
+@pytest.mark.parametrize("extra", ["test", "synapse", "fabric_python"])
+@pytest.mark.parametrize("platform,machine", [("linux", "x86_64"), ("win32", "AMD64"), ("win32", "ARM64")])
+def test_python_315_excludes_incompatible_optional_packages(extra, platform, machine):
+    unavailable = {"catboost", "torchvision", "pytorch-forecasting"} if extra == "test" else {"catboost"}
+    previous = requirements_for(extra, "3.14", machine, platform)
+    if extra == "test" and machine == "ARM64":
+        assert not unavailable & previous.keys()
+    else:
+        assert unavailable <= previous.keys()
+    assert not unavailable & requirements_for(extra, "3.15", machine, platform).keys()
+
+
+def test_python_315_forecast_keeps_supported_forecasters():
+    assert "pytorch-forecasting" in requirements_for("forecast", "3.14")
+    dependencies = requirements_for("forecast", "3.15")
+    assert "pytorch-forecasting" not in dependencies
+    assert {"prophet", "statsmodels"} <= dependencies.keys()
 
 
 def test_arm64_dependencies_keep_plotting_and_async_support():
@@ -198,22 +233,31 @@ def test_ci_matrix_preserves_arm64_and_split_spark_jobs():
         "3.12",
         "3.13",
         "3.14",
+        "3.15",
     }
-    assert {entry["os"] for entry in included if entry["python-version"] == "3.14"} == {
-        "ubuntu-latest",
-        "windows-latest",
-        "windows-11-arm",
-    }
+    for version in ("3.14", "3.15"):
+        assert {entry["os"] for entry in included if entry["python-version"] == version} == {
+            "ubuntu-latest",
+            "windows-latest",
+            "windows-11-arm",
+        }
+        assert version in jobs["public-install"]["strategy"]["matrix"]["python-version"]
     assert spark_job["runs-on"] == "ubuntu-latest"
     assert {(entry["python-version"], entry["spark-version"]) for entry in spark_entries} == {
         ("3.11", "3.5.1"),
         ("3.13", "4.1.0"),
         ("3.14", "4.2.1"),
         ("3.14", "4.3.0"),
+        ("3.15", "4.3.0"),
     }
     assert len({entry["runtime-id"] for entry in spark_entries}) == len(spark_entries)
+    gate = next(
+        step["run"] for step in jobs["build"]["steps"] if step.get("name", "").startswith("Require Python 3.15")
+    )
+    shared = gate.split('if [ "${{ matrix.os }}"', 1)[0]
+    assert "test_fixed_spark_partial_grid_starts" in shared
+    assert "test_training_log_checkpoint_matches_replay_on_ties" in shared
     assert set(jobs["coverage"]["needs"]) == {"build", "spark"}
-    assert "public-install" in jobs
     test_step = next(step for step in jobs["build"]["steps"] if step.get("name") == "Test with pytest (notspark)")
     assert test_step["env"]["PYTEST_FAULTHANDLER_TIMEOUT"] == (
         "${{ runner.os == 'Windows' && matrix.python-version == '3.11' && '0' || '120' }}"

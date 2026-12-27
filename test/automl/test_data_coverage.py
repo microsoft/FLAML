@@ -20,6 +20,7 @@ from flaml.automl.data import (
     load_openml_dataset,
     load_openml_task,
 )
+from flaml.automl.training_log import training_log_writer
 
 
 # Module-level classes for pickling support
@@ -1069,6 +1070,17 @@ class TestGetOutputFromLog:
             assert len(result[0]) == 0  # search_time_list is empty
         finally:
             os.unlink(fname)
+
+    @pytest.mark.parametrize("learner", ["lgbm", "extra_tree", "xgb_limitdepth", "my_custom_learner"])
+    def test_learner_name_is_not_truncated(self, learner, tmp_path):
+        log_file = str(tmp_path / "automl.log")
+        with training_log_writer(log_file) as writer:
+            writer.append(0, None, 0.1, 0.1, 0.5, {"n_estimators": 4}, learner, 100)
+
+        config = get_output_from_log(log_file, time_budget=100)[3][0]
+
+        assert config["Current Learner"] == learner
+        assert config["Best Learner"] == learner
 
 
 # ---------- scipy.sparse import coverage ----------

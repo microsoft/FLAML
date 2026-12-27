@@ -1,8 +1,6 @@
-import platform
-import sys
 import unittest
 from test._artifact_paths import TEST_DATA_HOME, artifact_path
-from test.conftest import evaluate_cv_folds_with_underlying_model
+from test.conftest import CatBoostRegressor, evaluate_cv_folds_with_underlying_model
 
 import numpy as np
 import pytest
@@ -105,10 +103,6 @@ class TestRegression(unittest.TestCase):
         assert n_iter == automl.model.estimator.get_params()["n_estimators"] == 8
         np.testing.assert_array_equal(y_pred, y_pred2)
 
-    @pytest.mark.skipif(
-        sys.platform == "win32" and platform.machine() == "ARM64",
-        reason="catboost is not available on win-arm64 machine",
-    )
     def test_sparse_matrix_regression(self):
         X_train = scipy.sparse.random(300, 900, density=0.0001)
         y_train = np.random.uniform(size=300)
@@ -138,6 +132,8 @@ class TestRegression(unittest.TestCase):
         print(automl.best_loss)
         print(automl.best_config_train_time)
 
+        if CatBoostRegressor is None:
+            return
         settings.update(
             {
                 "estimator_list": ["catboost"],
@@ -367,8 +363,8 @@ def test_reproducibility_of_regression_models(estimator: str):
     In this test we take the best regression model which FLAML provided us, and then retrain and test it on the
     same folds, to verify that the result is reproducible.
     """
-    if estimator == "catboost" and sys.platform == "win32" and platform.machine() == "ARM64":
-        pytest.skip("catboost is not available on win-arm64 machine")
+    if estimator == "catboost":
+        pytest.importorskip("catboost")
     automl = AutoML()
     automl_settings = {
         "max_iter": 2,
@@ -409,9 +405,7 @@ def test_reproducibility_of_regression_models(estimator: str):
     assert pytest.approx(val_loss_flaml) == reproduced_val_loss
 
 
-@pytest.mark.skipif(
-    sys.platform == "win32" and platform.machine() == "ARM64", reason="catboost is not available on win-arm64 machine"
-)
+@pytest.mark.skipif(CatBoostRegressor is None, reason="catboost is not installed")
 def test_reproducibility_of_catboost_regression_model():
     """FLAML finds the best model for a given dataset, which it then provides to users.
 
@@ -530,8 +524,8 @@ def test_reproducibility_of_underlying_regression_models(estimator: str):
     In this test we take the best model which FLAML provided us, extract the underlying model,
      before retraining and testing it on the same folds - to verify that the result is reproducible.
     """
-    if estimator == "catboost" and sys.platform == "win32" and platform.machine() == "ARM64":
-        pytest.skip("catboost is not available on win-arm64 machine")
+    if estimator == "catboost":
+        pytest.importorskip("catboost")
     automl = AutoML()
     is_enet = estimator == "enet"
     automl_settings = {

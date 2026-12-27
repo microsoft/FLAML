@@ -240,7 +240,10 @@ class TestAutoMLSizeFunction:
         class FakeLearner:
             @staticmethod
             def size(config):
+                assert "_choice_" not in config
                 return 99
 
-        result = size({"my_learner": FakeLearner}, {"ml": {"learner": "my_learner"}})
+        point = {"ml": {"learner": "my_learner", "_choice_": 1}}
+        result = size({"my_learner": FakeLearner}, point)
         assert result == 99
+        assert point["ml"]["_choice_"] == 1

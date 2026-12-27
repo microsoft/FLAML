@@ -1,7 +1,6 @@
-import platform
-import sys
 from contextlib import contextmanager
 from datetime import datetime
+from test.conftest import CatBoostClassifier
 
 import numpy as np
 import pytest
@@ -117,10 +116,9 @@ def test_lrl2_resource_failure_uses_fitted_fallback(monkeypatch, error_type):
     np.testing.assert_array_equal(lr.predict(X), np.zeros(len(y)))
 
 
-@pytest.mark.skipif(
-    sys.platform == "win32" and platform.machine() == "ARM64", reason="catboost is not available on win-arm64 machine"
-)
 def test_prep():
+    from xgboost import Booster
+
     X = np.array(
         list(
             zip(
@@ -163,33 +161,41 @@ def test_prep():
     y = np.array([0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 1, 1, 1])
     lr = LRL2Classifier()
     lr.fit(X, y)
-    lr.predict(X)
+    assert isinstance(lr.estimator, lr.estimator_class)
+    assert len(lr.predict(X)) == len(y)
     print(lr.feature_names_in_)
     print(lr.feature_importances_)
     lgbm = LGBMEstimator(n_estimators=4)
     lgbm.fit(X, y)
+    assert isinstance(lgbm.estimator, lgbm.estimator_class)
     print(lgbm.feature_names_in_)
     print(lgbm.feature_importances_)
-    cat = CatBoostEstimator(n_estimators=4)
-    cat.fit(X, y)
-    print(cat.feature_names_in_)
-    print(cat.feature_importances_)
+    if CatBoostClassifier is not None:
+        cat = CatBoostEstimator(n_estimators=4)
+        cat.fit(X, y)
+        assert isinstance(cat.estimator, cat.estimator_class)
+        print(cat.feature_names_in_)
+        print(cat.feature_importances_)
     knn = KNeighborsEstimator(task="regression")
     knn.fit(X, y)
+    assert isinstance(knn.estimator, knn.estimator_class)
     print(knn.feature_names_in_)
     print(knn.feature_importances_)
     xgb = XGBoostEstimator(n_estimators=4, max_leaves=4)
     xgb.fit(X, y)
-    xgb.predict(X)
+    assert isinstance(xgb.estimator, Booster)
+    assert len(xgb.predict(X)) == len(y)
     print(xgb.feature_names_in_)
     print(xgb.feature_importances_)
     rf = RandomForestEstimator(task="regression", n_estimators=4, criterion="gini")
     rf.fit(X, y)
+    assert isinstance(rf.estimator, rf.estimator_class)
     print(rf.feature_names_in_)
     print(rf.feature_importances_)
     hgb = HistGradientBoostingEstimator(task="regression", n_estimators=4, max_leaves=4)
     hgb.fit(X, y)
-    hgb.predict(X)
+    assert isinstance(hgb.estimator, hgb.estimator_class)
+    assert len(hgb.predict(X)) == len(y)
     print(hgb.feature_names_in_)
     print(hgb.feature_importances_)
 
@@ -231,7 +237,9 @@ def test_prep():
     df["y"] = y
     tsds = TimeSeriesDataset(df, time_col="A", target_names="y")
     lgbm.fit(tsds, period=2)
-    lgbm.predict(X[:2])
+    assert len(lgbm.estimator.models) == 2
+    assert all(isinstance(model.estimator, model.estimator_class) for model in lgbm.estimator.models)
+    assert np.isfinite(lgbm.predict(X[:2])).all()
     print(lgbm.feature_names_in_)
     print(lgbm.feature_importances_)
 

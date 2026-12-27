@@ -111,7 +111,8 @@ def parse_spec_vars(
             grid_vars.append((path, value))
         else:
             domain_vars.append((path, value))
-    grid_vars.sort()
+    # Preserve natural order within a key type without comparing e.g. integers to strings.
+    grid_vars.sort(key=lambda item: tuple((type(key).__name__, key) for key in item[0]))
 
     return resolved_vars, domain_vars, grid_vars
 

@@ -28,10 +28,16 @@ ARG SPARK_VERSION=3.5.1
 WORKDIR /workspace
 COPY pyproject.toml setup.py README.md LICENSE ./
 COPY flaml ./flaml
-# The Spark suite collects the existing test extra, but does not use CUDA.
+# Python 3.15 runs the Spark compatibility suite without CatBoost or torchvision.
 RUN python -m pip install --no-cache-dir --upgrade pip wheel "setuptools<82" \
-    && python -m pip install --no-cache-dir torch torchvision --index-url https://download.pytorch.org/whl/cpu \
-    && python -m pip install --no-cache-dir -e ".[test,forecast,spark]" "pyspark==${SPARK_VERSION}" "pandas>=2.0,<3" \
+    && case "$(python -c 'import platform; print(platform.python_version())')" in \
+    3.15.*) \
+        python -m pip install --no-cache-dir -e ".[automl,blendsearch,spark]" "pyspark==${SPARK_VERSION}" \
+            "mlflow-skinny==2.22.1" rgf-python pytest pytest-rerunfailures coverage psutil ;; \
+    *) \
+        python -m pip install --no-cache-dir torch torchvision --index-url https://download.pytorch.org/whl/cpu \
+        && python -m pip install --no-cache-dir -e ".[test,forecast,spark]" "pyspark==${SPARK_VERSION}" "pandas>=2.0,<3" ;; \
+    esac \
     && ln -s "$(python -c 'import os,pyspark; print(os.path.dirname(pyspark.__file__))')" /opt/spark \
     && mkdir -p /opt/spark/conf /shared /coverage \
     && python -c "import pathlib,sysconfig; (pathlib.Path(sysconfig.get_paths()['purelib'])/'coverage_subprocess.pth').write_text('import coverage; coverage.process_startup()\n')"

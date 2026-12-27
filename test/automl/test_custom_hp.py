@@ -19,31 +19,34 @@ except ImportError:
     or (sys.platform == "win32" and platform.machine() == "ARM64"),
     reason="do not run on mac os, transformers not installed, or win-arm64 machine (datasets not available)",
 )
-def test_custom_hp_nlp():
-    from test.nlp.utils import get_automl_settings, get_toy_data_seqclassification
+def test_custom_hp_nlp(tmp_path, monkeypatch):
+    from test.nlp.utils import create_local_checkpoint, get_automl_settings, get_toy_data_seqclassification
 
     X_train, y_train, X_val, y_val, X_test = get_toy_data_seqclassification()
+    # FLAML includes the model name in trial directories; avoid Windows drive letters.
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("HF_HUB_OFFLINE", "1")
+    checkpoint = tmp_path / "checkpoint"
+    checkpoint.mkdir()
+    create_local_checkpoint(checkpoint, 2)
 
     automl = AutoML()
 
     automl_settings = get_automl_settings()
-    automl_settings["custom_hp"] = None
     automl_settings["custom_hp"] = {
         "transformer": {
-            "model_path": {
-                # torch>=2.16 rejects legacy pytorch_model.bin files; use a checkpoint with safetensors.
-                "domain": tune.choice(["google/bert_uncased_L-2_H-128_A-2"]),
-            },
+            "model_path": {"domain": tune.choice([checkpoint.name])},
             "num_train_epochs": {"domain": 3},
         }
     }
     automl_settings["fit_kwargs_by_estimator"] = {
         "transformer": {
-            "output_dir": "test/data/output/",
+            "output_dir": "training",
             "fp16": False,
         }
     }
     automl.fit(X_train=X_train, y_train=y_train, **automl_settings)
+    assert automl.best_config["model_path"] == checkpoint.name
 
 
 def test_custom_hp():

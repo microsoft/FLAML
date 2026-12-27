@@ -1196,8 +1196,6 @@ class MLflowIntegration:
         )
         if automl._state.error_metric.startswith("1-"):
             automl_metric_value = 1 - search_state.val_loss
-        elif automl._state.error_metric.startswith("-"):
-            automl_metric_value = -search_state.val_loss
         else:
             automl_metric_value = search_state.val_loss
 
