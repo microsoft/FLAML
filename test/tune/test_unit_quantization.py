@@ -31,3 +31,23 @@ def test_cfo_moves_quantized_normal(mean, sd, q, target):
     )
     assert len({trial.config["x"] for trial in analysis.trials}) > 1
     assert abs(analysis.best_config["x"] - target) <= q
+
+
+@pytest.mark.parametrize("q, target", [(5, 0), (0.5, -2), (2, 4)])
+def test_cfo_converges_with_quantized_normal_in_mixed_space(q, target):
+    losses = []
+    for seed in range(20, 25):
+        space = {"lr": tune.uniform(0, 1), "y": tune.uniform(0, 1), "x": qrandn(0, 1, q)}
+        analysis = tune.run(
+            lambda c: {"loss": (c["lr"] - 0.7314) ** 2 + (c["y"] - 0.2178) ** 2 + (c["x"] - target) ** 2},
+            config=space,
+            search_alg=CFO(space=space, metric="loss", mode="min", seed=seed),
+            metric="loss",
+            mode="min",
+            num_samples=300,
+            use_ray=False,
+            verbose=0,
+        )
+        assert len({trial.config["x"] for trial in analysis.trials}) > 1
+        losses.append(analysis.best_result["loss"])
+    assert np.median(losses) < 1e-3
