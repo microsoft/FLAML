@@ -604,7 +604,9 @@ class SEFRClassifier(ClassifierMixin, SKLearnBaseEstimator):
         self._fit_scaler(X)
         # X is a private copy once duplicates were summed or zero-weight rows dropped,
         # so scaling can reuse it; otherwise it may share the caller's arrays
-        X = self._scale(X, copy=X is validated)
+        copy = X is validated
+        del validated
+        X = self._scale(X, copy=copy)
 
         self.coef_, self.intercept_, score_mean = self._fit_heads(X, y_index, sample_weight, class_totals)
         score_std = self._score_std(X, sample_weight, score_mean)
