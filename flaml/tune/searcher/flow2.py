@@ -4,6 +4,7 @@
 #  * project root for license information.
 import logging
 from collections import defaultdict
+from collections.abc import Hashable
 from typing import Dict, Optional, Tuple
 
 import numpy as np
@@ -34,6 +35,17 @@ from ..space import (
 )
 
 logger = logging.getLogger(__name__)
+
+
+def _hashable(value):
+    """Convert (nested) lists and dicts, e.g., from tune.choice, into hashable values."""
+    if isinstance(value, dict):
+        return dict, frozenset((k, _hashable(v)) for k, v in value.items())
+    if isinstance(value, list):
+        return list, tuple(_hashable(v) for v in value)
+    if isinstance(value, tuple):
+        return tuple(_hashable(v) for v in value)
+    return value if isinstance(value, Hashable) else repr(value)
 
 
 class FLOW2(Searcher):
@@ -748,15 +760,14 @@ class FLOW2(Searcher):
                 if (
                     self.hierarchical
                     and domain is not None
-                    and not isinstance(domain, (str, int, float, sample.Domain))
+                    and not isinstance(domain, (str, int, float, list, tuple, sample.Domain))
                 ):
-                    # not domain or hashable
-                    # get rid of list type for hierarchical search space.
+                    # not domain or constant with a signature
                     continue
                 if isinstance(domain, sample.Integer):
                     value_list.append(int(round(value)))
                 else:
-                    value_list.append(value)
+                    value_list.append(_hashable(value))
         return tuple(value_list)
 
     @property

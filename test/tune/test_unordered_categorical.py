@@ -4,6 +4,7 @@ import numpy as np
 import pytest
 
 from flaml import CFO, tune
+from flaml.tune.searcher.flow2 import FLOW2
 from flaml.tune.space import add_cost_to_space, denormalize
 
 CATEGORIES = [
@@ -77,3 +78,45 @@ def test_denormalize_unordered_categorical_keeps_seeded_draws(categories, make_r
     for _ in range(50):
         config = denormalize({"h": 0.9}, space, {"h": reference}, {"h": 0.5 / len(categories)}, rng)
         assert config["h"] == old_rng.choice(others)
+
+
+@pytest.mark.parametrize(
+    "categories",
+    [
+        [[64], [64, 32]],
+        [([1],), ([1], [2])],
+        [[{"a": 1}], [{"a": 1}, {"b": [2]}]],
+        [{"a": [1]}, {"a": [2]}],
+        [{"a": tune.choice([[1], [2, 3]])}, {"a": [4]}],
+    ],
+)
+def test_cfo_moves_list_and_dict_choice(categories):
+    evaluated = []
+
+    def objective(config):
+        evaluated.append(repr(config["h"]))
+        return {"loss": len(evaluated)}
+
+    tune.run(
+        objective,
+        config={"h": tune.choice(categories)},
+        search_alg=CFO(),
+        metric="loss",
+        mode="min",
+        num_samples=30,
+        verbose=0,
+        mlflow_logging=False,
+    )
+    assert len(set(evaluated)) == len(evaluated) > 1
+
+
+def test_config_signature_of_nested_values():
+    flow2 = FLOW2({}, "loss", "min", {"h": tune.choice([[1], [2]])})
+
+    def signature(value):
+        return flow2.config_signature({"h": value})
+
+    values = [[], [1], [1, 2], [2, 1], [[1], 2], [[1, 2]], (1, 2), [{"a": 1}], [{"a": 2}], [{"a": [1], "b": 2}], "[1]"]
+    assert len({signature(value) for value in values}) == len(values)
+    assert signature([{"a": [1], "b": 2}]) == signature([{"b": 2, "a": [1]}])
+    assert signature((1, 2)) == ((1, 2),)
