@@ -230,6 +230,50 @@ def test_tune_detaches_log_before_close(tmp_path, monkeypatch):
     assert "during close" not in path.read_text()
 
 
+def test_tune_keeps_finished_run_log_closed_after_nested_scope(tmp_path, monkeypatch):
+    from flaml.tune.logger import _configure_logging, _logging_scope, logger
+
+    path = tmp_path / "first.log"
+    stream = io.StringIO()
+    handlers = [logging.StreamHandler(stream)]
+    monkeypatch.setattr(logger, "handlers", handlers)
+    ready, finish = Event(), Event()
+
+    def objective(config):
+        logger.warning("first run")
+        ready.set()
+        assert finish.wait(timeout=10)
+        return 1
+
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        first = pool.submit(
+            tune.run, objective, config={}, num_samples=1, log_file_name=str(path), mlflow_logging=False
+        )
+        try:
+            assert ready.wait(timeout=10)
+            owned = next(h for h in logger.handlers if isinstance(h, logging.FileHandler))
+            # AutoML changes only the level before its nested Tune run swaps the handlers.
+            with _logging_scope(logger):
+                with _configure_logging():
+                    logger.setLevel(logging.WARNING)
+                with _logging_scope(logger):
+                    with _configure_logging():
+                        logger.handlers = handlers.copy()
+                    finish.set()
+                    first.result()
+                    assert owned.stream is None
+                    contents = path.read_bytes()
+                logger.warning("after first run ended")
+                assert owned.stream is None
+                assert path.read_bytes() == contents
+                assert owned not in logger.handlers
+        finally:
+            finish.set()
+    assert b"first run" in contents
+    assert "after first run ended" in stream.getvalue()
+    assert logger.handlers is handlers
+
+
 def test_quiet_fit_silences_searcher_setup_in_outer_run(tmp_path):
     X, y = load_iris(return_X_y=True)
     path = tmp_path / "outer.log"

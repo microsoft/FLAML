@@ -36,7 +36,7 @@ from flaml.tune.spark.utils import PySparkOvertimeMonitor, check_spark
 
 from ._objectives import _is_valid_score, _lexico_best_index, _with_lexico_defaults
 from .analysis import ExperimentAnalysis as LocalExperimentAnalysis
-from .logger import _configure_logging, _logging_scope, logger, logger_formatter
+from .logger import _configure_logging, _detach_run_handler, _logging_scope, logger, logger_formatter
 from .result import (
     AUTO_RESULT_KEYS,
     CONFIG_PREFIX,
@@ -555,7 +555,7 @@ def _tuning_runtime():
             _run_context.reset(token)
             for handler in state["handlers"]:
                 try:
-                    logger.removeHandler(handler)
+                    _detach_run_handler(logger, handler)
                     handler.close()
                 except BaseException as error:
                     errors.append(error)

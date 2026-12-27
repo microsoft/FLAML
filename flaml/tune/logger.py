@@ -28,6 +28,15 @@ def _configure_logging():
         yield
 
 
+def _detach_run_handler(target, handler):
+    """Remove a finished run's handler from the logger and any restorable snapshots."""
+    with _log_lock:
+        target.removeHandler(handler)
+        for state in _log_scopes.get(target, ()):
+            if handler in state.handlers:
+                state.handlers.remove(handler)
+
+
 @contextmanager
 def _logging_scope(target):
     """Restore the last active configuration, even if overlapping calls finish out of order."""
