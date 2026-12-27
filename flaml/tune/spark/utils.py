@@ -20,7 +20,6 @@ logger = logging.getLogger(__name__)
 logger_formatter = logging.Formatter(
     "[%(name)s: %(asctime)s] {%(lineno)d} %(levelname)s - %(message)s", "%m-%d %H:%M:%S"
 )
-logger.propagate = False
 _broadcast_code_lock = threading.RLock()
 _published_code_aliases = set()
 _published_code_revisions = {}

@@ -27,7 +27,7 @@ class ColoredFormatter(logging.Formatter):
         return formatted
 
 
-logger = logging.getLogger(__name__)
+logger = logging.getLogger(__package__)
 use_color = True
 if os.getenv("FLAML_LOG_NO_COLOR"):
     use_color = False
@@ -35,7 +35,6 @@ if os.getenv("FLAML_LOG_NO_COLOR"):
 logger_formatter = ColoredFormatter(
     "[%(name)s: %(asctime)s] {%(lineno)d} %(levelname)s - %(message)s", "%m-%d %H:%M:%S", use_color
 )
-logger.propagate = False
 
 
 def init_logger(name=None):
@@ -48,8 +47,7 @@ def init_logger(name=None):
 
     Args:
         name: Logger name to retrieve via ``logging.getLogger(name)``.
-            Defaults to ``None``, which returns the module's existing logger
-            (``flaml.automl.logger``). Typical callers pass ``__name__``.
+            Defaults to the package logger (``flaml.automl``).
 
     Returns:
         The configured ``logging.Logger`` instance.

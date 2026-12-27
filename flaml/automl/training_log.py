@@ -12,7 +12,7 @@ from typing import IO
 
 import numpy as np
 
-logger = logging.getLogger("flaml.automl")
+logger = logging.getLogger(__name__)
 
 
 def _encode_record(record):
