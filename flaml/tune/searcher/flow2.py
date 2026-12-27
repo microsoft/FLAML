@@ -172,7 +172,8 @@ class FLOW2(Searcher):
             self._space_keys = sorted(self._tunable_keys)
         self.hierarchical = hier
         if self.resource_attr and self.resource_attr not in self._space and self.max_resource:
-            self.min_resource = self.min_resource or self._min_resource()
+            # The first trial uses min_resource as is, so it must not exceed max_resource.
+            self.min_resource = min(self.min_resource or self._min_resource(), self.max_resource)
             self._resource = self._round(self.min_resource)
             if not hier:
                 self._space_keys.append(self.resource_attr)
