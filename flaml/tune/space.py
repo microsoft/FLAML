@@ -263,8 +263,12 @@ def add_cost_to_space(space: Dict, low_cost_point: Dict, choice_cost: Dict):
                     # automatically decide whether to order the choices based on the value type
                     domain.ordered = ordered = all(isinstance(x, (int, float)) for x in domain.categories)
                 if ordered:
-                    # sort the choices by value
-                    ind = np.argsort(domain.categories)
+                    if all(isinstance(x, (int, float, np.number)) for x in domain.categories):
+                        # sort the choices by value
+                        ind = np.argsort(domain.categories)
+                    else:
+                        # the values don't tell the order of the choices: keep the order they are given in
+                        ind = np.arange(len(domain.categories))
                     domain.categories = [domain.categories[i] for i in ind]
 
             if low_cost and low_cost not in domain.categories:
