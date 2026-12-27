@@ -1,4 +1,8 @@
+import os
+import pickle
 import random
+import subprocess
+import sys
 
 import numpy as np
 import pytest
@@ -120,3 +124,29 @@ def test_config_signature_of_nested_values():
     assert len({signature(value) for value in values}) == len(values)
     assert signature([{"a": [1], "b": 2}]) == signature([{"b": 2, "a": [1]}])
     assert signature((1, 2)) == ((1, 2),)
+
+
+def test_config_signature_of_sets_survives_restart():
+    code = """if True:
+        import pickle, sys
+        from flaml import tune
+        from flaml.tune.searcher.flow2 import FLOW2
+
+        choices = [{"a", "b", "c", "d"}, [{"e", "f", "g", "h"}]]
+        flow2 = FLOW2({}, "loss", "min", {"h": tune.choice(choices)})
+        signatures = [flow2.config_signature({"h": value}) for value in choices]
+        sys.stdout.write(pickle.dumps(signatures).hex())
+    """
+    outputs = [
+        subprocess.run(
+            [sys.executable, "-c", code],
+            env={**os.environ, "PYTHONHASHSEED": str(seed)},
+            stdout=subprocess.PIPE,
+            text=True,
+            check=True,
+        ).stdout
+        for seed in range(3)
+    ]
+    first, *others = (pickle.loads(bytes.fromhex(output)) for output in outputs)
+    assert first[0] != first[1]
+    assert all(other == first for other in others)

@@ -38,13 +38,15 @@ logger = logging.getLogger(__name__)
 
 
 def _hashable(value):
-    """Convert (nested) lists and dicts, e.g., from tune.choice, into hashable values."""
+    """Convert (nested) lists, dicts and sets, e.g., from tune.choice, into hashable values."""
     if isinstance(value, dict):
         return dict, frozenset((k, _hashable(v)) for k, v in value.items())
     if isinstance(value, list):
         return list, tuple(_hashable(v) for v in value)
     if isinstance(value, tuple):
         return tuple(_hashable(v) for v in value)
+    if isinstance(value, set):
+        return set, frozenset(value)
     return value if isinstance(value, Hashable) else repr(value)
 
 
