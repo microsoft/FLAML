@@ -402,11 +402,9 @@ def test_numpy_string_in_column_without_training_values():
     np.testing.assert_array_equal(estimator.predict(row), y[:1])
 
 
-@pytest.mark.parametrize("name", ["SKLearnEstimator", "LGBMEstimator", "CatBoostEstimator"])
+@pytest.mark.parametrize("name", ["LGBMEstimator", "RandomForestEstimator", "CatBoostEstimator"])
 def test_numpy_strings_after_training_without_string_columns(name):
-    from flaml.automl import model
-
-    estimator = getattr(model, name)(task="binary")
+    estimator = _small_estimator(name)
     estimator._fit_preprocess(np.array([[0.1, 1], [0.9, 2]], dtype=object))
     # numbers given as text keep their value, instead of getting a code that depends on the batch
     encoded = estimator._preprocess(np.array([["0.9", 1], ["0.1", 2]], dtype=object))
