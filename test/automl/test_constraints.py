@@ -1020,6 +1020,29 @@ def test_intermediate_results_are_penalized():
     assert feasible["loss_lagrange"] == 0.05
 
 
+@pytest.mark.parametrize("violation", [{"m": 5}, {}], ids=["constant", "missing"])
+def test_cfo_leaves_an_infeasible_area_without_a_gradient(violation):
+    from flaml.tune.searcher.blendsearch import CFO
+
+    # every point with x < 0.3 gets the same penalty, so a local search that starts there can't find
+    # the way out; the search has to try new start points until one is feasible
+    for seed in range(5):
+        searcher = CFO(
+            metric="loss",
+            mode="min",
+            space={"x": tune.uniform(0, 1)},
+            points_to_evaluate=[{"x": 0}],
+            metric_constraints=[("m", "<=", 1)],
+            seed=seed,
+        )
+        for i in range(60):
+            config = searcher.suggest(f"t{i}")
+            if config is not None:
+                values = violation if config["x"] < 0.3 else {"m": 0}
+                searcher.on_trial_complete(f"t{i}", {"loss": config["x"], "config": config, **values})
+        assert searcher._metric_constraint_satisfied, seed
+
+
 @pytest.mark.parametrize("start_value", [2.0, float(2**60)])
 def test_cfo_moves_away_from_an_infeasible_categorical_start(start_value):
     from flaml import tune

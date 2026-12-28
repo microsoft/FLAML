@@ -669,9 +669,15 @@ class BlendSearch(Searcher):
                         # self._gs.add_evaluated_point(converted, objective)
                 elif (
                     metric_constraint_satisfied
-                    # without a global search, only a local search can move away from an
-                    # infeasible start point, so it starts from the penalized result
-                    or (self._gs is None and not self._metric_constraint_satisfied)
+                    # without a global search, new start points are random steps from the low-cost config,
+                    # which keep its unordered choices. If the space has nothing else, only a local search
+                    # can move away from an infeasible start point, so it starts from the penalized result.
+                    # In other spaces it could get stuck where every point nearby is equally bad.
+                    or (
+                        self._gs is None
+                        and not self._metric_constraint_satisfied
+                        and len(self._ls._unordered_cat_hp) == len(self._ls._tunable_keys)
+                    )
                 ) and self._create_condition(result):
                     # thread creator
                     thread_id = self._thread_count
