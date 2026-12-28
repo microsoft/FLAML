@@ -21,6 +21,8 @@ def choice(categories: Sequence, order=None):
         categories (Sequence): Sequence of categories to sample from.
         order (bool): Whether the categories have an order. If None, will be decided autoamtically:
             Numerical categories have an order, while string categories do not.
+            When True, numerical categories are ordered by value, and other categories
+            by their position in `categories`, e.g., `choice(["small", "medium", "large"], order=True)`.
     """
     domain = sample.Categorical(categories).uniform()
     domain.ordered = order if order is not None else all(isinstance(x, (int, float)) for x in categories)
