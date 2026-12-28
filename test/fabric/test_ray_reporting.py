@@ -473,6 +473,40 @@ def test_native_ray_report_metrics_exclude_optimizer_annotations(ray_workers, tm
                 assert mlflow.MlflowClient().get_run(result.best_run_id).data.metrics == metrics
 
 
+@pytest.mark.parametrize(
+    "threshold, best",
+    [
+        (0, 0.5),
+        # without a feasible trial, the best trial overall is returned
+        (10, -3.0),
+    ],
+)
+def test_ray_best_trial_respects_metric_constraints(ray_workers, tmp_path, threshold, best):
+    from flaml import tune
+
+    def evaluate(config):
+        # loss is lowest for x = -3, but a negative margin violates margin >= 0
+        return {"loss": config["x"], "margin": config["x"]}
+
+    points = [{"x": -3.0}, {"x": 2.0}, {"x": 0.5}]
+    analysis = tune.run(
+        evaluate,
+        config={"x": tune.uniform(-5, 5)},
+        metric="loss",
+        mode="min",
+        points_to_evaluate=points,
+        num_samples=len(points),
+        metric_constraints=[("margin", ">=", threshold)],
+        use_ray=True,
+        verbose=0,
+        **_ray_storage(tmp_path),
+    )
+    assert sorted(trial.last_result["loss"] for trial in analysis.trials) == [-3.0, 0.5, 2.0]
+    assert analysis.best_trial.config["x"] == best
+    assert analysis.best_config["x"] == best
+    assert analysis.best_result["loss"] == best
+
+
 def test_native_ray_report_stop_finishes_the_owned_run(ray_workers, tmp_path, monkeypatch):
     from unittest.mock import patch
 

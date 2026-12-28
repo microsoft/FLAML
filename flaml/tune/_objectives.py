@@ -131,8 +131,8 @@ def _metric_constraint_violations(result, metric_constraints):
     looked up under ``metric_for_logging``, where AutoML reports the metrics of a custom
     metric function, except for ``pred_time``, which it reports in the result itself. NaN
     can't satisfy a constraint, so its violation is ``inf``. The entry is None when the
-    result has no numeric value for the metric. A 0-d or one-element array is read as the number
-    it holds. A constraint is skipped, with a violation of 0, if the value is masked or an array holding None.
+    result has no numeric value for the metric: it is absent, None, masked or an array holding
+    None. A 0-d or one-element array is read as the number it holds.
     """
     _check_metric_constraints(metric_constraints)
     result = flatten_dict(result or {})
@@ -143,13 +143,9 @@ def _metric_constraint_violations(result, metric_constraints):
         names = [f"metric_for_logging/{name}", name]
         if name == "pred_time":
             names.reverse()
-        reported = result.get(names[0], result.get(names[1]))
-        value = _scalar(reported)
+        value = _scalar(result.get(names[0], result.get(names[1])))
         kind = _real_kind(value)
-        if np.ma.is_masked(value) or (value is None and isinstance(reported, np.ndarray)):
-            # reported as missing, so the constraint is not checked
-            violations.append(0)
-        elif kind is None:
+        if kind is None:
             violations.append(None)
         elif kind == "nan":
             violations.append(math.inf)
