@@ -116,6 +116,29 @@ def test_cfo_moves_list_and_dict_choice(categories):
     assert len(set(evaluated)) == len(evaluated) > 1
 
 
+def test_cfo_samples_domain_when_switching_to_dict_choice():
+    probabilities = []
+
+    def objective(config):
+        if config["h"] == "none":
+            return {"loss": 1.0}
+        p = config["h"]["p"]
+        probabilities.append(p)
+        return {"loss": p}
+
+    tune.run(
+        objective,
+        config={"h": tune.choice(["none", {"p": tune.uniform(0, 1)}])},
+        search_alg=CFO(low_cost_partial_config={"h": "none"}),
+        metric="loss",
+        mode="min",
+        num_samples=30,
+        verbose=0,
+        mlflow_logging=False,
+    )
+    assert probabilities and all(0 <= p <= 1 for p in probabilities)
+
+
 def test_cfo_ignores_fixed_callbacks_in_hierarchical_space():
     class Callback:
         pass

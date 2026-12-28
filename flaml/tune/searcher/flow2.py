@@ -31,6 +31,7 @@ from ..space import (
     complete_config,
     denormalize,
     generate_variants_compatible,
+    is_constant,
     normalize,
 )
 
@@ -669,6 +670,10 @@ class FLOW2(Searcher):
                 move[key] += self._direction_tried[i]
         self._project(move)
         config = self.denormalize(move)
+        if self.hierarchical and not is_constant(config):
+            # Switching to a dictionary choice can introduce new domains.
+            _, generated = next(generate_variants_compatible({"config": config}, random_state=self.rs_random))
+            config = generated["config"]
         self._proposed_by[trial_id] = self.incumbent
         self._configs[trial_id] = (config, self.step)
         self._num_proposedby_incumbent += 1

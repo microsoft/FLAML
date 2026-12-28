@@ -325,9 +325,13 @@ def normalize(
                         # no low cost index. randomly pick one as init point
                         continue
                 else:
-                    # nested dict
-                    config_norm[key] = value
-                    continue
+                    # A mixed choice still has a scalar coordinate after sampling a dictionary.
+                    mixed = isinstance(value, dict) and any(not isinstance(cat, dict) for cat in domain.categories)
+                    index = indexof(domain, value) if mixed else None
+                    if index is None:
+                        config_norm[key] = value
+                        continue
+                    value = domain.categories[index]
             # normalize categorical
             n = len(domain.categories)
             if domain.ordered:
