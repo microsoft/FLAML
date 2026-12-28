@@ -64,7 +64,7 @@ from flaml.default import suggest_learner
 from flaml.fabric import is_fabric_runtime
 from flaml.fabric.logger import init_kusto_logger
 from flaml.fabric.telemetry import log_telemetry
-from flaml.tune._objectives import _constraint_value, _is_valid_score, _to_exact, _to_float
+from flaml.tune._objectives import _as_python_number, _constraint_value, _is_valid_score, _to_exact, _to_float
 from flaml.tune.searcher.suggestion import Searcher
 from flaml.tune.spark.utils import check_spark, get_broadcast_data
 from flaml.version import __version__ as flaml_version
@@ -2793,13 +2793,17 @@ class AutoML(BaseEstimator):
         train_time_limit = train_time_limit or self._settings.get("train_time_limit")
         # a copy, so adding pred_time_limit below changes neither the caller's list nor the settings
         self._metric_constraints = list(metric_constraints or self._settings.get("metric_constraints") or [])
-        for constraint in self._metric_constraints:
+        for i, constraint in enumerate(self._metric_constraints):
             try:
+                threshold = constraint[2]
+                if isinstance(threshold, np.ndarray):
+                    # the number that a 0-d or one-element array holds
+                    threshold = _as_python_number(threshold)
                 valid = (
                     len(constraint) == 3
                     and constraint[1] in ("<=", ">=")
-                    and isinstance(constraint[2], (numbers.Real, Decimal))
-                    and constraint[2] == constraint[2]  # False only for NaN
+                    and isinstance(threshold, (numbers.Real, Decimal))
+                    and threshold == threshold  # False only for NaN
                 )
             except (TypeError, KeyError, IndexError, ArithmeticError):
                 # ArithmeticError: comparing a signaling Decimal NaN raises InvalidOperation
@@ -2809,6 +2813,7 @@ class AutoML(BaseEstimator):
                     "Each metric constraint must be a (metric, sign, threshold) tuple with sign '<=' or '>=' "
                     f"and a numeric threshold other than NaN, got {constraint!r} in metric_constraints."
                 )
+            self._metric_constraints[i] = (*constraint[:2], threshold)
         if np.isfinite(pred_time_limit):
             self._metric_constraints.append(("pred_time", "<=", pred_time_limit))
         verbose = self._settings.get("verbose") if verbose is None else verbose

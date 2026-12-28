@@ -2,6 +2,7 @@
 #  * Copyright (c) Microsoft Corporation. All rights reserved.
 #  * Licensed under the MIT License. See LICENSE file in the
 #  * project root for license information.
+import math
 import operator
 import pickle
 import sys
@@ -53,6 +54,10 @@ class BlendSearch(Searcher):
 
     lagrange = "_lagrange"  # suffix for lagrange-modified metric
     LocalSearch = FLOW2
+    # the trial being completed from a reward alone, see _complete_from_reward
+    _reward_only_trial = None
+    # metric constraints already warned about as missing from a result
+    _unreported_metric_constraints = frozenset()
 
     def __init__(
         self,
@@ -530,15 +535,15 @@ class BlendSearch(Searcher):
         for the penalty. It is computed exactly where the numbers are rational, so float(2**60)
         against 2**60 + 1 is a violation of 1, not 0. One beyond the float range, or infinite, is the
         largest float, so it stays the larger violation, and one that rounds to zero is the smallest
-        positive float. A NaN has no size to compare, so it counts as a violation of ``self.penalty``,
-        and so does a value that can't be compared with the threshold, or whose comparison isn't a
-        Boolean, such as pd.NA.
+        positive float. A missing value (None or NaN) has no size to compare, so its violation is ``inf``,
+        and so is that of a value that can't be compared with the threshold, or whose comparison isn't
+        a Boolean, such as pd.NA.
         """
         try:
             if _compare(operator.le if sign == "<=" else operator.ge, value, threshold):
                 return None
         except (TypeError, ValueError):
-            return float(self.penalty)
+            return math.inf
         # as Python numbers, because a Fraction of a NumPy integer computes with its type, which can overflow
         value, threshold = _to_python_number(value), _to_python_number(threshold)
         try:
@@ -552,18 +557,19 @@ class BlendSearch(Searcher):
             # an infinite value or threshold, or a finite difference beyond the float range
             return sys.float_info.max
         except (TypeError, ValueError):
-            return float(self.penalty)
+            return math.inf
         if np.isnan(violation):
-            return float(self.penalty)
+            return math.inf
         # e.g. float(2**60) against 2**60 + 1, whose difference rounds to zero
         return min(max(violation, sys.float_info.min), sys.float_info.max)
 
-    def _penalized_objective(self, result, update_penalty):
+    def _penalized_objective(self, result, update_penalty, reward_only=False):
         """Return the objective of a result plus its constraint penalty, and whether it is feasible.
 
         Only completed trials update the penalty coefficients (``update_penalty``); intermediate
         reports are penalized the same way, so that a local search doesn't take an infeasible
-        intermediate result as its incumbent.
+        intermediate result as its incumbent. A missing value violates its constraint, unless
+        ``reward_only``: such a result can't show whether the constraint holds.
         """
         # the penalty is a float, which e.g. a Decimal loss doesn't mix with
         objective = float(_as_python_number(result[self._metric]))
@@ -571,12 +577,25 @@ class BlendSearch(Searcher):
         for i, (metric_constraint, sign, threshold) in enumerate(self._metric_constraints):
             value = _constraint_value(result, metric_constraint)
             if value is None:
-                continue
+                if reward_only:
+                    continue
+                # an intermediate report can lack a metric that the trial reports at its end
+                if update_penalty and metric_constraint not in self._unreported_metric_constraints:
+                    logger.warning(
+                        f"Trial result has no numeric value for {metric_constraint!r} in metric constraints; "
+                        "treating it as violated."
+                    )
+                    self._unreported_metric_constraints |= {metric_constraint}
             violation = self._constraint_violation(value, sign, threshold)
             if violation is None:
                 continue
             # the comparison failed, so the trial is infeasible whatever the size of the penalty
             satisfied = False
+            if math.isinf(violation):
+                # a missing value adds a fixed large term. It says nothing about the size of the
+                # other violations, so it doesn't change the coefficient
+                objective += self.penalty**2 * self._ls.metric_op
+                continue
             objective += self._metric_constraint_penalty[i] * violation * self._ls.metric_op
             if update_penalty:
                 # a huge violation doesn't push the coefficient beyond its initial value, where every later
@@ -596,7 +615,9 @@ class BlendSearch(Searcher):
         metric_constraint_satisfied = True
         if result and not error and self._metric_constraints and FLOW2._valid_objective(result.get(self._metric)):
             # account for metric constraints if any
-            objective, metric_constraint_satisfied = self._penalized_objective(result, update_penalty=True)
+            objective, metric_constraint_satisfied = self._penalized_objective(
+                result, update_penalty=True, reward_only=trial_id == self._reward_only_trial
+            )
             result[self._metric + self.lagrange] = objective
             if metric_constraint_satisfied and not self._metric_constraint_satisfied:
                 # found a feasible point
@@ -671,6 +692,14 @@ class BlendSearch(Searcher):
             self._candidate_start_points and trial_id in self._candidate_start_points
         ):
             del self._subspace[trial_id]
+
+    def _complete_from_reward(self, trial_id: str, result: Dict):
+        """Complete a trial whose result has only the reward, e.g., from evaluated_rewards."""
+        self._reward_only_trial = trial_id
+        try:
+            self.on_trial_complete(trial_id, result)
+        finally:
+            self._reward_only_trial = None
 
     def _create_thread(self, config, result, space):
         if self.lexico_objectives is None:
@@ -955,7 +984,7 @@ class BlendSearch(Searcher):
             if reward is not None:
                 result = {self._metric: reward, self.cost_attr: 1, "config": config}
                 # result = self._result[config_signature]
-                self.on_trial_complete(trial_id, result)
+                self._complete_from_reward(trial_id, result)
                 return
         if self._use_incumbent_result_in_evaluation:
             if self._trial_proposed_by[trial_id] > 0:
@@ -1164,15 +1193,22 @@ class BlendSearchTuner(BlendSearch, NNITuner):
             parameters: object created by `generate_parameters()`.
             value: final metrics of the trial, including default metric.
         """
+        reported = value if isinstance(value, dict) else {}
         result = {
+            # other reported metrics, e.g., for metric constraints
+            **reported,
             "config": parameters,
-            self._metric: extract_scalar_reward(value),
-            self.cost_attr: 1 if isinstance(value, float) else value.get(self.cost_attr, value.get("sequence", 1)),
             # if nni does not report training cost,
             # using sequence as an approximation.
             # if no sequence, using a constant 1
+            self.cost_attr: reported.get(self.cost_attr, reported.get("sequence", 1)),
+            # the reward goes last, as the metric can be the cost itself
+            self._metric: extract_scalar_reward(value),
         }
-        self.on_trial_complete(str(parameter_id), result)
+        if isinstance(value, dict):
+            self.on_trial_complete(str(parameter_id), result)
+        else:
+            self._complete_from_reward(str(parameter_id), result)
 
     ...
 

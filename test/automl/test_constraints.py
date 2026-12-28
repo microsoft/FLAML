@@ -673,6 +673,9 @@ def test_pred_time_constraint_reads_the_result():
         ("val_loss", "<=", float("nan")),
         ("val_loss", "<=", Decimal("NaN")),
         ("val_loss", "<=", Decimal("sNaN")),
+        ("val_loss", "<=", np.array([float("nan")])),
+        ("val_loss", "<=", np.array([0.5, 1.0])),
+        ("val_loss", "<=", np.ma.masked),
         None,
         {},
     ],
@@ -704,8 +707,8 @@ def test_invalid_metric_constraint_raises_before_training(hpo_method, constraint
 
 @pytest.mark.parametrize(
     "threshold",
-    [Fraction(9, 10), Decimal("0.9"), 10**20, 10**400, np.float32(2.0)],
-    ids=["fraction", "decimal", "1e20", "1e400", "float32"],
+    [Fraction(9, 10), Decimal("0.9"), 10**20, 10**400, np.float32(2.0), np.array(0.9), np.array([0.9])],
+    ids=["fraction", "decimal", "1e20", "1e400", "float32", "0d_array", "1d_array"],
 )
 @pytest.mark.parametrize("name", ["m", "val_loss"])
 def test_metric_constraint_accepts_any_real_threshold(name, threshold):
@@ -807,11 +810,11 @@ def test_violation_is_exact():
         # rounded to float16, the threshold would be infinite too, and hold
         (np.float16("inf"), "<=", 1e5, sys.float_info.max),
         (np.longdouble("-inf"), ">=", Fraction(3, 2), sys.float_info.max),
-        # a NaN has no size, so its violation counts as the penalty
-        (np.longdouble("nan"), "<=", Decimal("1.5"), 1e10),
-        # a duration keeps its unit, and isn't a number, so its violation counts as the penalty
+        # a NaN has no size
+        (np.longdouble("nan"), "<=", Decimal("1.5"), float("inf")),
+        # a duration keeps its unit, and isn't a number, so its violation has no size either
         (np.timedelta64(2 * 10**9, "ns"), "<=", np.timedelta64(3, "s"), None),
-        (np.timedelta64(4, "s"), "<=", np.timedelta64(3, "s"), 1e10),
+        (np.timedelta64(4, "s"), "<=", np.timedelta64(3, "s"), float("inf")),
     ],
 )
 def test_violation_of_numpy_numbers(value, sign, threshold, violation):
@@ -895,6 +898,112 @@ def test_huge_violation_does_not_tie_later_ones(huge):
     objectives = _penalized_losses([0, huge, 3e10, 2e10])
     assert objectives[0] == 1.0
     assert objectives[1] > objectives[2] > objectives[3] > 1.0
+
+
+MISSING = [{}, {"m": None}, {"m": float("nan")}, {"m": np.ma.masked}, {"m": np.array([None], dtype=object)}]
+
+
+@pytest.mark.parametrize("mode", ["min", "max"])
+@pytest.mark.parametrize("missing", MISSING, ids=["absent", "none", "nan", "masked", "array_of_none"])
+def test_missing_constraint_value_is_a_violation_in_search_and_selection(missing, mode):
+    from flaml.automl.state import satisfies_metric_constraints
+    from flaml.tune.searcher.blendsearch import CFO
+
+    constraint = ("m", "<=", 0)
+    assert not satisfies_metric_constraints(missing, [constraint])
+    searcher = CFO(metric="loss", mode=mode, space={"x": tune.uniform(-5, 5)}, metric_constraints=[constraint])
+    penalties = []
+    for i, values in enumerate([missing, {"m": 5.0}, {"m": 0.0}, missing, {"m": 5.0}]):
+        # None if the search proposes a known config
+        config = searcher.suggest(f"t{i}") or {"x": float(i)}
+        result = {"loss": 1.0, "config": config, **values}
+        searcher.on_trial_complete(f"t{i}", result)
+        penalties.append((result["loss_lagrange"] - 1.0) * searcher._ls.metric_op)
+        assert searcher._metric_constraint_satisfied == (i >= 2)
+    # it counts more than the measured violation, before and after the first feasible trial, and doesn't
+    # change the coefficient for the measured ones, which is 1 after the feasible trial
+    assert penalties[0] == penalties[3] > penalties[1] > penalties[4] == 5.0
+    assert penalties[2] == 0
+
+
+def _warnings(caplog):
+    return [record.getMessage() for record in caplog.records if record.levelname == "WARNING"]
+
+
+def test_missing_constraint_metric_is_named_in_one_warning(caplog):
+    from flaml.tune.searcher.blendsearch import CFO
+
+    constraints = [("m", "<=", 0), ("n", ">=", 1)]
+    searcher = CFO(metric="loss", mode="min", space={"x": tune.uniform(-5, 5)}, metric_constraints=constraints)
+    config = searcher.suggest("t0")
+    # an intermediate report can lack a metric that the trial reports at its end
+    searcher.on_trial_result("t0", {"loss": 1.0, "n": 2.0, "config": config})
+    assert not _warnings(caplog)
+    for i in range(2):
+        searcher.on_trial_complete(f"t{i}", {"loss": 1.0, "n": 2.0, "config": config})
+        config = searcher.suggest("t1")
+    assert _warnings(caplog) == [
+        "Trial result has no numeric value for 'm' in metric constraints; treating it as violated."
+    ]
+
+
+@pytest.mark.parametrize("searcher", ["CFO", "BlendSearch"])
+def test_evaluated_rewards_are_not_penalized_for_other_metrics(searcher, caplog):
+    # evaluated_rewards give only the objective, so the points can't show that the constraint is violated,
+    # and the search goes on from them as without the constraint
+    from flaml.tune.searcher import blendsearch
+
+    def run(constraints):
+        search = getattr(blendsearch, searcher)(
+            metric="loss",
+            mode="min",
+            space={"x": tune.uniform(-5, 5)},
+            low_cost_partial_config={"x": -5.0},
+            points_to_evaluate=[{"x": 3.0}, {"x": 2.0}],
+            evaluated_rewards=[1.0, 1.0],
+            metric_constraints=constraints,
+        )
+        evaluated = [result[search._ls.metric] for result in search._result.values()]
+        configs = []
+        for i in range(6):
+            config = search.suggest(f"t{i}")
+            configs.append(config)
+            if config is not None:
+                result = {"loss": abs(config["x"]), "m": 0.5, "time_total_s": 1, "config": config}
+                search.on_trial_complete(f"t{i}", result)
+        return evaluated, configs
+
+    evaluated, configs = run([("m", "<=", 1.0)])
+    assert evaluated == [1.0, 1.0]
+    assert (evaluated, configs) == run(None)
+    assert not _warnings(caplog)
+
+
+@pytest.mark.parametrize(
+    "value, penalized",
+    [({"default": 0.5, "m": 0.2}, False), ({"default": 0.5, "m": 2.0}, True), ({"default": 0.5}, True), (0.5, False)],
+    ids=["satisfied", "violated", "missing", "reward_only"],
+)
+def test_nni_results_are_checked_against_the_constraints(monkeypatch, value, penalized):
+    # an NNI trial can report other metrics with its reward; from a number, only the reward is known
+    from flaml.tune.searcher import blendsearch
+
+    # like the function of nni, which may not be installed
+    monkeypatch.setattr(
+        blendsearch, "extract_scalar_reward", lambda value: value["default"] if isinstance(value, dict) else value
+    )
+    tuner = blendsearch.BlendSearchTuner(
+        metric="loss",
+        mode="min",
+        space={"x": tune.uniform(0, 1)},
+        low_cost_partial_config={"x": 0.2},
+        metric_constraints=[("m", "<=", 1.0)],
+    )
+    config = tuner.suggest("1")
+    tuner.receive_trial_result(1, config, value)
+    (result,) = tuner._result.values()
+    assert result["loss"] == 0.5
+    assert (result["loss_lagrange"] > 0.5) == penalized
 
 
 def test_intermediate_results_are_penalized():
