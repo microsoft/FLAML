@@ -4,6 +4,7 @@
 #  * project root for license information.
 import logging
 from collections import defaultdict
+from collections.abc import Hashable
 from typing import Dict, Optional, Tuple
 
 import numpy as np
@@ -38,10 +39,24 @@ from ..space import (
     complete_config,
     denormalize,
     generate_variants_compatible,
+    is_constant,
     normalize,
 )
 
 logger = logging.getLogger(__name__)
+
+
+def _hashable(value):
+    """Convert (nested) lists, dicts and sets, e.g., from tune.choice, into hashable values."""
+    if isinstance(value, dict):
+        return dict, frozenset((k, _hashable(v)) for k, v in value.items())
+    if isinstance(value, list):
+        return list, tuple(_hashable(v) for v in value)
+    if isinstance(value, tuple):
+        return tuple(_hashable(v) for v in value)
+    if isinstance(value, set):
+        return set, frozenset(value)
+    return value if isinstance(value, Hashable) else repr(value)
 
 
 class FLOW2(Searcher):
@@ -671,6 +686,10 @@ class FLOW2(Searcher):
                 move[key] += self._direction_tried[i]
         self._project(move)
         config = self.denormalize(move)
+        if self.hierarchical and not is_constant(config):
+            # Switching to a dictionary choice can introduce new domains.
+            _, generated = next(generate_variants_compatible({"config": config}, random_state=self.rs_random))
+            config = generated["config"]
         self._proposed_by[trial_id] = self.incumbent
         self._configs[trial_id] = (config, self.step)
         self._num_proposedby_incumbent += 1
@@ -759,20 +778,16 @@ class FLOW2(Searcher):
             if key == self.resource_attr:
                 value_list.append(value)
             else:
-                # key must be in space
-                domain = space[key]
-                if (
-                    self.hierarchical
-                    and domain is not None
-                    and not isinstance(domain, (str, int, float, sample.Domain))
-                ):
-                    # not domain or hashable
-                    # get rid of list type for hierarchical search space.
+                # A constant in the original space is fixed across trials. A constant
+                # inside a selected dictionary can distinguish two choices.
+                if self.hierarchical and key in self._space and key not in self._tunable_keys:
                     continue
-                if isinstance(domain, sample.Integer):
-                    value_list.append(int(round(value)))
-                else:
-                    value_list.append(value)
+                domain = space.get(key)
+                if domain is not None and not callable(getattr(domain, "get_sampler", None)):
+                    # The config holds a new copy of the constant in each trial.
+                    value = domain
+                value = int(round(value)) if isinstance(domain, sample.Integer) else _hashable(value)
+                value_list.append((key, value) if self.hierarchical else value)
         return tuple(value_list)
 
     @property
