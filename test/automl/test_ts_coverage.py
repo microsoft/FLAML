@@ -439,6 +439,38 @@ class TestEnrichDataframe:
         assert getattr(est, "feature_cols", None) is None
         self._assert_rebuilds_legacy_generated_features(est)
 
+    def test_prophet_fit_again_drops_the_regressors_of_the_saved_model(self, monkeypatch):
+        # a stand-in for the prophet package that records the regressors, so this runs without it
+        import sys
+        from types import SimpleNamespace
+
+        from flaml.automl.time_series.ts_data import TimeSeriesDataset
+        from flaml.automl.time_series.ts_model import Prophet as ProphetEst
+
+        class FakeProphet:
+            def __init__(self, **params):
+                self.extra_regressors = {}
+
+            def add_regressor(self, name):
+                self.extra_regressors[name] = {}
+
+            def fit(self, df):
+                assert set(self.extra_regressors) <= set(df.columns)
+
+        monkeypatch.setitem(sys.modules, "prophet", SimpleNamespace(Prophet=FakeProphet))
+        params = {"fourier_time_features": False, "monthly_fourier_degree": 0}
+        dates = pd.date_range("2020-01-01", periods=60, freq="D")
+        data = TimeSeriesDataset(pd.DataFrame({"date": dates, "x": range(60), "y": 1.0}), "date", "y")
+        new = ProphetEst(task="ts_forecast", **params)
+        new.fit(data)
+
+        saved = ProphetEst(task="ts_forecast", **params)
+        saved.time_col, saved.target_names = "date", ["y"]
+        saved.user_regressors = ["x", "date_month_sin", "date_month_cos", "date_hour_cos"]
+        saved._model = SimpleNamespace(extra_regressors=dict.fromkeys(saved.user_regressors, {}))
+        saved.fit(data)
+        assert set(saved._model.extra_regressors) == set(new._model.extra_regressors)
+
     @pytest.mark.parametrize("fourier_time_features", [False, True])
     def test_model_saved_before_input_columns_rebuilds_features_of_every_date(self, fourier_time_features):
         # an earlier Prophet also generated features for the other date columns of the training data

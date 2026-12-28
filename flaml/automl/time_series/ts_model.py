@@ -340,6 +340,7 @@ class Prophet(TimeSeriesEstimator):
     def fit(self, X_train, y_train=None, budget=None, **kwargs):
         from prophet import Prophet
 
+        self._model = None  # its regressors must not carry over to this fit
         # the base fit records the input columns, so it sees them before calendar features are added
         super().fit(X_train, y_train, budget=budget, **kwargs)
         X_train = self.enrich(X_train)
