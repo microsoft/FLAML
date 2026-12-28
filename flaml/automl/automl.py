@@ -1942,6 +1942,7 @@ class AutoML(BaseEstimator):
                     "weight_val",
                     "groups_val",
                     "sample_weight_all",
+                    "estimator_weights",
                     "groups",
                     "groups_all",
                     "kf",
@@ -2191,6 +2192,13 @@ class AutoML(BaseEstimator):
         # Reset on every fit, including when the same AutoML changes tasks.
         self._state.holdout_labels = None
         self._state.native_classes = None
+        state = self._state
+        weights = self._get_estimator_weights()
+        if weights:
+            # The split changes the order and the number of rows. Send the row numbers through it in place of a
+            # sample_weight, to find the weights of the rows on each side.
+            weight_val = state.weight_val
+            state.fit_kwargs["sample_weight"] = self._sample_weight_full = np.arange(len(self._y_train_all))
         self._state.task.prepare_data(
             self._state,
             self._X_train_all,
@@ -2205,6 +2213,16 @@ class AutoML(BaseEstimator):
             self._allow_label_overlap,
             **kwargs,
         )
+        state.estimator_weights = None
+        if weights:
+            rows, rows_all, rows_val = state.fit_kwargs.pop("sample_weight"), state.sample_weight_all, state.weight_val
+            split_here = rows_val is not weight_val  # else the caller gave the validation data, or this is cv
+            state.estimator_weights = {
+                name: (weight[rows], weight[rows_all], weight[rows_val] if split_here else weight_val)
+                for name, weight in weights.items()
+            }
+            self._sample_weight_full = state.sample_weight_all = None
+            state.weight_val = weight_val
         native_class_axis = (
             self._state.task.name in ("classification", "binary", "multiclass")
             and not self._label_transformer
@@ -2224,6 +2242,29 @@ class AutoML(BaseEstimator):
             if native_class_axis:
                 self._state.native_classes = labels
         self.data_size_full = self._state.data_size_full
+
+    def _get_estimator_weights(self):
+        """The sample_weight of each estimator that has its own in fit_kwargs_by_estimator.
+
+        Empty if there is a sample_weight for all estimators, which takes precedence.
+        """
+        state = self._state
+        if (
+            self._sample_weight_full is not None
+            or state.task.is_ts_forecast()
+            or isinstance(self._X_train_all, (psDataFrame, psSeries))
+        ):
+            return {}
+        requested = state._requested_estimators
+        if requested == "auto":
+            requested = state.task.default_estimator_list(requested)
+        weights = {}
+        for name, kwargs in state.fit_kwargs_by_estimator.items():
+            weight = np.asarray((kwargs or {}).get("sample_weight"))
+            # some weights are not per row, such as the group weights of XGBRanker, and Spark learners are not used here
+            if weight.shape == (len(self._y_train_all),) and name in requested and not name.endswith("_spark"):
+                weights[name] = weight
+        return weights
 
     @_keep_installed_preprocessing
     @_restore_mlflow_after_fit
@@ -3277,6 +3318,7 @@ class AutoML(BaseEstimator):
 
         if not keep_search_state:
             # release space
+            self._state.estimator_weights = None
             del self._X_train_all, self._y_train_all, self._state.kf
             del self._state.X_train, self._state.X_train_all, self._state.X_val
             del self._state.y_train, self._state.y_train_all, self._state.y_val
