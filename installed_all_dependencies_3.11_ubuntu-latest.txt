@@ -46,7 +46,7 @@ executing==2.3.0
 fastapi==0.169.1
 fastjsonschema==2.22.3
 filelock==4.7.0
--e git+https://github.com/microsoft/FLAML@5f97a3372b8df5a3b62ea0b5bc2e82d69ae9792c#egg=FLAML
+-e git+https://github.com/microsoft/FLAML@692557ce01f4e73585ee98d2fe361f3be9383bee#egg=FLAML
 fonttools==4.69.1
 formulaic==1.2.2
 fqdn==1.6.0
