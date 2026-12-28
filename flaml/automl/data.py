@@ -323,6 +323,20 @@ def _same_time_of_day(wall: "pd.DatetimeIndex") -> bool:
     return bool(int(time_of_day.max()) - int(time_of_day.min()) <= jitter_ticks)
 
 
+def _daily_grid_coords(wall: "pd.DatetimeIndex"):
+    """Local day coordinates snapped to the anchor's time of day, or None for wide jitter."""
+    ticks_per_day = _ticks_per_day(wall)
+    days, times = np.divmod(wall.asi8, ticks_per_day)
+    relative_times = times - times[0]
+    # Round to the nearest recurrence of the anchor time, even across midnight.
+    # Split into days and times first so a wide datetime span cannot overflow.
+    day_adjustment = (relative_times + ticks_per_day // 2) // ticks_per_day
+    jitter = relative_times - day_adjustment * ticks_per_day
+    if jitter.max() - jitter.min() > max(ticks_per_day // 24, 1):
+        return None
+    return days + day_adjustment
+
+
 def _frequency_alignment_error(freq_label) -> ValueError:
     return ValueError(f"Timestamps in {TS_TIMESTAMP_COL!r} do not align with the supplied frequency {freq_label!r}.")
 
@@ -543,11 +557,9 @@ def _strict_wall_dates(dates, freq_label):
 def _calendar_day_offset_steps(dates, step, freq_label):
     if step <= 0:
         raise ValueError("Distinct timestamps must have a positive indexing interval.")
-    wall = _wall_datetime(dates)
-    if not _same_time_of_day(wall):
+    days = _daily_grid_coords(_wall_datetime(dates))
+    if days is None:
         raise _frequency_alignment_error(freq_label)
-    ticks_per_day = _ticks_per_day(wall)
-    days = wall.asi8 // ticks_per_day
     gaps = np.diff(days)
     if (gaps <= 0).any() or (gaps % step != 0).any():
         raise _frequency_alignment_error(freq_label)
@@ -791,14 +803,15 @@ def _calendar_offset_steps(dates, offset, freq_label):
 
 
 def _calendar_day_steps(dates):
-    """Whole-day steps for one-observation-per-local-date series whose times of day
-    differ only by small jitter; None for intraday, duplicate-day, or wider variation."""
+    """Whole-day steps for observations close to distinct daily grid points."""
     wall = _wall_datetime(dates)
     if len(wall) < 2 or not wall.is_monotonic_increasing or not wall.is_unique:
         return None
-    day_offsets = wall.asi8 // _ticks_per_day(wall)
+    day_offsets = _daily_grid_coords(wall)
+    if day_offsets is None:
+        return None
     gaps = np.diff(day_offsets)
-    if (gaps <= 0).any() or not _same_time_of_day(wall):
+    if (gaps <= 0).any():
         return None
     step = _gcd_time_gaps(gaps)
     if step <= 0:

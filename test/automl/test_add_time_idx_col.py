@@ -187,6 +187,48 @@ def test_explicit_daily_frequency_validates_jittered_grid():
         add_time_idx_col(pd.DataFrame({"ds": dates}), freq="not-a-frequency")
 
 
+@pytest.mark.parametrize("freq", [None, "D", pd.DateOffset(days=1)])
+@pytest.mark.parametrize(
+    "dates,tz",
+    [
+        (["2024-01-01 23:59:59", "2024-01-03 00:00:01", "2024-01-05 00:00:00"], None),
+        (["2024-01-02 00:00:01", "2024-01-02 23:59:59", "2024-01-05 00:00:00"], None),
+        (["2024-03-09 23:59:59", "2024-03-11 00:00:01", "2024-03-13 00:00:00"], "America/New_York"),
+        (["2024-11-02 23:59:59", "2024-11-04 00:00:01", "2024-11-06 00:00:00"], "America/New_York"),
+    ],
+)
+def test_daily_time_idx_handles_jitter_across_midnight(freq, dates, tz):
+    first, second, third = pd.DatetimeIndex(dates, tz=tz)
+    frame = pd.DataFrame({"ds": [third, first, pd.NaT, second, first]}, index=[3, 1, 4, 2, 1])
+    result = add_time_idx_col(frame, freq=freq)
+    expected = pd.Series([3, 0, pd.NA, 1, 0], index=frame.index, dtype="Int64", name="time_idx")
+    pd.testing.assert_series_equal(result["time_idx"], expected)
+
+
+@pytest.mark.parametrize("freq", ["2D", pd.DateOffset(days=2)])
+def test_explicit_multiday_grid_counts_steps_after_midnight_jitter(freq):
+    dates = pd.DatetimeIndex(["2024-01-01 23:59:59", "2024-01-04 00:00:01", "2024-01-08 00:00:00"])
+    result = add_time_idx_col(pd.DataFrame({"ds": dates}), freq=freq)
+    assert result["time_idx"].tolist() == [0, 1, 3]
+
+    off_grid = pd.DataFrame({"ds": [dates[0], pd.Timestamp("2024-01-03 00:00:01")]})
+    with pytest.raises(ValueError, match="do not align"):
+        add_time_idx_col(off_grid, freq=freq)
+
+
+@pytest.mark.parametrize(
+    "dates",
+    [
+        ["2024-01-01 23:59:59", "2024-01-02 00:00:01"],
+        ["2024-01-01 23:59:59", "2024-01-03 01:00:00"],
+        ["2024-01-01 23:59:59", "2024-01-02 23:20:00", "2024-01-04 00:40:00"],
+    ],
+)
+def test_explicit_daily_grid_rejects_collisions_and_large_jitter_across_midnight(dates):
+    with pytest.raises(ValueError, match="do not align"):
+        add_time_idx_col(pd.DataFrame({"ds": pd.DatetimeIndex(dates)}), freq="D")
+
+
 def test_explicit_month_start_frequency_validates_alignment_and_collisions():
     with pytest.raises(ValueError, match="do not align"):
         add_time_idx_col(pd.DataFrame({"ds": pd.to_datetime(["2024-01-05", "2024-01-06"])}), freq="MS")
@@ -254,7 +296,9 @@ def test_explicit_cancelling_calendar_offsets_bound_missing_steps(monkeypatch, s
 
     monkeypatch.setattr(data, "_add_offset_once", bounded_add)
     dates = pd.date_range(start, periods=2, freq="D")
-    with pytest.raises(ValueError, match="too many missing steps"):
+    # Older pandas can drop the nanosecond component of a mixed calendar offset.
+    expected = "positive indexing interval" if dates[0] + offset == dates[0] else "too many missing steps"
+    with pytest.raises(ValueError, match=expected):
         add_time_idx_col(pd.DataFrame({"ds": dates}), freq=offset)
 
 
