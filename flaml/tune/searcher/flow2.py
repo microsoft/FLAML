@@ -176,6 +176,10 @@ class FLOW2(Searcher):
                                 break
                 if str(sampler) != "Normal":
                     self._bounded_keys.append(key)
+        normal_steps = self._normal_steps()
+        if normal_steps and len(normal_steps) == len(self._tunable_keys):
+            # in a mixed space, this bound would stop the other variables from converging
+            self._step_lb = min(1.0, *normal_steps.values())
         if not hier:
             self._space_keys = sorted(self._tunable_keys)
         self.hierarchical = hier
@@ -624,6 +628,15 @@ class FLOW2(Searcher):
         mag = np.linalg.norm(vec)
         return vec / mag
 
+    def _normal_steps(self) -> Dict:
+        """The normalized distance between adjacent values of each quantized normal variable."""
+        steps = {}
+        for key in self._tunable_keys:
+            sampler = self._space[key].get_sampler()
+            if isinstance(sampler, sample.Quantized) and str(sampler.get_sampler()) == "Normal":
+                steps[key] = sampler.q / sampler.get_sampler().sd
+        return steps
+
     def suggest(self, trial_id: str) -> Optional[Dict]:
         """Suggest a new config, one of the following cases:
         1. same incumbent, increase resource.
@@ -650,6 +663,10 @@ class FLOW2(Searcher):
         else:
             # propose a new direction
             self._direction_tried = self.rand_vector_unit_sphere(self.dim, self._trunc) * self.step
+            if self._init_phase:
+                # enlarge the step of quantized normal variables only, so that it is not rounded away
+                for key, step in self._normal_steps().items():
+                    self._direction_tried[self._tunable_keys.index(key)] *= max(1, step * self.step_ub / self.step)
             for i, key in enumerate(self._tunable_keys):
                 move[key] += self._direction_tried[i]
         self._project(move)
