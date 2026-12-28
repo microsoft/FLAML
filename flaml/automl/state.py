@@ -338,6 +338,10 @@ class SearchState:
                 and trained_estimator.params.get(trained_estimator.ITER_HP)
             )
             if n_iter:
+                if getattr(trained_estimator, "limited_iter", None):
+                    # stopped by a limit: keep the config in the search space, to be a valid starting point
+                    domain = self._search_space_domain.get(trained_estimator.ITER_HP)
+                    n_iter = max(n_iter, getattr(domain, "lower", n_iter))
                 if "ml" in config:
                     config["ml"][trained_estimator.ITER_HP] = n_iter
                 else:

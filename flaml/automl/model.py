@@ -1748,6 +1748,8 @@ class LGBMEstimator(BaseEstimator):
     ITER_HP = "n_estimators"
     HAS_CALLBACK = True
     DEFAULT_ITER = 100
+    # number of iterations of the last fit if the time or memory limit stopped it, else None
+    limited_iter = None
 
     @classmethod
     def search_space(cls, data_size, **params):
@@ -1908,6 +1910,7 @@ class LGBMEstimator(BaseEstimator):
                     return time.time() - start_time
                 # when not trained, train at least one iter
                 self.params[self.ITER_HP] = max(max_iter, 1)
+        self.limited_iter = None
         if self.HAS_CALLBACK:
             kwargs_callbacks = kwargs.get("callbacks")
             if kwargs_callbacks:
@@ -1915,6 +1918,7 @@ class LGBMEstimator(BaseEstimator):
                 kwargs.pop("callbacks")
             else:
                 callbacks = self._callbacks(start_time, deadline, free_mem_ratio)
+            resource_limit = callbacks[-1]
             if isinstance(self, XGBoostSklearnEstimator):
                 from xgboost import __version__
 
@@ -1929,6 +1933,8 @@ class LGBMEstimator(BaseEstimator):
                 self._model.set_params(callbacks=callbacks[:-1])
             else:
                 self._fit(X_train, y_train, callbacks=callbacks, **kwargs)
+            if isinstance(resource_limit, XGBoostResourceLimit):
+                self.limited_iter = resource_limit.limited_iter
             best_iteration = (
                 getattr(self._model.get_booster(), "best_iteration", None)
                 if isinstance(self, XGBoostSklearnEstimator)
@@ -1951,10 +1957,12 @@ class LGBMEstimator(BaseEstimator):
         if env.iteration == 0:
             self._time_per_iter = now - start_time
         if now + self._time_per_iter > deadline:
+            self.limited_iter = env.iteration - env.begin_iteration + 1
             raise EarlyStopException(env.iteration, env.evaluation_result_list)
         if psutil is not None:
             mem = psutil.virtual_memory()
             if mem.available / mem.total < free_mem_ratio:
+                self.limited_iter = env.iteration - env.begin_iteration + 1
                 raise EarlyStopException(env.iteration, env.evaluation_result_list)
 
 
@@ -3295,9 +3303,14 @@ class BaseResourceLimit:
 
 
 class XGBoostResourceLimit(BaseResourceLimit, TrainingCallback):
+    limited_iter = None
+
     def after_iteration(self, model, epoch, evals_log) -> bool:
         now = time.time()
-        return not self.check_resource_limits(now, epoch, "xgb")
+        if self.check_resource_limits(now, epoch, "xgb"):
+            return False
+        self.limited_iter = epoch + 1
+        return True
 
 
 class CatBoostResourceLimit(BaseResourceLimit):

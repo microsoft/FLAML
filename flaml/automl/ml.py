@@ -472,6 +472,9 @@ def compute_estimator(
             fit_kwargs=fit_kwargs,
             free_mem_ratio=free_mem_ratio,
         )
+        if getattr(estimator, "limited_iter", None):
+            # The limit stopped the training: record the size of the model that was evaluated, for the retraining.
+            estimator.params[estimator.ITER_HP] = estimator.limited_iter
     else:
         val_loss, metric_for_logging, train_time, pred_time = task.evaluate_model_CV(
             config_dic,

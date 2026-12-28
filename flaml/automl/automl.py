@@ -1330,8 +1330,8 @@ class AutoML(BaseEstimator):
         """Retrain from log file.
 
         This function is intended to retrain the logged configurations.
-        NOTE: In some rare case, the last config is early stopped to meet time_budget and it's the best config.
-        But the logged config's ITER_HP (e.g., n_estimators) is not reduced.
+        NOTE: If the time or memory limit stopped the training of a LightGBM or XGBoost config, the logged
+        n_estimators is the number of iterations that were trained. Older logs have the original number.
 
         Args:
             log_file_name: A string of the log file name.
