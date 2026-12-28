@@ -1165,6 +1165,19 @@ class AutoML(BaseEstimator):
             learner_class: A subclass of flaml.automl.model.BaseEstimator.
         """
         self._state.learner_classes[learner_name] = learner_class
+        self._task_learners = self._task_learners - {learner_name}
+
+    # names of the learners whose class was chosen for the task, not added by the user
+    _task_learners = frozenset()
+
+    def _choose_learner_class(self, learner_name):
+        """Choose the class of a learner for the current task, unless the user added one.
+
+        The same name, such as "rf", is another class in a forecast task.
+        """
+        if learner_name not in self._state.learner_classes or learner_name in self._task_learners:
+            self._state.learner_classes[learner_name] = self._state.task.estimator_class_from_str(learner_name)
+            self._task_learners = self._task_learners | {learner_name}
 
     def get_estimator_from_log(self, log_file_name: str, record_id: int, task: str | Task):
         """Get the estimator from log file.
@@ -1197,7 +1210,7 @@ class AutoML(BaseEstimator):
             config_dic=config,
             task=task,
             estimator_name=estimator,
-            estimator_class=self._state.learner_classes.get(estimator),
+            estimator_class=(None if estimator in self._task_learners else self._state.learner_classes.get(estimator)),
             eval_metric="train_time",
         )
         return estimator
@@ -1414,6 +1427,7 @@ class AutoML(BaseEstimator):
         self._featurization = (
             "auto" if any(name.startswith("fe.") for name in AutoMLState.sanitize(best_config)) else "off"
         )
+        self._choose_learner_class(best_estimator)
         self._state._requested_estimators = [best_estimator]
         task.validate_data(self, self._state, X_train, y_train, dataframe, label, groups=groups)
         sample_size = len(self._y_train_all) if train_full else best.sample_size
@@ -2932,13 +2946,8 @@ class AutoML(BaseEstimator):
         ):
             # force not retrain if no active run
             self._state.retrain_final = False
-        # add custom learner
         for estimator_name in estimator_list:
-            if estimator_name not in self._state.learner_classes:
-                self.add_learner(
-                    estimator_name,
-                    self._state.task.estimator_class_from_str(estimator_name),
-                )
+            self._choose_learner_class(estimator_name)
         # set up learner search space
         if isinstance(starting_points, str) and starting_points.startswith("data"):
             from flaml.default import suggest_config
