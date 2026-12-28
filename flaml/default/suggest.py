@@ -259,7 +259,7 @@ def preprocess_and_suggest_hyperparams(
         return hyperparams, model_class, X, y, None, None
     else:
         estimator_class = model.estimator_class
-        X = model._preprocess(X)
+        X = model._fit_preprocess(X)
         hyperparams = hyperparams and model.params
 
         transformer = AutoMLTransformer(model, dt)
