@@ -435,7 +435,7 @@ class BaseEstimator(sklearn.base.ClassifierMixin, sklearn.base.BaseEstimator):
         """
         X = DataFrame(X)
         categories = None if self._is_fitting else self._string_categories
-        if not categories:
+        if categories is None:
             categories = {
                 # Keep objects: the string dtype of pandas 3 can only be unpickled where pyarrow is installed.
                 col: X[col].astype("category").cat.categories.astype(object)
