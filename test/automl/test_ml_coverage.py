@@ -212,6 +212,23 @@ def test_multi_class_curves_dataframe(curve_func):
         np.testing.assert_allclose(y[i], expected_y)
 
 
+@pytest.mark.parametrize("as_dataframe", [True, False])
+@pytest.mark.parametrize("n_columns", [2, 4])
+def test_multi_class_curves_mismatched_columns(as_dataframe, n_columns):
+    labels = pd.Series(list("acdacd"))  # Class b is absent from the validation set.
+    probabilities = np.eye(4)[[0, 2, 3, 0, 2, 3], :n_columns]
+    if as_dataframe:
+        probabilities = pd.DataFrame(probabilities, columns=list("abcd")[:n_columns])
+
+    with pytest.raises(ValueError, match=rf"y_pred_proba has {n_columns} columns, but y_true has 3 classes"):
+        multi_class_curves(labels, probabilities, roc_curve)
+
+
+def test_multi_class_curves_requires_probability_matrix():
+    with pytest.raises(ValueError, match="y_pred_proba must be a 2D array"):
+        multi_class_curves(np.array([0, 1, 2]), np.array([0.4, 0.3, 0.3]), roc_curve)
+
+
 class TestToNumpy:
     """Cover to_numpy (lines 325-331)."""
 
