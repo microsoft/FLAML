@@ -193,11 +193,8 @@ def test_searchers():
     searcher.on_trial_complete("t3", {"m": np.nan})
     searcher.save("test/tune/optuna.pkl")
     searcher.restore("test/tune/optuna.pkl")
-    try:
-        searcher = BlendSearch(metric="m", global_search_alg=searcher, metric_constraints=[("c", "<", 1)])
-    except AssertionError:
-        # sign of metric constraints must be <= or >=.
-        pass
+    with pytest.raises(ValueError, match="must be '<=' or '>='"):
+        BlendSearch(metric="m", global_search_alg=searcher, metric_constraints=[("c", "<", 1)])
     searcher = BlendSearch(
         metric="m",
         global_search_alg=searcher,

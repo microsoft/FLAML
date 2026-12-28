@@ -356,7 +356,7 @@ Related arguments:
 - `time_budget_s`: The time budget in seconds.
 - `num_samples`: An integer of the number of configs to try.
 - `config_constraints` (optional): A list of config constraints to be satisfied.
-- `metric_constraints` (optional): A list of metric constraints to be satisfied. e.g., `['precision', '>=', 0.9]`.
+- `metric_constraints` (optional): A list of metric constraints to be satisfied. e.g., `[("precision", ">=", 0.9)]`.
 
 The third step is to specify constraints of the tuning task. One notable property of `flaml.tune` is that it is able to finish the tuning process (obtaining good results) within a required resource constraint. A user can either provide the resource constraint in terms of wall-clock time (in seconds) through the argument `time_budget_s`, or in terms of the number of trials through the argument `num_samples`. The following example shows three use cases:
 
@@ -430,6 +430,10 @@ analysis = tune.run(
 ```
 
 You can also specify a list of metric constraints to be satisfied via the argument `metric_constraints`. Each element in the `metric_constraints` list is a tuple that consists of (1) a string specifying the name of the metric (the metric name must be defined and returned in the user-defined `evaluation_function`); (2) an operation chosen from "\<=" or ">="; (3) a numerical threshold.
+A nested metric is named by its keys joined with "/", e.g., `"val/precision"` for a result `{"val": {"precision": 0.9}}`.
+A trial that reports NaN for a constrained metric, or no numeric value for it, is treated as violating the constraint, so a metric that is never reported makes every trial infeasible.
+The best trial of the returned analysis is chosen among the trials that satisfy all the constraints, or among all the trials if none does or none of them has a valid objective value.
+If `search_alg` is a CFO or BlendSearch instance, `metric_constraints` must be the same constraints as its own, in any order, or be left out to use those; the searcher penalizes only its own constraints.
 
 In the following code example, we constrain the metric `training_cost` to be no larger than 1 second.
 

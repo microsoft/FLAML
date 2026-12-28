@@ -184,11 +184,11 @@ def test_unsigned_zero_wrapped_in_many_object_arrays(depth, sign):
 @pytest.mark.parametrize("sign", ["<=", ">="])
 @pytest.mark.parametrize("wrapped", [False, True], ids=["bare", "in_object_array"])
 def test_masked_metric_value_is_not_read_as_zero(sign, wrapped):
-    # a masked (missing) measurement is not a 0.0: it is not penalized
+    # a masked (missing) measurement is not a 0.0: like an absent one, it violates "<=" and ">="
     masked = _nested_object_array(np.ma.masked) if wrapped else np.ma.masked
     score, modified = _modified_score(masked, sign, 1, score=5.0)
     assert score == 5.0
-    assert modified == 5.0
+    assert modified == _modified_score(None, sign, 1, score=5.0)[1] > 5.0
 
 
 @pytest.mark.parametrize("scalar", [np.longdouble(5), np.clongdouble(5), np.float64(5)])
@@ -230,8 +230,8 @@ def _masked(data, dtype, shape):
         "unmasked_object_0d_none",
     ],
 )
-def test_masked_array_metric_value_is_skipped_not_compared(sign, missing):
-    # a still-masked value is a missing measurement: the objective stays the scalar the trial returned
+def test_masked_array_metric_value_is_a_violation_not_compared(sign, missing):
+    # a still-masked value is a missing measurement: it gets the penalty of an absent one, as a scalar
     score, modified = _modified_score(missing, sign, 1, score=5.0)
     assert score == 5.0
-    assert modified == 5.0 and type(modified) is float
+    assert modified == _modified_score(None, sign, 1, score=5.0)[1] > 5.0 and type(modified) is float
