@@ -425,6 +425,21 @@ class AutoMLState:
                 groups = self.groups_all
         return sampled_X_train, sampled_y_train, sampled_weight, groups
 
+    # {estimator name: (training, full, validation) sample_weight} for the weights in fit_kwargs_by_estimator,
+    # shuffled and split like the data
+    estimator_weights = None
+    weight_val = None
+
+    def with_estimator_weight(self, estimator: str) -> "AutoMLState":
+        """This state, or a copy in which the estimator's own sample_weight is the one for all estimators."""
+        weights = (self.estimator_weights or {}).get(estimator)
+        if weights is None:
+            return self
+        state = copy.copy(self)
+        weight, state.sample_weight_all, state.weight_val = weights
+        state.fit_kwargs = {**self.fit_kwargs, "sample_weight": weight}
+        return state
+
     @staticmethod
     def _compute_with_config_base(
         config_w_resource: dict,
@@ -432,6 +447,7 @@ class AutoMLState:
         estimator: str,
         is_report: bool = True,
     ) -> dict:
+        state = state.with_estimator_weight(estimator)
         if "FLAML_sample_size" in config_w_resource:
             sample_size = int(config_w_resource["FLAML_sample_size"])
         else:
@@ -544,7 +560,7 @@ class AutoMLState:
         this_estimator_kwargs = self.fit_kwargs_by_estimator.get(
             estimator
         ).copy()  # NOTE: _train_with_config is after kwargs is updated to fit_kwargs_by_estimator
-        sampling_state = self
+        sampling_state = self.with_estimator_weight(estimator)
         if isinstance(self.X_train_all, TimeSeriesDataset) and sample_size > self.data_size[0]:
             sampling_state = copy.copy(self)
             sampling_state.X_train = self.X_train_all
