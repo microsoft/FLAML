@@ -2,7 +2,7 @@ import os
 import sys
 import unittest
 from collections import defaultdict
-from unittest import mock
+from test.automl._forecast_data import daily_energy_data, load_multi_dataset
 
 import numpy as np
 import pandas as pd
@@ -163,24 +163,6 @@ def _test_sparse_matrix_classification(estimator):
     automl_experiment.fit(X_train=X_train, y_train=y_train, **automl_settings)
 
 
-def load_multi_dataset():
-    """multivariate time series forecasting dataset"""
-    import pandas as pd
-
-    # pd.set_option("display.max_rows", None, "display.max_columns", None)
-    df = pd.read_csv(
-        "https://raw.githubusercontent.com/srivatsan88/YouTubeLI/master/dataset/nyc_energy_consumption.csv"
-    )
-    # preprocessing data
-    df["timeStamp"] = pd.to_datetime(df["timeStamp"]).dt.floor("D")
-    df = df.groupby("timeStamp", as_index=False).mean(numeric_only=True)
-    df["temp"] = df["temp"].ffill()
-    df["precip"] = df["precip"].ffill()
-    df = df[:-2]  # last two rows are NaN for 'demand' column so remove them
-
-    return df
-
-
 def test_load_multi_dataset_aggregates_without_resample():
     sample_df = pd.DataFrame(
         {
@@ -197,8 +179,7 @@ def test_load_multi_dataset_aggregates_without_resample():
         }
     )
 
-    with mock.patch("pandas.read_csv", return_value=sample_df):
-        df = load_multi_dataset()
+    df = daily_energy_data(sample_df)
 
     expected = pd.DataFrame(
         {
@@ -241,6 +222,8 @@ def _test_forecast(estimator_list, budget=10):
     automl.fit(dataframe=train_df, **settings, period=time_horizon)
     print(automl.best_config)
     pred_y = automl.predict(X_test)
+    assert len(pred_y) == time_horizon
+    assert np.isfinite(pred_y).all()
     mape = sklearn_metric_loss_score("mape", pred_y, y_test)
     for estimator_name in estimator_list:
         leaderboard["forecast"][estimator_name] = mape

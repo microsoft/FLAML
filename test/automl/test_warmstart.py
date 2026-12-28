@@ -218,5 +218,65 @@ class TestWarmStart(unittest.TestCase):
             pass
 
 
+@pytest.mark.parametrize(
+    "estimator_list, sample_size",
+    [
+        (["lgbm"], 40000),  # the previous run used more data
+        (["rf", "lgbm"], 900),  # rf has no starting point and gets the default min_sample_size of 10000
+    ],
+)
+@pytest.mark.parametrize("as_list", [False, True])
+def test_starting_point_sample_size_does_not_leak_validation_data(estimator_list, sample_size, as_list):
+    rng = np.random.RandomState(0)
+    X = np.column_stack([np.arange(1000), rng.rand(1000, 3)])
+    y = rng.randint(0, 2, 1000)
+    overlaps = []
+
+    def metric(X_val, y_val, estimator, labels, X_train, y_train, *args):
+        overlaps.append(len(np.intersect1d(np.asarray(X_val)[:, 0], np.asarray(X_train)[:, 0])))
+        return np.mean(estimator.predict(X_val) != y_val), {}
+
+    point = {"n_estimators": 4, "num_leaves": 4, "FLAML_sample_size": sample_size}
+    automl = AutoML()
+    automl.fit(
+        X,
+        y,
+        task="classification",
+        metric=metric,
+        eval_method="holdout",
+        estimator_list=estimator_list,
+        starting_points={"lgbm": [point] if as_list else point},
+        max_iter=4,
+        n_jobs=1,
+        verbose=0,
+    )
+    assert overlaps and not any(overlaps)
+    assert automl._search_states[automl.best_estimator].best_config["FLAML_sample_size"] == 900
+
+
+@pytest.mark.parametrize("min_resource, first", [(2, 2), (100, 100), (400, 100)])
+def test_first_trial_resource_is_within_max_resource(min_resource, first):
+    resources = []
+
+    def evaluate(config):
+        resources.append(config["rows"])
+        return {"loss": config["x"]}
+
+    tune.run(
+        evaluate,
+        config={"x": tune.uniform(0, 1)},
+        metric="loss",
+        mode="min",
+        resource_attr="rows",
+        min_resource=min_resource,
+        max_resource=100,
+        num_samples=8,
+        use_ray=False,
+        verbose=0,
+    )
+    assert resources[0] == first
+    assert max(resources) <= 100
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -995,12 +995,12 @@ class TestHoltWinters:
         not _can_import("statsmodels"),
         reason="statsmodels not installed",
     )
-    def test_multiplicative_with_zeros(self):
+    @pytest.mark.parametrize("minimum, expected", [(-1.0, "add"), (0.0, "add"), (1.0, "mul")])
+    def test_multiplicative_components_require_positive_targets(self, minimum, expected):
         from flaml.automl.time_series.ts_model import HoltWinters
 
-        ds = _make_ts_dataset(60, test_len=10)
-        # inject zeros
-        ds.train_data.iloc[0, ds.train_data.columns.get_loc(ds.target_names[0])] = 0.0
+        ds = _make_ts_dataset(38, test_len=10)
+        ds.train_data[ds.target_names[0]] = np.tile([5.0, 4.0, 3.0, 2.0, minimum, 2.0, 4.0], 4)
         est = HoltWinters(
             task="ts_forecast",
             damped_trend=True,
@@ -1010,8 +1010,9 @@ class TestHoltWinters:
             seasonal_periods=7,
         )
         est.fit(ds, ds.y_train, budget=10)
-        assert est.params["seasonal"] == "add"
-        assert est.params["trend"] == "add"
+        assert est.params["seasonal"] == expected
+        assert est.params["trend"] == expected
+        assert np.isfinite(est.predict(ds)).all()
 
 
 class TestSimpleForecaster:
@@ -1277,6 +1278,27 @@ class TestSklearnWrapper:
         X_test = pd.DataFrame({"feat": np.arange(60, 65, dtype=float)})
         preds = wrapper.predict(X_test)
         assert len(preds) == 5
+
+    @pytest.mark.skipif(
+        not _can_import("sklearn"),
+        reason="sklearn not installed",
+    )
+    def test_long_forecast_uses_predicted_lags(self):
+        from sklearn.linear_model import LinearRegression
+
+        from flaml.automl.time_series.sklearn import SklearnWrapper
+
+        # One-step forecasts must carry the previous prediction across blocks.
+        X = pd.DataFrame({"constant": np.ones(12)})
+        y = pd.Series(np.arange(12, dtype=float), name="target")
+        wrapper = SklearnWrapper(LinearRegression, horizon=1, lags=1)
+        wrapper.fit(X, y)
+        future = pd.DataFrame({"constant": np.ones(1050)}, index=np.arange(12, 1062))
+
+        preds = wrapper.predict(future)
+
+        pd.testing.assert_index_equal(preds.index, future.index)
+        np.testing.assert_allclose(preds, future.index)
 
     @pytest.mark.skipif(
         not _can_import("sklearn"),

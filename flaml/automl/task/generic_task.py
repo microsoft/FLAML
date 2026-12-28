@@ -275,6 +275,8 @@ class GenericTask(Task):
                 automl._X_train_all.columns.to_list() if hasattr(automl._X_train_all, "columns") else None
             )
 
+        if isinstance(state.fit_kwargs.get("sample_weight"), (list, tuple)):
+            state.fit_kwargs["sample_weight"] = np.asarray(state.fit_kwargs["sample_weight"])
         automl._sample_weight_full = state.fit_kwargs.get(
             "sample_weight"
         )  # NOTE: _validate_data is before kwargs is updated to fit_kwargs_by_estimator
@@ -1285,6 +1287,9 @@ class GenericTask(Task):
             shuffle = False
         else:
             X_train_split, y_train_split = X_train_all, y_train_all
+            if weight is not None:
+                # Fold indices are positional. Convert Python sequences once, before iterating over folds.
+                weight_indexer = weight.iloc if hasattr(weight, "iloc") else np.asarray(weight)
             shuffle = getattr(kf, "shuffle", not self.is_ts_forecast())
             if isinstance(kf, RepeatedStratifiedKFold):
                 kf = kf.split(X_train_split, y_train_split)
@@ -1321,10 +1326,8 @@ class GenericTask(Task):
             if not is_spark_dataframe:
                 y_train, y_val = y_train_split[train_index], y_train_split[val_index]
                 if weight is not None:
-                    fit_kwargs["sample_weight"] = (
-                        weight[train_index] if isinstance(weight, np.ndarray) else weight.iloc[train_index]
-                    )
-                    weight_val = weight[val_index] if isinstance(weight, np.ndarray) else weight.iloc[val_index]
+                    fit_kwargs["sample_weight"] = weight_indexer[train_index]
+                    weight_val = weight_indexer[val_index]
                 if groups is not None:
                     fit_kwargs["groups"] = (
                         groups[train_index] if isinstance(groups, np.ndarray) else groups.iloc[train_index]
