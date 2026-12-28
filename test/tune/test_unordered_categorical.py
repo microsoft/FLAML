@@ -91,6 +91,8 @@ def test_denormalize_unordered_categorical_keeps_seeded_draws(categories, make_r
         [([1],), ([1], [2])],
         [[{"a": 1}], [{"a": 1}, {"b": [2]}]],
         [{"a": [1]}, {"a": [2]}],
+        [{"f": {"x"}}, {"f": {"y"}}],
+        [(16,), {"layers": (16,)}],
         [{"a": tune.choice([[1], [2, 3]])}, {"a": [4]}],
     ],
 )
@@ -112,6 +114,23 @@ def test_cfo_moves_list_and_dict_choice(categories):
         mlflow_logging=False,
     )
     assert len(set(evaluated)) == len(evaluated) > 1
+
+
+def test_cfo_ignores_fixed_callbacks_in_hierarchical_space():
+    class Callback:
+        pass
+
+    analysis = tune.run(
+        lambda config: {"loss": 1.0},
+        config={"model": tune.choice([{"name": "a"}, {"name": "b"}]), "callbacks": [Callback()]},
+        search_alg=CFO(),
+        metric="loss",
+        mode="min",
+        num_samples=30,
+        verbose=0,
+        mlflow_logging=False,
+    )
+    assert sorted(trial.config["model"]["name"] for trial in analysis.trials) == ["a", "b"]
 
 
 def test_config_signature_of_nested_values():

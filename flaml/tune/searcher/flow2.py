@@ -757,19 +757,12 @@ class FLOW2(Searcher):
             if key == self.resource_attr:
                 value_list.append(value)
             else:
-                # key must be in space
-                domain = space[key]
-                if (
-                    self.hierarchical
-                    and domain is not None
-                    and not isinstance(domain, (str, int, float, list, tuple, sample.Domain))
-                ):
-                    # not domain or constant with a signature
+                # A constant in the original space is fixed across trials. A constant
+                # inside a selected dictionary can distinguish two choices.
+                if self.hierarchical and key in self._space and key not in self._tunable_keys:
                     continue
-                if isinstance(domain, sample.Integer):
-                    value_list.append(int(round(value)))
-                else:
-                    value_list.append(_hashable(value))
+                value = int(round(value)) if isinstance(space.get(key), sample.Integer) else _hashable(value)
+                value_list.append((key, value) if self.hierarchical else value)
         return tuple(value_list)
 
     @property
