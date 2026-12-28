@@ -156,6 +156,42 @@ def test_cfo_ignores_fixed_callbacks_in_hierarchical_space():
     assert sorted(trial.config["model"]["name"] for trial in analysis.trials) == ["a", "b"]
 
 
+def test_cfo_does_not_repeat_choice_holding_an_object():
+    class Callback:
+        def __init__(self, name):
+            self.name = name
+
+        def __eq__(self, other):
+            return isinstance(other, Callback) and self.name == other.name
+
+    analysis = tune.run(
+        lambda config: {"loss": 1.0},
+        config={"model": tune.choice([{"callbacks": [Callback("a")]}, {"callbacks": [Callback("b")]}])},
+        search_alg=CFO(),
+        metric="loss",
+        mode="min",
+        num_samples=30,
+        verbose=0,
+        mlflow_logging=False,
+    )
+    assert sorted(trial.config["model"]["callbacks"][0].name for trial in analysis.trials) == ["a", "b"]
+
+
+@pytest.mark.parametrize("cost", [[1, 2], [2, 1]])
+def test_cfo_keeps_initial_point_of_ordered_mixed_choice(cost):
+    analysis = tune.run(
+        lambda config: {"loss": 1.0},
+        config={"h": tune.choice(["none", {"p": tune.uniform(0, 1)}])},
+        search_alg=CFO(cat_hp_cost={"h": [None, {}, cost]}, points_to_evaluate=[{"h": {"p": 0.8}}]),
+        metric="loss",
+        mode="min",
+        num_samples=1,
+        verbose=0,
+        mlflow_logging=False,
+    )
+    assert analysis.trials[0].config == {"h": {"p": 0.8}}
+
+
 def test_config_signature_of_nested_values():
     flow2 = FLOW2({}, "loss", "min", {"h": tune.choice([[1], [2]])})
 

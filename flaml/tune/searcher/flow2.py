@@ -766,7 +766,11 @@ class FLOW2(Searcher):
                 # inside a selected dictionary can distinguish two choices.
                 if self.hierarchical and key in self._space and key not in self._tunable_keys:
                     continue
-                value = int(round(value)) if isinstance(space.get(key), sample.Integer) else _hashable(value)
+                domain = space.get(key)
+                if domain is not None and not callable(getattr(domain, "get_sampler", None)):
+                    # The config holds a new copy of the constant in each trial.
+                    value = domain
+                value = int(round(value)) if isinstance(domain, sample.Integer) else _hashable(value)
                 value_list.append((key, value) if self.hierarchical else value)
         return tuple(value_list)
 

@@ -401,7 +401,11 @@ def denormalize(
                         point["_choice_"] = choice
                         continue
                     if domain.ordered:
-                        config_denorm[key] = domain.categories[min(n - 1, int(np.floor(value * n)))]
+                        index = min(n - 1, int(np.floor(value * n)))
+                        reference = reference_config.get(key)
+                        # Keep the values inside a dictionary when its choice does not change.
+                        same = isinstance(reference, dict) and indexof(domain, reference) == index
+                        config_denorm[key] = reference if same else domain.categories[index]
                     else:
                         assert key in normalized_reference_config
                         if min(n - 1, np.floor(value * n)) == min(
