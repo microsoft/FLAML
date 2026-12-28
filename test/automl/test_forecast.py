@@ -3,6 +3,7 @@ import os
 import sys
 from importlib.metadata import PackageNotFoundError, version
 from test._artifact_paths import artifact_path
+from test.automl._forecast_data import load_multi_dataset
 from test.conftest import available_estimators
 from unittest.mock import Mock
 
@@ -548,24 +549,6 @@ def test_statsmodels_rejects_mixed_training_and_future_periods():
     estimator._model.forecast.assert_not_called()
 
 
-def load_multi_dataset():
-    """multivariate time series forecasting dataset"""
-    import pandas as pd
-
-    # pd.set_option("display.max_rows", None, "display.max_columns", None)
-    df = pd.read_csv(
-        "https://raw.githubusercontent.com/srivatsan88/YouTubeLI/master/dataset/nyc_energy_consumption.csv"
-    )
-    # preprocessing data
-    df["timeStamp"] = pd.to_datetime(df["timeStamp"]).dt.floor("D")
-    df = df.groupby("timeStamp", as_index=False).mean(numeric_only=True)
-    df["temp"] = df["temp"].ffill()
-    df["precip"] = df["precip"].ffill()
-    df = df[:-2]  # last two rows are NaN for 'demand' column so remove them
-
-    return df
-
-
 def test_multivariate_forecast_num(budget=5, estimators_when_no_prophet=["arima", "sarimax", "holt-winters"]):
     df = load_multi_dataset()
     # split data into train and test
@@ -614,6 +597,8 @@ def test_multivariate_forecast_num(budget=5, estimators_when_no_prophet=["arima"
         pickle.dump(automl, f, pickle.HIGHEST_PROTOCOL)
     """ compute predictions of testing dataset """
     y_pred = automl.predict(X_test)
+    assert len(y_pred) == time_horizon
+    assert np.isfinite(y_pred).all()
     print("Predicted labels", y_pred)
     print("True labels", y_test)
     """ compute different metric values on testing dataset"""
@@ -739,6 +724,8 @@ def test_multivariate_forecast_cat(budget=5, estimators_when_no_prophet=["arima"
         pickle.dump(automl, f, pickle.HIGHEST_PROTOCOL)
     """ compute predictions of testing dataset """
     y_pred = automl.predict(X_test)
+    assert len(y_pred) == time_horizon
+    assert np.isfinite(y_pred).all()
     print("Predicted labels", y_pred)
     print("True labels", y_test)
     """ compute different metric values on testing dataset"""
@@ -845,13 +832,27 @@ def test_forecast_classification(budget=5):
     # plt.show()
 
 
-def get_stalliion_data():
-    from pytorch_forecasting.data.examples import get_stallion_data
-
-    # data = get_stallion_data()
-    data = pd.read_parquet(
-        "https://raw.githubusercontent.com/sktime/pytorch-forecasting/refs/heads/main/examples/data/stallion.parquet"
-    )
+def make_sales_panel():
+    """Build a monthly panel with enough history for TFT training and two six-month holdouts."""
+    data = pd.MultiIndex.from_product(
+        [
+            ["Agency_01", "Agency_02", "Agency_03", "Agency_04"],
+            ["SKU_01", "SKU_02", "SKU_03"],
+            pd.date_range("2013-01-01", periods=60, freq="MS"),
+        ],
+        names=["agency", "sku", "date"],
+    ).to_frame(index=False)
+    agency = pd.Categorical(data.agency).codes.astype(float)
+    sku = pd.Categorical(data.sku).codes.astype(float)
+    season = np.sin(2 * np.pi * data.date.dt.month / 12)
+    data["avg_population_2017"] = 80000 + 10000 * agency
+    data["avg_yearly_household_income_2017"] = 30000 + 2000 * agency
+    data["price_regular"] = 10 + 2 * sku
+    data["discount_in_percent"] = 5.0 * ((data.date.dt.month + sku) % 3)
+    data["industry_volume"] = 10000 + 1000 * season
+    data["soda_volume"] = 5000 + 400 * season
+    data["avg_max_temp"] = 24 + agency - 5 * season
+    data["volume"] = 100 + 15 * agency + 8 * sku + 12 * season + data.discount_in_percent
     # add time index - For datasets with no missing values, FLAML will automate this process
     data["time_idx"] = data["date"].dt.year * 12 + data["date"].dt.month
     data["time_idx"] -= data["time_idx"].min()
@@ -860,21 +861,35 @@ def get_stalliion_data():
     data["log_volume"] = np.log(data.volume + 1e-8)
     data["avg_volume_by_sku"] = data.groupby(["time_idx", "sku"], observed=True).volume.transform("mean")
     data["avg_volume_by_agency"] = data.groupby(["time_idx", "agency"], observed=True).volume.transform("mean")
-    # we want to encode special days as one variable and thus need to first reverse one-hot encoding
-    special_days = [
-        "easter_day",
-        "good_friday",
-        "new_year",
-        "christmas",
-        "labor_day",
-        "independence_day",
-        "revolution_day_memorial",
-        "regional_games",
-        "beer_capital",
-        "music_fest",
-    ]
-    data[special_days] = data[special_days].apply(lambda x: x.map({0: "-", 1: x.name})).astype("category")
-    return data, special_days
+    # Keep the grouped categoricals, including multiple events in one month.
+    special_days = {
+        "easter_day": 4,
+        "good_friday": 4,
+        "new_year": 1,
+        "christmas": 12,
+        "labor_day": 5,
+        "independence_day": 9,
+        "revolution_day_memorial": 11,
+        "regional_games": 6,
+        "beer_capital": 7,
+        "music_fest": 8,
+    }
+    for day, month in special_days.items():
+        data[day] = pd.Categorical(np.where(data.date.dt.month == month, day, "-"))
+    return data, list(special_days)
+
+
+def test_panel_fixture_is_reproducible():
+    data, special_days = make_sales_panel()
+    pd.testing.assert_frame_equal(data, make_sales_panel()[0])
+    assert not data.duplicated(["agency", "sku", "date"]).any()
+    groups = data.groupby(["agency", "sku"], observed=True)
+    assert data.agency.nunique() > 1 and data.sku.nunique() > 1
+    assert groups.size().eq(data.time_idx.nunique()).all()
+    assert (data.volume > 0).all()
+    for day in special_days:
+        assert set(data[day]) == {"-", day}
+    assert data[special_days].ne("-").sum(axis=1).ge(2).any()
 
 
 @pytest.mark.parametrize(
@@ -903,7 +918,7 @@ def test_panel_skip_policy_uses_actual_forecasting_version(
     monkeypatch.setitem(globals(), "sys", SimpleNamespace(version_info=python_version))
     monkeypatch.setitem(globals(), "version", installed_version)
     monkeypatch.setitem(globals(), "current_sklearn_version", sklearn_version)
-    monkeypatch.setitem(globals(), "get_stalliion_data", load_data)
+    monkeypatch.setitem(globals(), "make_sales_panel", load_data)
     if should_skip:
         with pytest.raises(pytest.skip.Exception):
             test_forecast_panel()
@@ -925,7 +940,7 @@ def test_forecast_panel(budget=30):
         and Version(current_sklearn_version) > Version("1.2")
     ):
         pytest.skip("legacy pytorch_forecasting on Python 3.11 requires scikit-learn <1.2")
-    data, special_days = get_stalliion_data()
+    data, special_days = make_sales_panel()
     time_horizon = 6  # predict six months
     training_cutoff = data["time_idx"].max() - time_horizon
     data["time_idx"] = data["time_idx"].astype("int")
@@ -1021,10 +1036,9 @@ def test_forecast_panel(budget=30):
         return float(np.mean(ratios) * 100)
 
     error = smape(y_pred, y_test)
-    zero_forecast_error = smape(np.zeros_like(y_test), y_test)
     print("smape", "=", error)
-    # A trained panel forecast must at least outperform predicting zero volume.
-    assert error < zero_forecast_error
+    # A threefold scale error gives 100% SMAPE. Allow for variation after one epoch.
+    assert error < 100
     # TODO: compute prediction for a specific time series
     # """compute prediction for a specific time series"""
     # a01_sku01_preds = automl.predict(X_test[(X_test["agency"] == "Agency_01") & (X_test["sku"] == "SKU_01")])
