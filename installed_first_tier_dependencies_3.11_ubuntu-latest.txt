@@ -1,5 +1,5 @@
 catboost==1.2.10
-coverage==7.18.0
+coverage==7.18.1
 datasets==5.2.0
 dill==0.4.1
 evaluate==0.4.6
@@ -38,4 +38,4 @@ torchvision==0.29.2
 transformers==5.27.1
 xgboost==3.2.0
 xgboost==3.2.0
-Current commit hash: aa6e8810ea89d4f5de5c36256021c39f6c15cb17
+Current commit hash: e2a134fa984a92a9b4e6872a9f8c485fa33db70d
