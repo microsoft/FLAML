@@ -4128,6 +4128,27 @@ class AutoML(BaseEstimator):
                     final_estimator = self._trained_estimator
                     passthrough = True
 
+                # Reuse the user's custom CV splitter (if any) so the stacking
+                # ensemble's out-of-fold predictions follow the same validation
+                # scheme as the search. String split types
+                # ("stratified"/"uniform"/"time"/"group") have no sklearn cv
+                # equivalent, and group-based splitters need `groups` that
+                # sklearn's stacking cannot forward, so fall back to sklearn's
+                # default CV for those.
+                from sklearn.model_selection import (
+                    GroupKFold,
+                    GroupShuffleSplit,
+                    LeaveOneGroupOut,
+                    LeavePGroupsOut,
+                )
+
+                ensemble_cv = self._split_type
+                if isinstance(ensemble_cv, str) or isinstance(
+                    ensemble_cv,
+                    (GroupKFold, GroupShuffleSplit, LeaveOneGroupOut, LeavePGroupsOut),
+                ):
+                    ensemble_cv = None
+
                 # sklearn's stacking clones its members and fits them without fit kwargs: carry each one's own
                 # GPU request along (fit_kwargs_by_estimator wins over the global setting, as in the search)
                 def gpu_request(name):
@@ -4143,6 +4164,7 @@ class AutoML(BaseEstimator):
                     final_estimator,
                     n_jobs=ensemble_n_jobs,
                     passthrough=passthrough,
+                    cv=ensemble_cv,
                 )
                 sample_weight_dict = (
                     (self._sample_weight_full is not None) and {"sample_weight": self._sample_weight_full} or {}
@@ -4171,6 +4193,7 @@ class AutoML(BaseEstimator):
                             final_estimator,
                             n_jobs=self._state.n_jobs,
                             passthrough=False,
+                            cv=ensemble_cv,
                         )
                         stacker.fit(
                             self._X_train_all,

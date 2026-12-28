@@ -375,6 +375,61 @@ def test_stratified_groupkfold():
     assert automl.predict_proba(X_train).shape == (len(X_train), 2)
 
 
+def test_ensemble_uses_custom_cv_classification():
+    """Regression for #709: a custom CV splitter passed via ``split_type`` must
+    be forwarded to the stacking ensemble, not silently replaced by sklearn's
+    default 5-fold CV."""
+    from sklearn.datasets import load_breast_cancer
+    from sklearn.ensemble import StackingClassifier
+
+    X, y = load_breast_cancer(return_X_y=True)
+    splitter = KFold(n_splits=3, shuffle=True, random_state=42)
+
+    automl = AutoML(mlflow_logging=False)
+    automl.fit(
+        X_train=X,
+        y_train=y,
+        task="classification",
+        time_budget=5,
+        n_jobs=1,
+        estimator_list=["lgbm", "kneighbor"],
+        eval_method="cv",
+        split_type=splitter,
+        metric="accuracy",
+        ensemble=True,
+    )
+    # the ensemble path must actually have built a stacker (len(estimators) > 1)
+    assert isinstance(automl.model, StackingClassifier)
+    # the stacker must use the user's custom splitter, not sklearn's default
+    assert automl.model.cv is splitter
+
+
+def test_ensemble_uses_custom_cv_regression():
+    """Regression for #709, regression task: the stacking ensemble must honour
+    the user's custom CV splitter instead of sklearn's default."""
+    from sklearn.datasets import make_regression
+    from sklearn.ensemble import StackingRegressor
+
+    X, y = make_regression(n_samples=200, n_features=10, n_informative=5, random_state=42)
+    splitter = KFold(n_splits=3, shuffle=True, random_state=42)
+
+    automl = AutoML(mlflow_logging=False)
+    automl.fit(
+        X_train=X,
+        y_train=y,
+        task="regression",
+        time_budget=5,
+        n_jobs=1,
+        estimator_list=["lgbm", "kneighbor"],
+        eval_method="cv",
+        split_type=splitter,
+        metric="r2",
+        ensemble=True,
+    )
+    assert isinstance(automl.model, StackingRegressor)
+    assert automl.model.cv is splitter
+
+
 def test_rank():
     from sklearn.externals._arff import ArffException
 
