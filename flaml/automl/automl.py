@@ -3040,24 +3040,11 @@ class AutoML(BaseEstimator):
             self.pipeline_signature = infer_signature(X_train, y_train, dataframe, label)
 
         # TODO pull this to task as decide_sample_size
-        if isinstance(self._min_sample_size, dict):
-            self._sample = {
-                (
-                    k,
-                    sample
-                    and not task.is_rank()
-                    and eval_method != "cv"
-                    and (self._min_sample_size[k] * SAMPLE_MULTIPLY_FACTOR < self._state.data_size[0]),
-                )
-                for k in self._min_sample_size.keys()
-            }
-        else:
-            self._sample = (
-                sample
-                and not task.is_rank()
-                and eval_method != "cv"
-                and (self._min_sample_size * SAMPLE_MULTIPLY_FACTOR < self._state.data_size[0])
-            )
+        # Ranking and cross-validation always use all the training rows.
+        self._sample = bool(sample and not task.is_rank() and eval_method != "cv")
+        if self._sample and not isinstance(self._min_sample_size, dict):
+            # Sample sizes given per estimator are used as they are.
+            self._sample = bool(self._min_sample_size * SAMPLE_MULTIPLY_FACTOR < self._state.data_size[0])
 
         # Validate metric parameter before processing
         self._validate_metric_parameter(metric, allow_auto=True)
