@@ -668,14 +668,14 @@ def norm_confusion_matrix(y_true: Union[np.array, Series], y_pred: Union[np.arra
 
 def multi_class_curves(
     y_true: Union[np.array, Series],
-    y_pred_proba: Union[np.array, Series],
+    y_pred_proba: Union[np.ndarray, DataFrame],
     curve_func: Callable,
 ):
     """Binarize the data for multi-class tasks and produce ROC or precision-recall curves.
 
     Args:
         y_true: A numpy array or a pandas series of true labels.
-        y_pred_proba: A numpy array or a pandas dataframe of predicted probabilites.
+        y_pred_proba: A numpy array or pandas DataFrame of predicted probabilities in sorted class order.
         curve_func: A function to produce a curve (e.g., roc_curve or precision_recall_curve).
 
     Returns:
@@ -689,6 +689,7 @@ def multi_class_curves(
 
     classes = np.unique(y_true)
     y_true_binary = label_binarize(y_true, classes=classes)
+    y_pred_proba = np.asarray(y_pred_proba)
 
     curve_x, curve_y = {}, {}
     for i in range(len(classes)):
