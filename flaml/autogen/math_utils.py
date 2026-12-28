@@ -86,34 +86,21 @@ def _fix_fracs(string: str) -> str:
     \frac{1}{72}
     """
     substrs = string.split("\\frac")
-    new_str = substrs[0]
-    if len(substrs) > 1:
-        substrs = substrs[1:]
-        for substr in substrs:
-            new_str += "\\frac"
-            if substr[0] == "{":
-                new_str += substr
+    parts = [substrs[0]]
+    for substr in substrs[1:]:
+        parts.append("\\frac")
+        if substr[0] == "{":
+            parts.append(substr)
+        else:
+            if len(substr) < 2:
+                return string
+            a = substr[0]
+            b = substr[1]
+            if b != "{":
+                parts.append("{" + a + "}{" + b + "}" + substr[2:])
             else:
-                try:
-                    assert len(substr) >= 2
-                except Exception:
-                    return string
-                a = substr[0]
-                b = substr[1]
-                if b != "{":
-                    if len(substr) > 2:
-                        post_substr = substr[2:]
-                        new_str += "{" + a + "}{" + b + "}" + post_substr
-                    else:
-                        new_str += "{" + a + "}{" + b + "}"
-                else:
-                    if len(substr) > 2:
-                        post_substr = substr[2:]
-                        new_str += "{" + a + "}" + b + post_substr
-                    else:
-                        new_str += "{" + a + "}" + b
-    string = new_str
-    return string
+                parts.append("{" + a + "}" + b + substr[2:])
+    return "".join(parts)
 
 
 def _fix_a_slash_b(string: str) -> str:
@@ -160,15 +147,13 @@ def _fix_sqrt(string: str) -> str:
     if "\\sqrt" not in string:
         return string
     splits = string.split("\\sqrt")
-    new_string = splits[0]
+    parts = [splits[0]]
     for split in splits[1:]:
         if split[0] != "{":
-            a = split[0]
-            new_substr = "\\sqrt{" + a + "}" + split[1:]
+            parts.append("\\sqrt{" + split[0] + "}" + split[1:])
         else:
-            new_substr = "\\sqrt" + split
-        new_string += new_substr
-    return new_string
+            parts.append("\\sqrt" + split)
+    return "".join(parts)
 
 
 def _strip_string(string: str) -> str:
