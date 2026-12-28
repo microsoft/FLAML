@@ -6,14 +6,12 @@ from __future__ import annotations
 
 import inspect
 import logging
-import numbers
 import os
 import random
 import sys
 import time
 import weakref
 from concurrent.futures import as_completed
-from decimal import Decimal
 from functools import partial, wraps
 from typing import Callable, List, Optional, Union
 
@@ -64,7 +62,14 @@ from flaml.default import suggest_learner
 from flaml.fabric import is_fabric_runtime
 from flaml.fabric.logger import init_kusto_logger
 from flaml.fabric.telemetry import log_telemetry
-from flaml.tune._objectives import _as_python_number, _constraint_value, _is_valid_score, _to_exact, _to_float
+from flaml.tune._objectives import (
+    _as_python_number,
+    _is_valid_score,
+    _metric_constraint_violations,
+    _real_kind,
+    _to_exact,
+    _to_float,
+)
 from flaml.tune.searcher.suggestion import Searcher
 from flaml.tune.spark.utils import check_spark, get_broadcast_data
 from flaml.version import __version__ as flaml_version
@@ -2799,14 +2804,8 @@ class AutoML(BaseEstimator):
                 if isinstance(threshold, np.ndarray):
                     # the number that a 0-d or one-element array holds
                     threshold = _as_python_number(threshold)
-                valid = (
-                    len(constraint) == 3
-                    and constraint[1] in ("<=", ">=")
-                    and isinstance(threshold, (numbers.Real, Decimal))
-                    and threshold == threshold  # False only for NaN
-                )
-            except (TypeError, KeyError, IndexError, ArithmeticError):
-                # ArithmeticError: comparing a signaling Decimal NaN raises InvalidOperation
+                valid = len(constraint) == 3 and constraint[1] in ("<=", ">=") and _real_kind(threshold) == "number"
+            except (TypeError, KeyError, IndexError):
                 valid = False
             if not valid:
                 raise ValueError(
@@ -3079,24 +3078,11 @@ class AutoML(BaseEstimator):
             self.pipeline_signature = infer_signature(X_train, y_train, dataframe, label)
 
         # TODO pull this to task as decide_sample_size
-        if isinstance(self._min_sample_size, dict):
-            self._sample = {
-                (
-                    k,
-                    sample
-                    and not task.is_rank()
-                    and eval_method != "cv"
-                    and (self._min_sample_size[k] * SAMPLE_MULTIPLY_FACTOR < self._state.data_size[0]),
-                )
-                for k in self._min_sample_size.keys()
-            }
-        else:
-            self._sample = (
-                sample
-                and not task.is_rank()
-                and eval_method != "cv"
-                and (self._min_sample_size * SAMPLE_MULTIPLY_FACTOR < self._state.data_size[0])
-            )
+        # Ranking and cross-validation always use all the training rows.
+        self._sample = bool(sample and not task.is_rank() and eval_method != "cv")
+        if self._sample and not isinstance(self._min_sample_size, dict):
+            # Sample sizes given per estimator are used as they are.
+            self._sample = bool(self._min_sample_size * SAMPLE_MULTIPLY_FACTOR < self._state.data_size[0])
 
         # Validate metric parameter before processing
         self._validate_metric_parameter(metric, allow_auto=True)
@@ -3471,10 +3457,12 @@ class AutoML(BaseEstimator):
             ):
                 result["val_loss"] = np.inf
                 return
-            value = _constraint_value(result, name)
-            if sign not in ("<=", ">=") or value is None:
+            violation = (
+                _metric_constraint_violations(result, [(name, sign, threshold)])[0] if sign in ("<=", ">=") else None
+            )
+            if violation is None:
                 raise ValueError(f"Invalid or missing metric constraint: {name} {sign} {threshold}")
-            if not (value <= threshold if sign == "<=" else value >= threshold):
+            if violation > 0:
                 result["val_loss"] = np.inf
                 return
 

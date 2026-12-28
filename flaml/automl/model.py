@@ -144,6 +144,15 @@ def limit_resource(memory_limit, time_limit):
                 pass
 
 
+def _is_string_column(column):
+    """Whether the first value of a pandas Series is a string, not counting missing values.
+
+    Also true if all the values are missing.
+    """
+    index = column.first_valid_index()
+    return index is None or isinstance(column[index], str)
+
+
 # Marks a parameter that a GPU fit removes temporarily (see ``BaseEstimator._gpu_params_for_fit``).
 _DROP_PARAM = object()
 
@@ -243,6 +252,10 @@ class BaseEstimator(sklearn.base.ClassifierMixin, sklearn.base.BaseEstimator):
     * LGBMEstimator, RandomForestEstimator, LRL1Classifier, LRL2Classifier:
         for both regression and classification.
     """
+
+    # {column: categories} of the training data, set by _encode_strings()
+    _string_categories = None
+    _is_fitting = False
 
     # Set to True in an estimator that reads ``gpu_per_trial`` from its own fit kwargs
     # (e.g. TransformersEstimator). FLAML then passes it through untouched.
@@ -405,6 +418,41 @@ class BaseEstimator(sklearn.base.ClassifierMixin, sklearn.base.BaseEstimator):
     def _preprocess(self, X):
         return X
 
+    def _fit_preprocess(self, X):
+        """Preprocess training data. _encode_strings() keeps its categories to encode later data."""
+        self._string_categories = None
+        self._is_fitting = True
+        try:
+            return self._preprocess(X)
+        finally:
+            self._is_fitting = False
+
+    def _encode_strings(self, X):
+        """Encode the string columns of a non-numeric numpy array as integers.
+
+        A value gets the code it had in the training data, whatever the other values in X are.
+        Values that are not in the training data get -1, like missing values.
+        """
+        X = DataFrame(X)
+        categories = None if self._is_fitting else self._string_categories
+        if categories is None:
+            categories = {
+                # Keep objects: the string dtype of pandas 3 can only be unpickled where pyarrow is installed.
+                col: X[col].astype("category").cat.categories.astype(object)
+                for col in X.columns
+                if _is_string_column(X[col])
+            }
+        if self._is_fitting:
+            self._string_categories = categories
+        for col in X.columns:
+            if col in categories:
+                column, known = X[col], categories[col]
+                has_strings = any(isinstance(value, str) for value in column)
+                # Leave codes alone: predict() also accepts the output of preprocess().
+                if has_strings or (len(known) and column.dropna().isin(known).all()):
+                    X[col] = column.astype("category").cat.set_categories(known).cat.codes
+        return X.to_numpy()
+
     @classmethod
     def gpu_params(cls, gpu_per_trial) -> dict:
         """Library-specific parameters that enable GPU training.
@@ -502,7 +550,7 @@ class BaseEstimator(sklearn.base.ClassifierMixin, sklearn.base.BaseEstimator):
                 #         (kwargs['X_val'], kwargs['y_val'])]
                 #     kwargs['verbose'] = False
                 #     del kwargs['groups_val'], kwargs['X_val'], kwargs['y_val']
-        X_train = self._preprocess(X_train)
+        X_train = self._fit_preprocess(X_train)
         model = self.estimator_class(**self.params)
         if logger.level == logging.DEBUG:
             # xgboost 1.6 doesn't display all the params in the model str
@@ -1734,11 +1782,7 @@ class SKLearnEstimator(BaseEstimator):
                 X[cat_columns] = X[cat_columns].apply(lambda x: x.cat.codes)
         elif isinstance(X, np.ndarray) and X.dtype.kind not in "buif":
             # numpy array is not of numeric dtype
-            X = DataFrame(X)
-            for col in X.columns:
-                if isinstance(X[col][0], str):
-                    X[col] = X[col].astype("category").cat.codes
-            X = X.to_numpy()
+            X = self._encode_strings(X)
         return X
 
 
@@ -1826,11 +1870,7 @@ class LGBMEstimator(BaseEstimator):
             X = X.astype(float)
         elif isinstance(X, np.ndarray) and X.dtype.kind not in "buif":
             # numpy array is not of numeric dtype
-            X = DataFrame(X)
-            for col in X.columns:
-                if isinstance(X[col][0], str):
-                    X[col] = X[col].astype("category").cat.codes
-            X = X.to_numpy()
+            X = self._encode_strings(X)
         return X
 
     def fit(self, X_train, y_train, budget=None, free_mem_ratio=0, **kwargs):
@@ -2150,7 +2190,7 @@ class XGBoostEstimator(SKLearnEstimator):
                 # "auto" fails for sparse input since xgboost 1.6.0 (but keep the GPU choice)
                 self.params["tree_method"] = "auto"
         else:
-            X_train = self._preprocess(X_train)
+            X_train = self._fit_preprocess(X_train)
         if "sample_weight" in kwargs:
             dtrain = xgb.DMatrix(X_train, label=y_train, weight=kwargs["sample_weight"])
         else:
@@ -2522,11 +2562,7 @@ class CatBoostEstimator(BaseEstimator):
                 )
         elif isinstance(X, np.ndarray) and X.dtype.kind not in "buif":
             # numpy array is not of numeric dtype
-            X = DataFrame(X)
-            for col in X.columns:
-                if isinstance(X[col][0], str):
-                    X[col] = X[col].astype("category").cat.codes
-            X = X.to_numpy()
+            X = self._encode_strings(X)
         return X
 
     def config2params(self, config: dict) -> dict:
@@ -2563,7 +2599,7 @@ class CatBoostEstimator(BaseEstimator):
         start_time = time.time()
         deadline = start_time + budget if budget else np.inf
         train_dir = f"catboost_{str(start_time)}"
-        X_train = self._preprocess(X_train)
+        X_train = self._fit_preprocess(X_train)
         if isinstance(X_train, DataFrame):
             cat_features = list(X_train.select_dtypes(include="category").columns)
         else:
@@ -2658,7 +2694,7 @@ class KNeighborsEstimator(BaseEstimator):
             X = DataFrame(X)
             cat_columns = []
             for col in X.columns:
-                if isinstance(X[col][0], str):
+                if _is_string_column(X[col]):
                     cat_columns.append(col)
             X = X.drop(cat_columns, axis=1)
             X = X.to_numpy()
@@ -2881,7 +2917,7 @@ class SGDEstimator(SKLearnEstimator):
             groups = kwargs.pop("groups")
             if self._task == "rank":
                 kwargs["group"] = group_counts(groups)
-        X_train = self._preprocess(X_train)
+        X_train = self._fit_preprocess(X_train)
         params = self.params.copy()
         if params.get("penalty") == "None":
             params["penalty"] = None

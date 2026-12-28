@@ -1,6 +1,5 @@
 import copy
 import inspect
-import operator
 import time
 from typing import Any, Optional
 
@@ -11,7 +10,7 @@ from flaml.automl.logger import logger
 from flaml.automl.ml import compute_estimator, train_estimator
 from flaml.automl.spark import DataFrame, Series, psDataFrame, psSeries
 from flaml.automl.time_series.ts_data import TimeSeriesDataset
-from flaml.tune._objectives import _compare, _constraint_value, _is_valid_score, _to_exact
+from flaml.tune._objectives import _is_valid_score, _metric_constraint_violations, _to_exact
 
 try:
     from flaml.fabric.autofe import parse_autofe_config
@@ -22,18 +21,11 @@ except ImportError:
 def satisfies_metric_constraints(result, metric_constraints) -> bool:
     """Whether a trial result satisfies every ``(metric, sign, threshold)`` constraint.
 
-    The values are looked up like in the search, see ``_constraint_value``. A missing or
+    The rule is the one of the search, see ``_metric_constraint_violations``. A missing or
     NaN value doesn't satisfy the constraint.
     """
-    for name, sign, threshold in metric_constraints or ():
-        if sign not in ("<=", ">="):
-            raise ValueError(f"The sign of metric constraint {(name, sign, threshold)} must be '<=' or '>='.")
-        try:
-            if not _compare(operator.le if sign == "<=" else operator.ge, _constraint_value(result, name), threshold):
-                return False
-        except (TypeError, ValueError):
-            return False
-    return True
+    violations = _metric_constraint_violations(result, metric_constraints or ())
+    return all(violation is not None and violation <= 0 for violation in violations)
 
 
 def _loss_order(feasible, loss):

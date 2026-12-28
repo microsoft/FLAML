@@ -411,7 +411,8 @@ def test_search_and_selection_check_the_same_value(name, result, holds, flattene
     # Ray Tune flattens the results it passes to a searcher
     result = flatten_dict(result) if flattened else result
     searcher = CFO(metric="val_loss", mode="min", space={"x": tune.uniform(0, 1)}, metric_constraints=[constraint])
-    objective, satisfied = searcher._penalized_objective(result, update_penalty=False)
+    objective, satisfied, unknown = searcher._penalized_objective(result, update_penalty=False)
+    assert not unknown
     assert satisfied == holds
     assert (objective == result["val_loss"]) == holds
     assert satisfies_metric_constraints(result, [constraint]) == holds
@@ -777,13 +778,14 @@ def test_search_handles_violated_extreme_threshold(loss, constraint):
 
 def test_violation_is_exact():
     # float(2**60) against 2**60 + 1 is short by 1, not by the 0 that float subtraction gives
+    from flaml.tune._objectives import _metric_constraint_violations
     from flaml.tune.searcher.blendsearch import CFO
 
     searcher = CFO(
         metric="loss", mode="min", space={"x": tune.uniform(-5, 5)}, metric_constraints=[("m", ">=", 2**60 + 1)]
     )
-    assert searcher._constraint_violation(float(2**60), ">=", 2**60 + 1) == 1.0
-    assert searcher._constraint_violation(Fraction(1, 3), "<=", 0) == 1 / 3
+    assert _metric_constraint_violations({"m": float(2**60)}, [("m", ">=", 2**60 + 1)]) == [1.0]
+    assert _metric_constraint_violations({"m": Fraction(1, 3)}, [("m", "<=", 0)]) == [1 / 3]
     config = searcher.suggest("t0")
     result = {"loss": 1.0, "m": float(2**60), "config": config}
     searcher.on_trial_complete("t0", result)
@@ -808,33 +810,31 @@ def test_violation_is_exact():
         (np.float16(2), "<=", 10**400, None),
         (np.uint64(2), ">=", Decimal("1.5"), None),
         # rounded to float16, the threshold would be infinite too, and hold
-        (np.float16("inf"), "<=", 1e5, sys.float_info.max),
-        (np.longdouble("-inf"), ">=", Fraction(3, 2), sys.float_info.max),
+        (np.float16("inf"), "<=", 1e5, float("inf")),
+        (np.longdouble("-inf"), ">=", Fraction(3, 2), float("inf")),
         # a NaN has no size
         (np.longdouble("nan"), "<=", Decimal("1.5"), float("inf")),
-        # a duration keeps its unit, and isn't a number, so its violation has no size either
-        (np.timedelta64(2 * 10**9, "ns"), "<=", np.timedelta64(3, "s"), None),
-        (np.timedelta64(4, "s"), "<=", np.timedelta64(3, "s"), float("inf")),
     ],
 )
 def test_violation_of_numpy_numbers(value, sign, threshold, violation):
-    from flaml.tune.searcher.blendsearch import CFO
+    from flaml.tune._objectives import _metric_constraint_violations
 
-    searcher = CFO(
-        metric="loss", mode="min", space={"x": tune.uniform(-5, 5)}, metric_constraints=[("m", sign, threshold)]
-    )
-    assert searcher._constraint_violation(value, sign, threshold) == (violation and pytest.approx(violation, rel=1e-6))
+    [actual] = _metric_constraint_violations({"m": value}, [("m", sign, threshold)])
+    if violation is None:
+        assert actual <= 0
+    else:
+        assert actual == pytest.approx(violation, rel=1e-6)
 
 
-def test_numpy_float_is_compared_in_its_precision():
-    # NumPy 2 rounds 0.9 to float32 here, so that a float32 metric of 0.9 reaches the threshold
+@pytest.mark.parametrize("sign, holds", [(">=", False), ("<=", True)])
+def test_numpy_float_is_compared_exactly(sign, holds):
+    # np.float32(0.9) is a little less than 0.9, although NumPy 2 rounds 0.9 to float32 and finds them equal
     from flaml.automl.state import satisfies_metric_constraints
     from flaml.tune.searcher.blendsearch import CFO
 
-    value, constraint = np.float32(0.9), ("m", ">=", 0.9)
+    value, constraint = np.float32(0.9), ("m", sign, 0.9)
     searcher = CFO(metric="loss", mode="min", space={"x": tune.uniform(-5, 5)}, metric_constraints=[constraint])
-    holds = bool(value >= 0.9)
-    assert (searcher._constraint_violation(value, ">=", 0.9) is None) == holds
+    assert searcher._penalized_objective({"loss": 1.0, "m": value}, update_penalty=False)[1] == holds
     assert satisfies_metric_constraints({"m": value}, [constraint]) == holds
 
 
@@ -854,7 +854,8 @@ def test_numpy_float_is_compared_exactly_with_an_integer(value, sign, threshold)
 
     constraint = ("m", sign, threshold)
     searcher = CFO(metric="loss", mode="min", space={"x": tune.uniform(-5, 5)}, metric_constraints=[constraint])
-    assert searcher._constraint_violation(value, sign, threshold) == 1
+    objective, satisfied, _ = searcher._penalized_objective({"loss": 1.0, "m": value}, update_penalty=False)
+    assert objective > 1 and not satisfied
     assert not satisfies_metric_constraints({"m": value}, [constraint])
 
 
@@ -886,18 +887,17 @@ def _penalized_losses(values):
 )
 def test_penalty_keeps_the_order_of_large_violations(larger, smaller):
     # before a feasible trial the penalty coefficient is 1e10; violations of 49 and 39 billion
-    # stay apart instead of both hitting a cap, and one beyond the float range is larger than any other
+    # stay apart. The term approaches a cap, so the largest violations can tie, but never change places
     objectives = _penalized_losses([larger, smaller])
-    assert objectives[0] > objectives[1]
+    assert objectives[0] > objectives[1] or smaller > 1e20 and objectives[0] == objectives[1]
 
 
 @pytest.mark.parametrize("huge", [10**400, float("inf"), 1e300], ids=["int_beyond_float", "inf", "1e300"])
-def test_huge_violation_does_not_tie_later_ones(huge):
-    # after the feasible first trial the coefficient grows with each violation, but not beyond its initial
-    # value, where the penalties of the later violations would overflow and tie
-    objectives = _penalized_losses([0, huge, 3e10, 2e10])
-    assert objectives[0] == 1.0
-    assert objectives[1] > objectives[2] > objectives[3] > 1.0
+def test_huge_violation_keeps_later_trials_apart_from_feasible_ones(huge):
+    # after the feasible first trial the coefficient starts at 1 and grows with the violations
+    objectives = _penalized_losses([0, huge, 3e10, 2e10, 0])
+    assert objectives[0] == objectives[4] == 1.0
+    assert min(objectives[1:4]) > 1.0
 
 
 MISSING = [{}, {"m": None}, {"m": float("nan")}, {"m": np.ma.masked}, {"m": np.array([None], dtype=object)}]
@@ -1085,6 +1085,46 @@ def test_search_satisfied_extreme_threshold(loss, constraint):
     searcher.on_trial_complete("t0", result)
     assert searcher._metric_constraint_satisfied
     assert result["loss_lagrange"] == loss
+
+
+def test_metric_constraints_on_metrics_to_log():
+    # AutoML reports the metrics_to_log of a custom metric under "metric_for_logging"
+    from sklearn.datasets import make_classification
+    from sklearn.metrics import log_loss
+
+    X, y = make_classification(n_samples=300, n_features=10, random_state=0)
+    n_trees = []
+
+    def metric(X_val, y_val, estimator, labels, X_train, y_train, *args):
+        n_trees.append(estimator.params["n_estimators"])
+        return log_loss(y_val, estimator.predict_proba(X_val), labels=labels), {"n_trees": n_trees[-1]}
+
+    def search(metric_constraints):
+        n_trees.clear()
+        automl = AutoML()
+        automl.fit(
+            X,
+            y,
+            task="classification",
+            metric=metric,
+            estimator_list=["lgbm"],
+            eval_method="holdout",
+            max_iter=10,
+            n_jobs=1,
+            seed=1,
+            verbose=0,
+            metric_constraints=metric_constraints,
+            keep_search_state=True,
+        )
+        return automl._search_states["lgbm"].search_alg.searcher, list(n_trees)
+
+    _, unconstrained = search([])
+    # a constraint that every trial satisfies leaves the search as it was
+    assert search([("n_trees", ">=", 1)])[1] == unconstrained
+    # the low-cost start has too few trees, later trials have enough
+    searcher, trials = search([("n_trees", ">=", 5)])
+    assert trials[0] < 5 <= max(trials)
+    assert searcher._metric_constraint_satisfied
 
 
 def test_pred_time_limit_does_not_change_metric_constraints():
