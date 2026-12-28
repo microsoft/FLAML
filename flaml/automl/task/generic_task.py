@@ -272,6 +272,8 @@ class GenericTask(Task):
                 automl._X_train_all.columns.to_list() if hasattr(automl._X_train_all, "columns") else None
             )
 
+        if isinstance(state.fit_kwargs.get("sample_weight"), (list, tuple)):
+            state.fit_kwargs["sample_weight"] = np.asarray(state.fit_kwargs["sample_weight"])
         automl._sample_weight_full = state.fit_kwargs.get(
             "sample_weight"
         )  # NOTE: _validate_data is before kwargs is updated to fit_kwargs_by_estimator
