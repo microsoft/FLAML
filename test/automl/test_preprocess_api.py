@@ -462,13 +462,16 @@ def test_predict_dataframe_after_numpy_fit():
     df = pd.DataFrame({"a": rng.rand(100), "b": rng.randint(0, 5, 100), "c": rng.rand(100) > 0.5})
     X, y = df.to_numpy(dtype=float), (df["a"] > 0.5).astype(int).to_numpy()
     automl = AutoML()
-    automl.fit(X, y, task="classification", max_iter=2, estimator_list=["rf"], verbose=0)
+    automl.fit(X, y, task="classification", max_iter=2, estimator_list=["histgb"], verbose=0)
 
     np.testing.assert_array_equal(automl.predict(df), automl.predict(X))
     np.testing.assert_allclose(automl.predict_proba(df), automl.predict_proba(X))
     assert automl.score(df, y) == automl.score(X, y)
     with pytest.raises(ValueError, match="features"):
         automl.predict(df[["a", "b"]])
+
+    whole = (df * 10).astype(int)
+    np.testing.assert_allclose(automl.predict_proba(whole), automl.predict_proba(whole.to_numpy()))
 
     df = df.astype({"b": "Int64"})
     df.loc[0, "b"] = pd.NA
