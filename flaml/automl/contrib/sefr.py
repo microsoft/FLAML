@@ -427,7 +427,10 @@ class SEFRClassifier(ClassifierMixin, SKLearnBaseEstimator):
                 X.data[block] /= self.spread_[X.indices[block]]
             np.clip(X.data, 0.0, 1.0, out=X.data)
             return X
-        X = X - self.offset_ if self.offset_ is not None else X.copy()
+        if copy:
+            X = X.copy()
+        if self.offset_ is not None:
+            X -= self.offset_
         X /= self.spread_
         return np.clip(X, 0.0, 1.0, out=X)
 
