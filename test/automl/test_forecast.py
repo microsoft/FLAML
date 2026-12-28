@@ -902,6 +902,7 @@ def test_panel_fixture_is_reproducible():
     assert (data.volume > 0).all()
     for day in special_days:
         assert set(data[day]) == {"-", day}
+    assert data[special_days].ne("-").sum(axis=1).ge(2).any()
 
 
 @pytest.mark.parametrize(
@@ -1048,10 +1049,9 @@ def test_forecast_panel(budget=30):
         return float(np.mean(ratios) * 100)
 
     error = smape(y_pred, y_test)
-    zero_forecast_error = smape(np.zeros_like(y_test), y_test)
     print("smape", "=", error)
-    # A trained panel forecast must at least outperform predicting zero volume.
-    assert error < zero_forecast_error
+    # A threefold scale error gives 100% SMAPE. Allow for variation after one epoch.
+    assert error < 100
     # TODO: compute prediction for a specific time series
     # """compute prediction for a specific time series"""
     # a01_sku01_preds = automl.predict(X_test[(X_test["agency"] == "Agency_01") & (X_test["sku"] == "SKU_01")])
