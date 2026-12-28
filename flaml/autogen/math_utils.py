@@ -288,23 +288,59 @@ def is_equiv_chain_of_thought(str1: str, str2: str) -> float:
     return is_equiv(ans1, ans2)
 
 
-def voting_counts(responses):
+_STRIP_FAILED = object()
+
+
+def _normalize_answer(solution: Optional[str]):
+    """Run get_answer() + _strip_string() once per string.
+
+    Returns (answer, stripped) where stripped is _STRIP_FAILED if _strip_string raised,
+    so that _is_equiv_normalized() reproduces is_equiv()'s exception fallback exactly.
+    """
+    ans = get_answer(solution)
+    if ans is None:
+        return None, None
+    try:
+        return ans, _strip_string(ans)
+    except Exception:
+        return ans, _STRIP_FAILED
+
+
+def _is_equiv_normalized(norm1, norm2) -> float:
+    """Same result (and same warning) as is_equiv(ans1, ans2) on _normalize_answer() outputs."""
+    ans1, ss1 = norm1
+    ans2, ss2 = norm2
+    if ans1 is None and ans2 is None:
+        print("WARNING: Both None")
+        return 1.0
+    if ans1 is None or ans2 is None:
+        return 0.0
+    if ss1 is _STRIP_FAILED or ss2 is _STRIP_FAILED:
+        return float(ans1 == ans2)
+    return float(ss1 == ss2)
+
+
+def _voting_counts_normalized(normalized):
     answers = {}
-    for i in range(len(responses)):
+    representatives = {}
+    for i, norm_i in enumerate(normalized):
         equiv = i
-        if get_answer(responses[i]) is None:
+        if norm_i[0] is None:
             # ignore None answers
             continue
         for j in answers:
-            if is_equiv_chain_of_thought(responses[i], responses[j]):
+            if _is_equiv_normalized(norm_i, representatives[j]):
                 equiv = j
                 break
         if equiv in answers:
             answers[equiv] += 1
         else:
             answers[equiv] = 1
+            representatives[equiv] = norm_i
     return answers
 
+def voting_counts(responses):
+    return _voting_counts_normalized([_normalize_answer(r) for r in responses])
 
 def eval_math_responses(responses, solution=None, **args):
     """Select a response for a math problem using voting, and check if the response is correct if the solution is provided.
@@ -325,18 +361,19 @@ def eval_math_responses(responses, solution=None, **args):
             "voted_answer": None,
             "votes": 0,
         }
+    normalized = [_normalize_answer(r) for r in responses]
+    norm_solution = _normalize_answer(solution)
     success_list = []
     if solution is not None:
         for i in range(n):
-            response = responses[i]
-            succeed = is_equiv_chain_of_thought(response, solution)
+            succeed = _is_equiv_normalized(normalized[i], norm_solution)
             success_list.append(succeed)
     # voting
-    answers = voting_counts(responses)
+    answers = _voting_counts_normalized(normalized)
     # find the answer with highest votes in answers
     answer, votes = max(answers.items(), key=lambda x: x[1], default=(0, 0))
     # check if the answer is correct
-    success_vote = is_equiv_chain_of_thought(responses[answer], solution)
+    success_vote = _is_equiv_normalized(normalized[answer], norm_solution)
     return {
         "expected_success": 1 - pow(1 - sum(success_list) / n, n),
         "success": any(s for s in success_list),
