@@ -38,4 +38,4 @@ torchvision==0.29.2
 transformers==5.27.1
 xgboost==3.2.0
 xgboost==3.2.0
-Current commit hash: e2a134fa984a92a9b4e6872a9f8c485fa33db70d
+Current commit hash: 5f97a3372b8df5a3b62ea0b5bc2e82d69ae9792c
