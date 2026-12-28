@@ -335,7 +335,8 @@ def evaluate_config(config):
 - When a configuration is sampled, only the selected branch of the hierarchical space will be active.
 - The evaluation function should check which choice was selected and use the corresponding nested hyperparameters.
 - Hierarchical search spaces work with all FLAML search algorithms (CFO, BlendSearch).
-- You can specify `low_cost_partial_config` for hierarchical spaces as well by providing the path to the nested parameters.
+- You can specify `low_cost_partial_config` for hierarchical spaces as well. For a nested dictionary, use a dictionary with the same nesting, e.g., `{"preprocessing": {"feature_selection": "none"}}`.
+- For a `tune.choice` of dictionaries, use a list with one dictionary for each choice, followed by the zero-based index of the choice to start from. For the index to take effect, also set `cat_hp_cost`, a similar list that ends with the list of the relative costs of the choices. For example, `low_cost_partial_config={"model": [{"layers": 1}, {"n_models": 3}, 1]}` with `cat_hp_cost={"model": [{}, {}, [2, 1]]}` starts from the ensemble with `n_models` set to 3.
 
 #### Cost-related hyperparameters
 
@@ -656,8 +657,8 @@ Related arguments:
 If you are aware of some good hyperparameter configurations, you are encouraged to provide them via `points_to_evaluate`. The search algorithm will try them first and use them to bootstrap the search.
 
 You can use previously evaluated configurations to warm-start your tuning.
-For example, the following code means that you know the reward for the two configs in
-points_to_evaluate are 3.99 and 1.99, respectively, and want to
+For example, the following code means that you know the rewards for the first two configs in
+points_to_evaluate are 3.99 and 2.99, respectively, and want to
 inform `tune.run()`.
 
 ```python
@@ -668,8 +669,8 @@ def simple_obj(config):
 from flaml import tune
 
 config_search_space = {
-    "a": tune.uniform(lower=0, upper=0.99),
-    "b": tune.uniform(lower=0, upper=3),
+    "b": tune.uniform(lower=0, upper=0.99),
+    "a": tune.uniform(lower=0, upper=3),
 }
 
 points_to_evaluate = [
