@@ -499,7 +499,15 @@ def test_hierarchical_points_to_evaluate_not_modified():
     assert points == given
 
 
-@pytest.mark.parametrize("searcher_kwargs", [{}, {"metric": "loss", "mode": "min"}, {"experimental": True}])
+@pytest.mark.parametrize(
+    "searcher_kwargs",
+    [
+        {},
+        {"metric": "loss", "mode": "min"},
+        {"experimental": True},
+        {"metric": "loss", "mode": "min", "metric_constraints": [("cost", "<=", 3)]},
+    ],
+)
 def test_hierarchical_space_given_to_blendsearch_by_run(searcher_kwargs):
     from flaml import tune
 
@@ -514,7 +522,8 @@ def test_hierarchical_space_given_to_blendsearch_by_run(searcher_kwargs):
 
         def evaluate(config):
             configs.append(config)
-            return {"loss": config["model"].get("x", config["model"].get("y"))}
+            loss = config["model"].get("x", config["model"].get("y"))
+            return {"loss": loss, "cost": 5 - loss}
 
         tune.run(evaluate, space, metric="loss", mode="min", num_samples=20, search_alg=search_alg)
         return configs

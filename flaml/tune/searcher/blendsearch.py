@@ -334,11 +334,11 @@ class BlendSearch(Searcher):
         if metric and self._metric != metric:
             metric_changed = True
             self._metric = metric
-            if self._metric_constraints:
-                # metric modified by lagrange
-                metric += self.lagrange
-                # TODO: don't change metric for global search methods that
-                # can handle constraints already
+        if metric and self._metric_constraints:
+            # metric modified by lagrange
+            metric += self.lagrange
+            # TODO: don't change metric for global search methods that
+            # can handle constraints already
         if mode and self._mode != mode:
             mode_changed = True
             self._mode = mode
