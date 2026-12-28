@@ -67,6 +67,7 @@ from flaml.tune._objectives import (
     _is_valid_score,
     _metric_constraint_violations,
     _real_kind,
+    _scalar,
     _to_exact,
     _to_float,
 )
@@ -2804,7 +2805,11 @@ class AutoML(BaseEstimator):
                 if isinstance(threshold, np.ndarray):
                     # the number that a 0-d or one-element array holds
                     threshold = _as_python_number(threshold)
-                valid = len(constraint) == 3 and constraint[1] in ("<=", ">=") and _real_kind(threshold) == "number"
+                valid = (
+                    len(constraint) == 3
+                    and constraint[1] in ("<=", ">=")
+                    and _real_kind(_scalar(threshold)) == "number"
+                )
             except (TypeError, KeyError, IndexError):
                 valid = False
             if not valid:
