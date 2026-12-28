@@ -145,7 +145,7 @@ def test_estimator_weight_gives_the_same_model_as_the_general_weight(eval_method
     np.testing.assert_allclose(predictions[3], predictions[1])
 
 
-@pytest.mark.parametrize("estimator_list", ["auto", ["lgbm"]])
+@pytest.mark.parametrize("estimator_list", ["auto", ["lgbm", "rf_spark"]])
 def test_weights_of_an_unused_estimator_do_not_change_the_data(estimator_list):
     # rows of a rare class are duplicated only when there are no weights
     X = np.random.RandomState(0).rand(240, 2)
@@ -156,7 +156,8 @@ def test_weights_of_an_unused_estimator_do_not_change_the_data(estimator_list):
         sizes.append(len(X_train) + len(X_val))
         return 0, {}
 
-    for kwargs in ({}, {"histgb": {"sample_weight": np.ones(240)}}):
+    unused = {name: {"sample_weight": np.ones(240)} for name in ("histgb", "rf_spark")}
+    for kwargs in ({}, unused):
         AutoML().fit(
             X,
             y,

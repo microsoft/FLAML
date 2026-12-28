@@ -2135,8 +2135,8 @@ class AutoML(BaseEstimator):
         weights = {}
         for name, kwargs in state.fit_kwargs_by_estimator.items():
             weight = np.asarray((kwargs or {}).get("sample_weight"))
-            # some weights are not per row, such as the group weights of XGBRanker
-            if weight.shape == (len(self._y_train_all),) and name in requested:
+            # some weights are not per row, such as the group weights of XGBRanker, and Spark learners are not used here
+            if weight.shape == (len(self._y_train_all),) and name in requested and not name.endswith("_spark"):
                 weights[name] = weight
         return weights
 
