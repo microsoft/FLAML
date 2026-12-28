@@ -171,7 +171,7 @@ class FLOW2(Searcher):
         normal_steps = self._normal_steps()
         if normal_steps and len(normal_steps) == len(self._tunable_keys):
             # in a mixed space, this bound would stop the other variables from converging
-            self._step_lb = min(normal_steps.values())
+            self._step_lb = min(1.0, *normal_steps.values())
         if not hier:
             self._space_keys = sorted(self._tunable_keys)
         self.hierarchical = hier

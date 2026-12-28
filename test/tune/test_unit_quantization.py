@@ -16,13 +16,16 @@ def test_unit_quantization_rounds_float_samples(factory, size, q):
     np.testing.assert_array_equal(values, factory(q).sample(size=size, random_state=42))
 
 
-@pytest.mark.parametrize("mean, sd, q, target", [(0, 1, 0.5, -2), (10, 2, 2, 14), (0, 1, 2, -2)])
-def test_cfo_moves_quantized_normal(mean, sd, q, target):
-    space = {"x": qrandn(mean, sd, q)}
+@pytest.mark.parametrize(
+    "mean, sd, q, target, start",
+    [(0, 1, 0.5, -2, {}), (10, 2, 2, 14, {}), (0, 1, 2, -2, {}), (0, 1, 2, -2, {"x": 0})],
+)
+def test_cfo_moves_quantized_normal(mean, sd, q, target, start):
+    space = {"x": tune.qrandn(mean, sd, q)}
     analysis = tune.run(
         lambda config: {"loss": (config["x"] - target) ** 2},
         config=space,
-        search_alg=CFO(space=space, metric="loss", mode="min"),
+        search_alg=CFO(space=space, metric="loss", mode="min", low_cost_partial_config=start),
         metric="loss",
         mode="min",
         num_samples=50,
@@ -37,7 +40,7 @@ def test_cfo_moves_quantized_normal(mean, sd, q, target):
 def test_cfo_converges_with_quantized_normal_in_mixed_space(q, target):
     losses = []
     for seed in range(20, 25):
-        space = {"lr": tune.uniform(0, 1), "y": tune.uniform(0, 1), "x": qrandn(0, 1, q)}
+        space = {"lr": tune.uniform(0, 1), "y": tune.uniform(0, 1), "x": tune.qrandn(0, 1, q)}
         analysis = tune.run(
             lambda c: {"loss": (c["lr"] - 0.7314) ** 2 + (c["y"] - 0.2178) ** 2 + (c["x"] - target) ** 2},
             config=space,
