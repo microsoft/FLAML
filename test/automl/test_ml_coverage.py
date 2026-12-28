@@ -3,6 +3,7 @@
 import numpy as np
 import pandas as pd
 import pytest
+from sklearn.metrics import precision_recall_curve, roc_curve
 
 from flaml.automl.ml import (
     default_cv_score_agg_func,
@@ -10,6 +11,7 @@ from flaml.automl.ml import (
     is_in_sklearn_metric_name_set,
     is_min_metric,
     metric_loss_score,
+    multi_class_curves,
     sklearn_metric_loss_score,
     to_numpy,
 )
@@ -193,6 +195,38 @@ class TestMetricLossScore:
         monkeypatch.setitem(sys.modules, "datasets", ModuleType("datasets"))
         with pytest.raises(KeyError, match="totally_fake_metric_xyz_12345"):
             metric_loss_score("totally_fake_metric_xyz_12345", [0, 1], [0, 1])
+
+
+@pytest.mark.parametrize("curve_func", [roc_curve, precision_recall_curve])
+def test_multi_class_curves_dataframe(curve_func):
+    labels = pd.Series(["b", "a", "c", "b"])
+    probabilities = pd.DataFrame(
+        [[0.2, 0.7, 0.1], [0.4, 0.5, 0.1], [0.1, 0.2, 0.7], [0.5, 0.2, 0.3]], columns=["a", "b", "c"]
+    )
+
+    x, y = multi_class_curves(labels, probabilities, curve_func)
+
+    for i, label in enumerate(probabilities.columns):
+        expected_x, expected_y, _ = curve_func(labels == label, probabilities[label])
+        np.testing.assert_allclose(x[i], expected_x)
+        np.testing.assert_allclose(y[i], expected_y)
+
+
+@pytest.mark.parametrize("as_dataframe", [True, False])
+@pytest.mark.parametrize("n_columns", [2, 4])
+def test_multi_class_curves_mismatched_columns(as_dataframe, n_columns):
+    labels = pd.Series(list("acdacd"))  # Class b is absent from the validation set.
+    probabilities = np.eye(4)[[0, 2, 3, 0, 2, 3], :n_columns]
+    if as_dataframe:
+        probabilities = pd.DataFrame(probabilities, columns=list("abcd")[:n_columns])
+
+    with pytest.raises(ValueError, match=rf"y_pred_proba has {n_columns} columns, but y_true has 3 classes"):
+        multi_class_curves(labels, probabilities, roc_curve)
+
+
+def test_multi_class_curves_requires_probability_matrix():
+    with pytest.raises(ValueError, match="y_pred_proba must be a 2D array"):
+        multi_class_curves(np.array([0, 1, 2]), np.array([0.4, 0.3, 0.3]), roc_curve)
 
 
 class TestToNumpy:
