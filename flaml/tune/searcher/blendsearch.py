@@ -185,7 +185,9 @@ class BlendSearch(Searcher):
         self.lexico_objectives = _with_lexico_defaults(lexico_objectives)
         init_config = low_cost_partial_config or {}
         original_space = space
-        if space:
+        gs_space = getattr(global_search_alg, "_space", None)
+        # a custom function samples from the caller's space, so the choices must have the same order there
+        if space and (not callable(gs_space) or isinstance(gs_space, partial)):
             # the choices are sorted in place: leave the caller's space and points as they are for the next search
             space, init_config, points_to_evaluate = copy_space(space, init_config, points_to_evaluate)
         if not init_config:

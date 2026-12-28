@@ -234,14 +234,20 @@ def copy_space(
 
     def copy_point(part):
         if not isinstance(part, (dict, list)):
-            return part
+            # a search domain which is part of the space has to match its copy there
+            return copies.get(id(part), part)
         if id(part) not in copies:
             copies[id(part)] = new = copy.copy(part)
             for key, value in part.items() if isinstance(part, dict) else enumerate(part):
                 new[key] = copy_point(value)
         return copies[id(part)]
 
-    return copy_part(space), copy_point(low_cost_point), copy_point(points_to_evaluate)
+    new_space = copy_part(space)
+    for part in copies.values():
+        if isinstance(part, sample.Categorical):
+            # a choice which is also a hyperparameter elsewhere in the space has to match its copy
+            part.categories = [copies.get(id(cat), cat) for cat in part.categories]
+    return new_space, copy_point(low_cost_point), copy_point(points_to_evaluate)
 
 
 def add_cost_to_space(space: Dict, low_cost_point: Dict, choice_cost: Dict):

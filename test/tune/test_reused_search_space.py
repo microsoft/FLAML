@@ -181,3 +181,50 @@ def test_custom_global_search_uses_the_same_order(define_by_run):
                 alg.on_trial_complete(f"t{i}", {"loss": config["x"], "time_total_s": 1, **result})
         assert space["algo"].categories == ["slow", "fast", "mid"]
     assert runs[0] == runs[1]
+
+
+@pytest.mark.parametrize("keys", [("h", "z"), ("z", "h")])
+def test_search_domain_as_choice_and_hyperparameter(keys):
+    domain = tune.uniform(0, 1)
+    parts = {"h": tune.choice([domain, 2]), "z": domain}
+    space = {key: parts[key] for key in keys}
+    for _ in range(2):
+        alg = CFO(metric="loss", mode="min", space=space, low_cost_partial_config={"h": domain})
+        assert alg._ls.init_config["h"] is alg._ls.space["h"].categories[0]
+        assert space["h"].categories[0] is domain
+
+
+def test_copied_dictionary_as_low_cost_choice():
+    branch = {"x": tune.uniform(0, 1)}
+    space = {"m": tune.choice([branch])}
+    for _ in range(2):
+        alg = CFO(metric="loss", mode="min", space=space, low_cost_partial_config={"m": branch.copy()})
+        assert alg._ls.init_config["m"] in alg._ls.space["m"].categories
+        assert space["m"].categories[0] is branch
+
+
+def test_custom_function_as_global_search():
+    pytest.importorskip("optuna")
+    from flaml.tune.searcher.suggestion import OptunaSearch
+    from flaml.tune.space import define_by_run_func
+
+    space = {"m": tune.choice([{"a": tune.uniform(0, 1)}, {"b": tune.uniform(0, 1)}])}
+    global_search = OptunaSearch(
+        space=lambda trial: define_by_run_func(trial, space), metric="loss", mode="min", seed=1
+    )
+    global_search.space = space
+    alg = BlendSearch(
+        metric="loss",
+        mode="min",
+        space=space,
+        cat_hp_cost={"m": [{}, {}, [5, 1]]},
+        global_search_alg=global_search,
+    )
+    for i in range(20):
+        config = alg.suggest(f"t{i}")
+        if config is not None:
+            loss = config["m"].get("a", config["m"].get("b"))
+            result = {f"config/{key}": value for key, value in config.items()}
+            alg.on_trial_complete(f"t{i}", {"loss": loss, "time_total_s": 1, **result})
+    # the function samples from the caller's space, so the local search has to use it too
+    assert alg._ls.space is space
