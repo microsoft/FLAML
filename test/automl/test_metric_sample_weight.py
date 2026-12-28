@@ -145,6 +145,33 @@ def test_estimator_weight_gives_the_same_model_as_the_general_weight(eval_method
     np.testing.assert_allclose(predictions[3], predictions[1])
 
 
+@pytest.mark.parametrize("estimator_list", ["auto", ["lgbm"]])
+def test_weights_of_an_unused_estimator_do_not_change_the_data(estimator_list):
+    # rows of a rare class are duplicated only when there are no weights
+    X = np.random.RandomState(0).rand(240, 2)
+    y = np.where(np.arange(240) < 3, 2, np.arange(240) % 2)
+    sizes = []
+
+    def metric(X_val, y_val, estimator, labels, X_train, y_train, *args):
+        sizes.append(len(X_train) + len(X_val))
+        return 0, {}
+
+    for kwargs in ({}, {"histgb": {"sample_weight": np.ones(240)}}):
+        AutoML().fit(
+            X,
+            y,
+            task="classification",
+            metric=metric,
+            estimator_list=estimator_list,
+            eval_method="holdout",
+            max_iter=2,
+            n_jobs=1,
+            verbose=0,
+            fit_kwargs_by_estimator=kwargs,
+        )
+    assert len(sizes) == 4 and min(sizes) == max(sizes) > 240
+
+
 def test_estimator_weights_that_are_not_per_row_are_passed_on(monkeypatch):
     # XGBRanker takes one weight per group, and weights of learners that are not used do not matter
     from flaml.automl.model import XGBoostSklearnEstimator
