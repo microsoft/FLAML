@@ -684,6 +684,26 @@ def test_explicit_business_hour_preserves_intraday_grid(offset):
     assert result["time_idx"].tolist() == list(range(len(dates)))
 
 
+@pytest.mark.parametrize("offset_type", [pd.offsets.BusinessHour, pd.offsets.CustomBusinessHour])
+def test_explicit_normalized_overnight_business_hour_rejects_nonadvancing_offset(offset_type):
+    offset = offset_type(start="17:00", end="09:00", normalize=True)
+    anchor = pd.Timestamp("2024-01-02")
+    for dates in ([anchor], [anchor, pd.Timestamp("2024-01-03")]):
+        with pytest.raises(ValueError, match="positive indexing interval"):
+            add_time_idx_col(pd.DataFrame({"ds": dates}), freq=offset)
+
+
+@pytest.mark.parametrize("offset_type", [pd.offsets.BusinessHour, pd.offsets.CustomBusinessHour])
+def test_explicit_normalized_overnight_business_hour_advances_sequentially(offset_type):
+    offset = offset_type(n=24, start="17:00", end="09:00", normalize=True)
+    dates = [pd.Timestamp("2024-01-02", tz="America/New_York")]
+    for _ in range(3):
+        dates.append(dates[-1] + offset)
+    for frame, expected in ((dates, [0, 1, 2, 3]), (dates[::2], [0, 2])):
+        result = add_time_idx_col(pd.DataFrame({"ds": frame}), freq=offset)
+        assert result["time_idx"].tolist() == expected
+
+
 @pytest.mark.parametrize("start", ["2024-01-31", "2024-01-30", "2023-01-31"])
 def test_explicit_generic_month_offset_uses_sequential_stepping(start):
     offset = pd.DateOffset(months=1)

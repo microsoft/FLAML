@@ -680,8 +680,8 @@ _MAX_MISSING_OFFSET_STEPS = 10_000
 def _sequential_offset_steps(dates, offset, freq_label, *, floor):
     """Monotonic single-pass stepping for offsets whose multiplication is not
     equivalent to repeated application."""
-    wall = _strict_wall_dates(dates, freq_label)
-    base = _floor_wall_dates(wall) if floor else wall
+    axis = dates if _is_intraday_calendar_offset(offset) else _strict_wall_dates(dates, freq_label)
+    base = _floor_wall_dates(axis) if floor else axis
     if floor and not base.is_unique:
         raise _frequency_alignment_error(freq_label)
 
@@ -695,7 +695,7 @@ def _sequential_offset_steps(dates, offset, freq_label, *, floor):
 
     # Even a singleton must reject a nonadvancing frequency.
     first = advance(base[0])
-    if floor and not _same_time_of_day(wall):
+    if floor and not _same_time_of_day(axis):
         raise _frequency_alignment_error(freq_label)
     positions = [0]
     current = base[0]
@@ -774,10 +774,11 @@ def _calendar_offset_steps(dates, offset, freq_label):
         raise _frequency_alignment_error(freq_label) from exc
     if not aligned:
         raise _frequency_alignment_error(freq_label)
-    if offset.kwds.get("offset"):
-        # Multiplication scales the business-day count but not the extra duration.
+    intraday = _is_intraday_calendar_offset(offset)
+    if offset.kwds.get("offset") or (intraday and offset.normalize):
+        # Each step must apply the extra duration or business-hour normalization.
         return _sequential_offset_steps(dates, offset, freq_label, floor=False)
-    if _is_intraday_calendar_offset(offset) or offset.normalize:
+    if intraday or offset.normalize:
         base = dates
     else:
         wall = _wall_datetime(dates)
