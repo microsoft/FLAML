@@ -1504,32 +1504,30 @@ class AutoML(BaseEstimator):
             if self._state.n_jobs < 0
             else {"cpu": self._state.n_jobs, "gpu": fit_kwargs.get("gpu_per_trial", 0)}
         )
-        self._trained_estimator = self._state._train_with_config(
+        self._trained_estimator, train_time = self._state._train_with_config(
             best_estimator,
             best_config,
             sample_size=sample_size,
-        )[0]
-        self._set_best_from_log_record(best)
+        )
+        self._set_best_from_log_record(best, train_time)
         logger.info("retrain from log succeeded")
         return training_duration
 
-    def _set_best_from_log_record(self, record):
+    def _set_best_from_log_record(self, record, train_time):
         estimator = record.learner
-        if estimator not in self._state.learner_classes:
-            self.add_learner(estimator, self._state.task.estimator_class_from_str(estimator))
-        custom_hp = self._state.custom_hp
+        learner_class = self._state.learner_classes.get(estimator) or self._state.task.estimator_class_from_str(
+            estimator
+        )
         state = SearchState(
-            learner_class=self._state.learner_classes[estimator],
+            learner_class=learner_class,
             data=self._state.X_train,
             task=self._state.task,
-            period=self._state.fit_kwargs.get("period"),
-            custom_hp=custom_hp and custom_hp.get(estimator),
             budget=self._state.time_budget,
-            featurization=self._featurization,
-            estimator_name=estimator,
+            skip_search_space=True,
         )
         state.best_config = record.config
         state.best_loss = record.validation_loss
+        state.best_config_train_time = train_time
         state.best_config_sample_size = record.sample_size
         state.best_result = {
             "config": record.config,
@@ -1540,6 +1538,7 @@ class AutoML(BaseEstimator):
         }
         self.estimator_list = [estimator]
         self._search_states = {estimator: state}
+        self._selected = state
         self._best_estimator = estimator
         self._best_iteration = None  # the log does not record the global iteration number
         self._state.best_loss = record.validation_loss

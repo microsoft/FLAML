@@ -69,12 +69,42 @@ def test_retrain_from_log_sets_best_properties(tmp_path, previous_fit, record_id
     assert retrained.best_iteration is None
     assert retrained.best_model_for_estimator("rf") is retrained.model
     assert retrained.search_space["learner"] == "rf"
+    assert retrained.best_config_train_time >= 0
+    assert retrained._selected is retrained._search_states["rf"]
 
     saved = tmp_path / "best.json"
     retrained.save_best_config(str(saved))
     assert json.loads(saved.read_text())["class"] == "rf"
     retrained.pickle(str(tmp_path / "automl.pkl"))
     assert AutoML.load_pickle(str(tmp_path / "automl.pkl")).best_config == record.config
+
+
+def test_replay_then_fit_same_learner_for_another_task(tmp_path):
+    path = str(tmp_path / "training.log")
+    with training_log_writer(path) as writer:
+        writer.append(0, 0.1, 0.1, 0.1, 0.1, {"n_estimators": 4}, "rf", 40)
+    automl = AutoML()
+    y = np.arange(40, dtype=float)
+    automl.retrain_from_log(path, X_train=y.reshape(-1, 1), y_train=y, task="regression", n_jobs=1)
+    frame = pd.DataFrame({"ds": pd.date_range("2024-01-01", periods=40), "y": y})
+    automl.fit(
+        dataframe=frame, label="y", task="ts_forecast", period=3, estimator_list=["rf"], max_iter=1, n_jobs=1, verbose=0
+    )
+    assert automl.best_estimator == "rf"
+
+
+def test_replay_forecast_without_rebuilding_search_space(tmp_path):
+    path = str(tmp_path / "training.log")
+    config = {"n_estimators": 4, "lags": 1}
+    with training_log_writer(path) as writer:
+        writer.append(0, 0.1, 0.1, 0.1, 0.1, config, "rf", 6)
+    frame = pd.DataFrame({"ds": pd.date_range("2024-01-01", periods=9), "y": np.arange(9, dtype=float)})
+    automl = AutoML()
+    automl.retrain_from_log(
+        path, dataframe=frame.iloc[:6], label="y", task="ts_forecast", period=3, n_jobs=1, train_full=True
+    )
+    assert automl.best_config == config
+    assert len(automl.predict(frame.iloc[6:][["ds"]])) == 3
 
 
 def test_retrain_from_log_without_eligible_record_has_no_best(tmp_path):
