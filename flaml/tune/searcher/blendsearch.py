@@ -354,23 +354,36 @@ class BlendSearch(Searcher):
         if metric and self._metric != metric:
             metric_changed = True
             self._metric = metric
-            if self._metric_constraints:
-                # metric modified by lagrange
-                metric += self.lagrange
-                # TODO: don't change metric for global search methods that
-                # can handle constraints already
+        if metric and self._metric_constraints:
+            # metric modified by lagrange
+            metric += self.lagrange
+            # TODO: don't change metric for global search methods that
+            # can handle constraints already
         if mode and self._mode != mode:
             mode_changed = True
             self._mode = mode
         if not self._ls.space:
             # the search space can be set only once
-            if self._gs is not None:
-                # define-by-run is not supported via set_search_properties
-                self._gs.set_search_properties(metric, mode, config)
-                self._gs.space = config
             if config:
                 add_cost_to_space(config, self._ls.init_config, self._cat_hp_cost)
             self._ls.set_search_properties(metric, mode, config)
+            if self._gs is not None:
+                if getattr(self._ls, "hierarchical", False) and hasattr(self, "_gs_seed"):
+                    # A hierarchical space needs define-by-run, which is not supported via
+                    # set_search_properties. Rebuild the default global search as __init__ does.
+                    from functools import partial
+
+                    self._use_define_by_run = True
+                    self._gs = GlobalSearch(
+                        space=partial(define_by_run_func, space=config),
+                        metric=metric or self._gs.metric,
+                        mode=mode or self._gs.mode,
+                        seed=self._gs_seed,
+                        sampler=self._gs._sampler,
+                    )
+                else:
+                    self._gs.set_search_properties(metric, mode, config)
+                self._gs.space = config
             self._init_search()
         else:
             if metric_changed or mode_changed:

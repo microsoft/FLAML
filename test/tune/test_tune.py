@@ -1257,6 +1257,43 @@ def test_hierarchical_points_to_evaluate_not_modified():
     assert points == given
 
 
+@pytest.mark.parametrize(
+    "searcher_kwargs",
+    [
+        {},
+        {"metric": "loss", "mode": "min"},
+        {"experimental": True},
+        {"metric": "loss", "mode": "min", "metric_constraints": [("cost", "<=", 3)]},
+    ],
+)
+def test_hierarchical_space_given_to_blendsearch_by_run(searcher_kwargs):
+    from flaml import tune
+
+    def get_space():
+        return {
+            "model": tune.choice([{"name": "a", "x": tune.randint(0, 5)}, {"name": "b", "y": tune.uniform(0, 1)}]),
+            "const": 7,
+        }
+
+    def get_configs(space, search_alg):
+        configs = []
+
+        def evaluate(config):
+            configs.append(config)
+            loss = config["model"].get("x", config["model"].get("y"))
+            return {"loss": loss, "cost": 5 - loss}
+
+        tune.run(evaluate, space, metric="loss", mode="min", num_samples=20, search_alg=search_alg)
+        return configs
+
+    configs = get_configs(get_space(), BlendSearch(**searcher_kwargs))
+
+    assert {config["model"]["name"] for config in configs} == {"a", "b"}
+    # same configs as when the searcher is created with the space
+    constructor_kwargs = {**searcher_kwargs, "space": get_space(), "metric": "loss", "mode": "min"}
+    assert configs == get_configs(None, BlendSearch(**constructor_kwargs))
+
+
 def test_xgboost_bs():
     _test_xgboost()
 
