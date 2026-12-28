@@ -122,6 +122,35 @@ def test_statsmodels_irregular_forecast_has_prediction_index(estimator_name, dat
     pd.testing.assert_index_equal(prediction.index, pd.DatetimeIndex(future["ds"]), check_names=False)
 
 
+@pytest.mark.parametrize("estimator_name", ["arima", "sarimax", "seasonal_naive"])
+@pytest.mark.parametrize("last_day", ["2024-03-10", "2024-11-03"])
+@pytest.mark.parametrize("as_steps", [False, True])
+def test_statsmodels_daily_forecast_preserves_local_calendar(estimator_name, last_day, as_steps):
+    from flaml.automl.time_series.ts_model import ARIMA, SARIMAX, SeasonalNaive
+
+    dates = pd.date_range(end=last_day, periods=60, freq="D", tz="America/New_York")
+    target = np.arange(60.0) + np.sin(np.arange(60.0))
+    data = pd.DataFrame({"ds": dates, "y": target})
+    dataset = TimeSeriesDataset(data, time_col="ds", target_names="y")
+    params = {"p": 1, "d": 0, "q": 0, "monthly_fourier_degree": 0, "fourier_time_features": False}
+    if estimator_name == "arima":
+        estimator = ARIMA(**params)
+    elif estimator_name == "sarimax":
+        estimator = SARIMAX(**params, P=0, D=0, Q=0, s=7)
+    else:
+        estimator = SeasonalNaive(season=7)
+    estimator.fit(dataset)
+
+    expected_dates = pd.date_range(dates[-1], periods=3, freq="D")[1:]
+    future = pd.DataFrame({"ds": expected_dates})
+    forecast = estimator.predict(2 if as_steps else future)
+    pd.testing.assert_index_equal(forecast.index, expected_dates, check_names=False)
+    assert forecast.name == "y"
+    assert np.isfinite(forecast).all()
+    if estimator_name == "seasonal_naive":
+        np.testing.assert_allclose(forecast, target[-7:-5])
+
+
 @pytest.mark.parametrize("estimator_name", ["arima", "sarimax"])
 @pytest.mark.parametrize("user_regressors", [False, True])
 def test_irregular_forecast_preserves_future_gaps(estimator_name, user_regressors):

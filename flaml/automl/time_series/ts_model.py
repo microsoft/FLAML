@@ -42,6 +42,7 @@ from flaml.automl.time_series.ts_data import (
     create_forward_frame,
     enrich_dataframe,
     enrich_dataset,
+    next_forecast_timestamp,
     normalize_ts_data,
 )
 
@@ -415,7 +416,7 @@ class StatsModelsEstimator(TimeSeriesEstimator):
             if train_end_date is not None and start > train_end_date:
                 # A regular CV training fold can have a different calendar from the full dataset.
                 frequency = self._forecast_frequency()
-                first_forecast_date = train_end_date + frequency
+                first_forecast_date = next_forecast_timestamp(train_end_date, frequency)
                 forecast_dates = pd.date_range(start=first_forecast_date, end=end, freq=frequency)
                 positions = forecast_dates.get_indexer(requested_dates)
                 if (positions < 0).any() or (positions[1:] <= positions[:-1]).any():
@@ -847,7 +848,7 @@ class SeasonalRandomWalk:
         self.fittedvalues.iloc[:season] = y.iloc[0]
 
     def forecast(self, steps: int, **kwargs) -> pd.Series:
-        start = self.last_date + pd.tseries.frequencies.to_offset(self.frequency)
+        start = next_forecast_timestamp(self.last_date, pd.tseries.frequencies.to_offset(self.frequency))
         index = pd.date_range(start=start, periods=steps, freq=self.frequency)
         return pd.Series(np.resize(self.last_cycle, steps), index=index)
 
