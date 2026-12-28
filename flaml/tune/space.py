@@ -12,6 +12,7 @@ except (ImportError, AssertionError):
     from . import sample
     from .searcher.variant_generator import generate_variants
 import logging
+from numbers import Number
 from typing import Any, Dict, Generator, List, Optional, Tuple, Union
 
 import numpy as np
@@ -263,7 +264,7 @@ def add_cost_to_space(space: Dict, low_cost_point: Dict, choice_cost: Dict):
                     # automatically decide whether to order the choices based on the value type
                     domain.ordered = ordered = all(isinstance(x, (int, float)) for x in domain.categories)
                 if ordered:
-                    if all(isinstance(x, (int, float, np.number)) for x in domain.categories):
+                    if all(isinstance(x, Number) for x in domain.categories):
                         # sort the choices by value
                         ind = np.argsort(domain.categories)
                     else:

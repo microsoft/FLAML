@@ -1,3 +1,6 @@
+from decimal import Decimal
+from fractions import Fraction
+
 import numpy as np
 import pytest
 
@@ -30,10 +33,19 @@ def test_numerical_choices_are_ordered_by_value(categories, order):
     assert space["h"].categories == sorted(categories)
 
 
-def test_ordered_numpy_choices_are_ordered_by_value():
-    space = {"h": tune.choice(list(np.array([10, 1, 5])), order=True)}
+@pytest.mark.parametrize(
+    "categories",
+    [
+        list(np.array([10, 1, 5])),
+        list(np.array([0.5, 2, 0.1], dtype=np.float32)),
+        [Fraction(1, 2), Fraction(1, 10), Fraction(1, 3)],
+        [Decimal("0.5"), Decimal("0.1"), Decimal("0.25")],
+    ],
+)
+def test_other_ordered_numerical_choices_are_ordered_by_value(categories):
+    space = {"h": tune.choice(categories, order=True)}
     add_cost_to_space(space, {}, {})
-    assert space["h"].categories == [1, 5, 10]
+    assert space["h"].categories == sorted(categories)
 
 
 def test_ordered_nested_choices_keep_their_low_cost_points():
