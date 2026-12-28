@@ -161,7 +161,8 @@ def _percentage_tolerance_bounds(best, text):
         # Promote NumPy integers, so that abs() cannot overflow.
         best = int(best)
     elif _is_float(best):
-        best = float(best)
+        # float() would drop the printed number of a float16 or float32 best.
+        best = best if isinstance(best, _NarrowFloat) else float(best)
         if not math.isfinite(best):
             return best, best
     else:
@@ -182,7 +183,7 @@ def _percentage_tolerance_bounds(best, text):
     if isinstance(best, float) and not ratio:
         # "0%" adds nothing, so the printed form must not move the bound away from the stored best.
         return Fraction(best), best
-    to_fractions = (Fraction, lambda value: Fraction(repr(value)))
+    to_fractions = (Fraction, lambda value: Fraction(repr(getattr(value, "printed", value))))
     if not isinstance(best, float):
         exact_bound = Fraction(best) + abs(Fraction(best)) * ratio
         return exact_bound, max(_largest_float_within(exact_bound, to_fraction) for to_fraction in to_fractions)
@@ -243,7 +244,8 @@ def _lexico_feasible(histories, objectives):
         if not len(feasible):
             break
         values = _as_array(histories[metric]).take(feasible)
-        best[metric] = _plain(np.min(values))
+        # Take the best value from the histories, not the array, so that it keeps its printed number.
+        best[metric] = _plain(histories[metric][feasible[np.argmin(values)]])
         bound = _lexico_bound(best[metric], metric, mode, objectives)
         # The array holds plain floats, so check the values themselves to keep their printed numbers.
         feasible = feasible.take(np.flatnonzero([_within_bound(histories[metric][i], bound) for i in feasible]))

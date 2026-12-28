@@ -505,6 +505,9 @@ def test_lexico_best_decimal_with_other_tolerance_types(value, tolerance):
         # float32(1.1) prints as 1.1, which is on the "10%" boundary.
         ([{"score": np.float32(1.0), "time": 1.0}, {"score": np.float32(1.1), "time": 0.0}], "min", "10%", 1),
         ([{"score": np.float32(-1.0), "time": 1.0}, {"score": np.float32(-0.9), "time": 0.0}], "min", "10%", 1),
+        # The best float32 keeps its printed number, so the bound is on the printed boundary too.
+        ([{"score": np.float32(0.9), "time": 1.0}, {"score": np.float32(0.99), "time": 0.0}], "min", "10%", 1),
+        ([{"score": np.float32(0.6), "time": 1.0}, {"score": np.float32(0.57), "time": 0.0}], "max", "5%", 1),
         # A float sum rounds to below these integer and fraction bests.
         ([{"score": 2**60 + 1, "time": 0.0}], "min", 0.0, 0),
         ([{"score": 2**60 + 1, "time": 1.0}, {"score": 2**60 + 2, "time": 0.0}], "min", 1.5, 1),
