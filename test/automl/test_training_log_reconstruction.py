@@ -79,6 +79,30 @@ def test_retrain_from_log_sets_best_properties(tmp_path, previous_fit, record_id
     assert AutoML.load_pickle(str(tmp_path / "automl.pkl")).best_config == record.config
 
 
+@pytest.mark.parametrize("model_history", [True, False])
+def test_replay_updates_retained_model(tmp_path, model_history):
+    X = np.random.RandomState(0).normal(size=(80, 3))
+    y = X[:, 0] - X[:, 1]
+    automl = AutoML(task="regression", estimator_list=["rf", "extra_tree"], max_iter=4, n_jobs=1, verbose=0)
+    automl.fit(X, y, model_history=model_history)
+    previous = automl._search_states["rf"].trained_estimator
+    path = str(tmp_path / "training.log")
+    with training_log_writer(path) as writer:
+        writer.append(0, 0.1, 0.1, 0.1, 0.1, {"n_estimators": 7}, "rf", 80)
+        writer.append(1, 0.1, 0.1, 0.2, 0.1, {"n_estimators": 5}, "extra_tree", 80)
+
+    automl.retrain_from_log(path, X, y, task="regression", record_id=0, n_jobs=1)
+    replayed = automl.model
+    automl.retrain_from_log(path, X, y, task="regression", record_id=1, n_jobs=1)
+
+    assert automl.best_config_per_estimator["rf"]["n_estimators"] == 7
+    if model_history:
+        assert automl.best_model_for_estimator("rf") is replayed
+        assert previous.model is None
+    else:
+        assert automl.best_model_for_estimator("rf") is not replayed
+
+
 def test_replay_then_fit_same_learner_for_another_task(tmp_path):
     path = str(tmp_path / "training.log")
     with training_log_writer(path) as writer:

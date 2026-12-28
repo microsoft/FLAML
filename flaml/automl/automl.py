@@ -1648,6 +1648,10 @@ class AutoML(BaseEstimator):
             )
             self.estimator_list = [estimator]
             self._search_states = {estimator: state}
+        if getattr(self._state, "model_history", self._settings.get("model_history")):
+            if state.trained_estimator is not None and state.trained_estimator is not self._trained_estimator:
+                state.trained_estimator.cleanup()
+            state.trained_estimator = self._trained_estimator
         state.best_config = record.config
         state.best_loss = record.validation_loss
         state.best_config_train_time = train_time
