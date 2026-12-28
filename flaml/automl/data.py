@@ -494,7 +494,18 @@ class DataTransformer:
                 X[str_columns] = X[str_columns].astype("string")
             self._str_columns = str_columns
         elif isinstance(X, DataFrame):
-            X = X.copy()
+            # Calendar features have string names. Map integer labels before expanding dates so
+            # the imputer and estimators never receive a mix of integer and string feature names.
+            if (
+                not task.is_ts_forecast()
+                and X.columns.inferred_type == "integer"
+                and is_datetime64_any_dtype is not None
+                and any(is_datetime64_any_dtype(dtype) for dtype in X.dtypes)
+            ):
+                self._column_mapping = _make_column_name_mapping(X.columns)
+                X = X.rename(columns=self._column_mapping)
+            else:
+                X = X.copy()
             n = X.shape[0]
             cat_columns, num_columns, datetime_columns = [], [], []
             drop = False
@@ -644,7 +655,7 @@ class DataTransformer:
             return X
         if getattr(self, "_preserve_features", False) and isinstance(X, np.ndarray):
             X = pd.DataFrame(X, columns=self._original_columns).infer_objects()
-        if getattr(self, "_preserve_features", False):
+        if getattr(self, "_column_mapping", None) and isinstance(X, DataFrame):
             X = X.rename(columns=self._column_mapping)
 
         if self._task.is_nlp():

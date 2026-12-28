@@ -366,6 +366,18 @@ class TestDataTransformer:
         X_out, y_out = dt.fit_transform(X, y, "classification")
         assert isinstance(X_out, np.ndarray)
 
+    def test_datetime_features_with_integer_column_names(self):
+        # read_csv(header=None, parse_dates=[0]) gives the datetime and numeric columns integer names.
+        X = pd.DataFrame({0: pd.date_range("2023-12-30", periods=4), 1: [1.0, np.nan, 3.0, 5.0]})
+        y = pd.Series([0, 0, 1, 1])
+        transformer = DataTransformer()
+        fitted, _ = transformer.fit_transform(X, y, "classification")
+
+        named, _ = DataTransformer().fit_transform(X.rename(columns=str), y, "classification")
+        assert fitted.shape[1] > X.shape[1]
+        np.testing.assert_allclose(fitted, named)
+        pd.testing.assert_frame_equal(transformer.transform(X[[1, 0]]), fitted)
+
     def test_fit_transform_integer_column_renumbering(self):
         """Cover lines 350-354: integer columns that need renumbering."""
         dt = DataTransformer()
