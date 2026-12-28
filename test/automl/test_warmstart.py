@@ -254,6 +254,60 @@ def test_starting_point_sample_size_does_not_leak_validation_data(estimator_list
     assert automl._search_states[automl.best_estimator].best_config["FLAML_sample_size"] == 900
 
 
+@pytest.mark.parametrize("as_list", [False, True])
+@pytest.mark.parametrize("split_type", ["stratified", "group"])
+def test_starting_point_sample_size_does_not_subsample_cv(split_type, as_list):
+    rng = np.random.RandomState(0)
+    X = rng.rand(400, 3)
+    y = np.tile([0, 1], 200)
+    rows = []
+
+    def metric(X_val, y_val, estimator, labels, X_train, y_train, *args):
+        rows.append(len(X_train) + len(X_val))
+        return np.mean(estimator.predict(X_val) != y_val), {}
+
+    point = {"n_estimators": 4, "num_leaves": 4, "FLAML_sample_size": 100}
+    automl = AutoML()
+    automl.fit(
+        X,
+        y,
+        task="classification",
+        metric=metric,
+        eval_method="cv",
+        n_splits=3,
+        split_type=split_type,
+        groups=np.repeat(np.arange(40), 10) if split_type == "group" else None,
+        estimator_list=["lgbm"],
+        starting_points={"lgbm": [point] if as_list else point},
+        max_iter=3,
+        n_jobs=1,
+        verbose=0,
+    )
+    assert set(rows) == {400}
+    assert automl.resource_attr is None
+
+
+@pytest.mark.parametrize("eval_method", ["holdout", "cv"])
+def test_starting_point_sample_size_does_not_subsample_ranking(eval_method):
+    rng = np.random.RandomState(0)
+    automl = AutoML()
+    automl.fit(
+        rng.rand(400, 3),
+        rng.randint(0, 3, 400),
+        task="rank",
+        groups=np.repeat(np.arange(40), 10),
+        eval_method=eval_method,
+        n_splits=3,
+        estimator_list=["lgbm"],
+        starting_points={"lgbm": {"n_estimators": 4, "num_leaves": 4, "FLAML_sample_size": 100}},
+        max_iter=3,
+        n_jobs=1,
+        verbose=0,
+    )
+    assert np.isfinite(automl.best_loss)
+    assert automl.resource_attr is None
+
+
 @pytest.mark.parametrize("min_resource, first", [(2, 2), (100, 100), (400, 100)])
 def test_first_trial_resource_is_within_max_resource(min_resource, first):
     resources = []
