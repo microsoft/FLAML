@@ -925,6 +925,7 @@ class TS_SKLearn(TimeSeriesEstimator):
     """The class for tuning SKLearn Regressors for time-series forecasting"""
 
     base_class = SKLearnEstimator
+    GPU_PER_TRIAL_PASSTHROUGH = True  # handed on to the regressors inside, which do the GPU handling
 
     @classmethod
     def _search_space(cls, data: TimeSeriesDataset, task: Task, pred_horizon: int, **params):
@@ -982,6 +983,10 @@ class TS_SKLearn(TimeSeriesEstimator):
         horizon = kwargs.pop("period")
         lags = est_params.pop("lags")
         est_params["task"] = self._task
+        if kwargs.get("gpu_per_trial"):
+            est_params["gpu_per_trial"] = kwargs["gpu_per_trial"]
+            # what the caller really supplied, so that FLAML's defaults stay replaceable by GPU settings
+            est_params["_explicit_params"] = self._explicit_params
         self._model = SklearnWrapper(
             self.base_class,
             horizon=horizon,

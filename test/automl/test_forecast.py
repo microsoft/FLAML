@@ -3,6 +3,7 @@ import os
 import sys
 from importlib.metadata import PackageNotFoundError, version
 from test._artifact_paths import artifact_path
+from test.automl._forecast_data import load_multi_dataset
 from test.conftest import available_estimators
 from unittest.mock import Mock
 
@@ -548,24 +549,6 @@ def test_statsmodels_rejects_mixed_training_and_future_periods():
     estimator._model.forecast.assert_not_called()
 
 
-def load_multi_dataset():
-    """multivariate time series forecasting dataset"""
-    import pandas as pd
-
-    # pd.set_option("display.max_rows", None, "display.max_columns", None)
-    df = pd.read_csv(
-        "https://raw.githubusercontent.com/srivatsan88/YouTubeLI/master/dataset/nyc_energy_consumption.csv"
-    )
-    # preprocessing data
-    df["timeStamp"] = pd.to_datetime(df["timeStamp"]).dt.floor("D")
-    df = df.groupby("timeStamp", as_index=False).mean(numeric_only=True)
-    df["temp"] = df["temp"].ffill()
-    df["precip"] = df["precip"].ffill()
-    df = df[:-2]  # last two rows are NaN for 'demand' column so remove them
-
-    return df
-
-
 def test_multivariate_forecast_num(budget=5, estimators_when_no_prophet=["arima", "sarimax", "holt-winters"]):
     df = load_multi_dataset()
     # split data into train and test
@@ -614,6 +597,8 @@ def test_multivariate_forecast_num(budget=5, estimators_when_no_prophet=["arima"
         pickle.dump(automl, f, pickle.HIGHEST_PROTOCOL)
     """ compute predictions of testing dataset """
     y_pred = automl.predict(X_test)
+    assert len(y_pred) == time_horizon
+    assert np.isfinite(y_pred).all()
     print("Predicted labels", y_pred)
     print("True labels", y_test)
     """ compute different metric values on testing dataset"""
@@ -739,6 +724,8 @@ def test_multivariate_forecast_cat(budget=5, estimators_when_no_prophet=["arima"
         pickle.dump(automl, f, pickle.HIGHEST_PROTOCOL)
     """ compute predictions of testing dataset """
     y_pred = automl.predict(X_test)
+    assert len(y_pred) == time_horizon
+    assert np.isfinite(y_pred).all()
     print("Predicted labels", y_pred)
     print("True labels", y_test)
     """ compute different metric values on testing dataset"""
