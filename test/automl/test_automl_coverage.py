@@ -10,6 +10,36 @@ import pytest
 from flaml import AutoML
 
 
+@pytest.mark.parametrize("retrain_full", [True, False])
+@pytest.mark.parametrize("task, ensemble", [("classification", True), ("regression", {"n_jobs": 1})])
+def test_stacking_defaults_to_search_winner(task, ensemble, retrain_full):
+    from sklearn.datasets import make_classification, make_regression
+
+    make_data = make_classification if task == "classification" else make_regression
+    X, y = make_data(n_samples=400, n_features=10, random_state=42)
+    automl = AutoML()
+    automl.fit(
+        X,
+        y,
+        task=task,
+        ensemble=ensemble,
+        retrain_full=retrain_full,
+        eval_method="holdout",
+        estimator_list=["rf", "extra_tree"],
+        learner_selector="roundrobin",
+        max_iter=4,
+        time_budget=-1,
+        n_jobs=-1,
+        seed=42,
+        verbose=0,
+    )
+
+    stack = automl.model
+    winner = dict(stack.estimators)[automl.best_estimator]
+    assert type(stack.final_estimator_) is type(winner)
+    assert stack.final_estimator_.params == winner.params
+
+
 def test_sequential_search_does_not_select_an_error_trial_with_a_report(monkeypatch):
     from sklearn.datasets import load_iris
 
