@@ -368,6 +368,7 @@ class BlendSearch(Searcher):
         space, init_config, points_to_evaluate = copy_space(space, init_config, points_to_evaluate)
         if callable(gs_space):
             global_search._space = partial(gs_space, space=space)
+            global_search.space = space  # the search decodes the sampled choices with it
         return space, init_config, points_to_evaluate
 
     def set_search_properties(

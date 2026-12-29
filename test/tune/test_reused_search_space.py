@@ -204,8 +204,8 @@ def test_copied_dictionary_as_low_cost_choice():
 
 
 @pytest.mark.parametrize("function", ["define_by_run", "opaque_partial", "lambda"])
-@pytest.mark.parametrize("set_space_later", [False, True])
-def test_custom_function_samples_from_the_ordered_choices(function, set_space_later):
+@pytest.mark.parametrize("space_of_search", ["same", "copy", "set_later"])
+def test_custom_function_samples_from_the_ordered_choices(function, space_of_search):
     pytest.importorskip("optuna")
     from functools import partial
 
@@ -220,12 +220,14 @@ def test_custom_function_samples_from_the_ordered_choices(function, set_space_la
     }[function]
     global_search = OptunaSearch(space=sample, metric="loss", mode="min", seed=1)
     kwargs = {"cat_hp_cost": {"m": [{}, {}, [5, 1]]}, "global_search_alg": global_search}
-    if set_space_later:
+    if space_of_search == "set_later":
         alg = BlendSearch(**kwargs)
         alg.set_search_properties(metric="loss", mode="min", config=space)
     else:
-        global_search.space = space
+        global_search.space = space if space_of_search == "same" else space.copy()
         alg = BlendSearch(metric="loss", mode="min", space=space, **kwargs)
+    # the search decodes the samples with its space, so the choices have to be in the same order there
+    assert ["b" in choice for choice in global_search.space["m"].categories] == [True, False]
     for i in range(20):
         # fails with a KeyError if the function samples from choices in another order
         config = alg.suggest(f"t{i}")
