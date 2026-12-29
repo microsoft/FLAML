@@ -137,6 +137,7 @@ def test_ensemble_has_the_evaluated_iterations():
         max_iter=4,
         train_time_limit=0.2,
         time_budget=-1,
+        learner_selector="roundrobin",  # try both learners, for the ensemble
         ensemble=True,
         n_jobs=1,
         verbose=0,
