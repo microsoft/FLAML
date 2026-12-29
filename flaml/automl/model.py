@@ -1589,14 +1589,15 @@ class TransformersEstimator(BaseEstimator):
         import time
 
         start_time = time.time()
-        self._trainer.train()
-
-        if gpu_per_trial is not None:
-            if tmp_cuda_visible_devices is None:
-                # An empty value would hide every GPU from later code, unlike an unset variable.
-                os.environ.pop("CUDA_VISIBLE_DEVICES", None)
-            else:
-                os.environ["CUDA_VISIBLE_DEVICES"] = tmp_cuda_visible_devices
+        try:
+            self._trainer.train()
+        finally:
+            if gpu_per_trial is not None:
+                if tmp_cuda_visible_devices is None:
+                    # An empty value would hide every GPU from later code, unlike an unset variable.
+                    os.environ.pop("CUDA_VISIBLE_DEVICES", None)
+                else:
+                    os.environ["CUDA_VISIBLE_DEVICES"] = tmp_cuda_visible_devices
 
         self.params[self.ITER_HP] = self._trainer.state.global_step
 
