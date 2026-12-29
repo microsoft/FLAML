@@ -1,3 +1,4 @@
+from itertools import repeat
 from typing import Any, Dict
 
 import numpy as np
@@ -25,7 +26,11 @@ def load_default_huggingface_metric_for_task(task):
 
 
 def is_a_list_of_str(this_obj):
-    return isinstance(this_obj, (list, np.ndarray)) and all(isinstance(x, str) for x in this_obj)
+    if not isinstance(this_obj, (list, np.ndarray)):
+        return False
+    if type(this_obj) is np.ndarray and this_obj.ndim == 1 and this_obj.dtype.kind == "U":
+        return True
+    return all(map(isinstance, this_obj, repeat(str)))
 
 
 def _clean_value(value: Any) -> str:
