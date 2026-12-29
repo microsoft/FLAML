@@ -61,9 +61,9 @@ def _eval_returns_scalar(config):
     return config.get("x", 1) ** 2
 
 
-def _eval_returns_empty(config):
-    """Return an empty dict (signals error)."""
-    return {}
+def _eval_fails_at_first_point(config):
+    """Signal a trial error at the first point."""
+    return {} if config["x"] == 1 else _simple_eval(config)
 
 
 def _eval_returns_none(config):
@@ -410,17 +410,18 @@ class TestRun:
         )
         assert len(analysis.trials) == 2
 
-    def test_run_empty_dict_result(self):
-        """Cover line 944: empty dict sets trial status to ERROR."""
+    def test_run_continues_after_empty_dict_result(self):
         analysis = run(
-            _eval_returns_empty,
+            _eval_fails_at_first_point,
             config={"x": tune.choice([1, 2])},
+            points_to_evaluate=[{"x": 1}, {"x": 2}],
             metric="metric",
             mode="min",
-            num_samples=1,
+            num_samples=2,
             use_ray=False,
         )
-        assert len(analysis.trials) >= 1
+        assert [trial.status for trial in analysis.trials] == [Trial.ERROR, Trial.TERMINATED]
+        assert analysis.best_config == {"x": 2}
 
     def test_run_none_result_stops(self):
         """Cover lines 949-952: None result stops tuning."""
