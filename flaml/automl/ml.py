@@ -5,6 +5,7 @@
 import logging
 import time
 from copy import copy
+from numbers import Number
 from typing import Callable, Optional, Tuple, TypeVar, Union
 
 import numpy as np
@@ -975,6 +976,14 @@ def _eval_estimator(
             groups_val,
             fit_kwargs.get("groups"),
         )
+        # Custom metrics can return a scalar array or tensor instead of a number.
+        if (
+            not isinstance(val_loss, Number)
+            and getattr(val_loss, "shape", None) == ()
+            and hasattr(val_loss, "item")
+            and not np.ma.is_masked(val_loss)
+        ):
+            val_loss = val_loss.item()
         pred_time = metric_for_logging.get("pred_time", 0)
         val_pred_y = None
         # eval_metric may return val_pred_y but not necessarily. Setting None for now.
