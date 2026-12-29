@@ -1860,7 +1860,7 @@ class AutoML(BaseEstimator):
             for est_name in getattr(self, "estimator_list", []) or []:
                 ss = getattr(self, "_search_states", {}).get(est_name)
                 te = ss and getattr(ss, "trained_estimator", None)
-                if te is not None:
+                if te is not None and te is not trained:
                     yield f"_search_states.{est_name}.trained_estimator", te
 
         def _scrub_pyspark_refs(root_obj):
@@ -2131,7 +2131,7 @@ class AutoML(BaseEstimator):
                 yield trained
             for ss in getattr(automl, "_search_states", {}).values():
                 te = ss and getattr(ss, "trained_estimator", None)
-                if te is not None:
+                if te is not None and te is not trained:
                     yield te
 
         for est in _iter_trained_estimators_loaded():

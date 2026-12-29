@@ -1,4 +1,5 @@
 import json
+from unittest.mock import Mock, patch
 
 import numpy as np
 import pandas as pd
@@ -101,6 +102,32 @@ def test_replay_updates_retained_model(tmp_path, model_history):
         assert previous.model is None
     else:
         assert automl.best_model_for_estimator("rf") is not replayed
+
+
+class _SparkModel:
+    def write(self):
+        return Mock()
+
+
+def test_pickle_after_replay_preserves_shared_spark_model(tmp_path):
+    log = str(tmp_path / "training.log")
+    path = str(tmp_path / "automl.pkl")
+    y = np.arange(40.0)
+    X = y.reshape(-1, 1)
+    automl = AutoML(model_history=True, estimator_list=["rf"], max_iter=2, n_jobs=1, verbose=0)
+    automl.fit(X, y, task="regression", log_file_name=log)
+    automl.retrain_from_log(log, X, y, task="regression", n_jobs=1)
+
+    # Replay retains the same estimator as both the current model and the history entry.
+    spark_model = _SparkModel()
+    automl.model.estimator_baseclass = "spark"
+    automl.model._model = spark_model
+    automl.pickle(path)
+    assert automl.model._model is spark_model
+    with patch.object(_SparkModel, "load", create=True) as load:
+        loaded = AutoML.load_pickle(path)
+    load.assert_called_once()
+    assert loaded.model._model is load.return_value
 
 
 def test_replay_then_fit_same_learner_for_another_task(tmp_path):
