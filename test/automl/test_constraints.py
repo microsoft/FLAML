@@ -187,6 +187,31 @@ def _fit_with_metric(metric, metric_constraints, estimator_list=("lgbm",), **kwa
     return automl
 
 
+@pytest.mark.parametrize("eval_method", ["holdout", "cv"])
+def test_custom_metric_with_scalar_array_loss(eval_method):
+    from sklearn.datasets import make_classification
+
+    def metric(*args):
+        return np.array(0.1), {}
+
+    X, y = make_classification(n_samples=60, n_features=5, random_state=0)
+    automl = AutoML()
+    automl.fit(
+        X,
+        y,
+        task="classification",
+        metric=metric,
+        estimator_list=["lrl1"],
+        eval_method=eval_method,
+        n_splits=3,
+        max_iter=2,
+        n_jobs=1,
+        verbose=0,
+    )
+    assert automl.model is not None
+    assert automl.best_loss == pytest.approx(0.1)
+
+
 def test_best_model_satisfies_metric_constraints():
     def metric(X_val, y_val, estimator, *args):
         n_trees = estimator.params["n_estimators"]
@@ -452,14 +477,13 @@ def test_automl_selects_with_a_nested_logged_constraint():
 @pytest.mark.parametrize("bound", [1, 1.0, Decimal(1), Fraction(1), np.longdouble(1), np.float32(1)])
 def test_constraint_keeps_the_digits_of_longdouble(bound):
     from flaml.automl.state import satisfies_metric_constraints
-    from flaml.tune.searcher.blendsearch import CFO
+    from flaml.tune._objectives import _metric_constraint_violations
 
     # as a float, it would be 1.0
     above = np.longdouble(1) + np.longdouble(2) ** -60
     for value, sign, threshold in ((above, "<=", bound), (bound, ">=", above)):
         constraint = ("m", sign, threshold)
-        searcher = CFO(metric="loss", mode="min", space={"x": tune.uniform(0, 1)}, metric_constraints=[constraint])
-        assert searcher._constraint_violation(value, sign, threshold) == 2.0**-60
+        assert _metric_constraint_violations({"m": value}, [constraint]) == [2.0**-60]
         assert not satisfies_metric_constraints({"m": value}, [constraint])
 
 
