@@ -181,17 +181,19 @@ def test_forked_process_does_not_keep_the_memory_limit():
         inherited.__enter__()
         pid = os.fork()
         if pid == 0:
-            correct = False
+            status = 1  # also if a step raises an exception
             try:
-                correct = current() == original
+                assert current() == original
                 with limit_resource(2**45, None):
                     limited = current()
+                    assert limited != original
                     # leaving a context of the parent doesn't end the limit of a fit in the child
                     inherited.__exit__(None, None, None)
-                    correct = correct and limited != original and current() == limited
-                correct = correct and current() == original
+                    assert current() == limited
+                assert current() == original
+                status = 0
             finally:
-                os._exit(0 if correct else 1)
+                os._exit(status)
         inherited.__exit__(None, None, None)
         assert os.waitpid(pid, 0)[1] == 0
     assert current() == original

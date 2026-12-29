@@ -146,10 +146,12 @@ def _apply_memory_limit():
 
 def _reset_memory_limit_after_fork():
     # the fits of the parent process don't run in the child
-    if _memory_limits:
-        _memory_limits.clear()
-        _apply_memory_limit()
-    _memory_limit_lock.release()
+    try:
+        if _memory_limits:
+            _memory_limits.clear()
+            _apply_memory_limit()
+    finally:
+        _memory_limit_lock.release()
 
 
 if hasattr(os, "register_at_fork"):
