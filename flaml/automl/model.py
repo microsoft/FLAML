@@ -13,6 +13,7 @@ import signal
 import sys
 import threading
 import time
+import uuid
 import warnings
 from contextlib import contextmanager
 from functools import partial, wraps
@@ -113,35 +114,66 @@ def TimeoutHandler(sig, frame):
     raise TimeoutError(sig, frame)
 
 
-@contextmanager
-def limit_resource(memory_limit, time_limit):
-    if memory_limit > 0:
-        soft, hard = resource.getrlimit(resource.RLIMIT_AS)
-        if soft < 0 and (hard < 0 or memory_limit <= hard) or memory_limit < soft:
-            try:
-                resource.setrlimit(resource.RLIMIT_AS, (int(memory_limit), hard))
-            except ValueError:
-                # According to https://bugs.python.org/issue40518, it's a mac-specific error.
-                pass
-    alarm_set = False
-    if time_limit is not None and threading.current_thread() is threading.main_thread():
+# RLIMIT_AS belongs to the whole process, and learners can be fitted in several threads at once: the limits of the
+# fits that are running now, and the limit to restore after the last one.
+_memory_limits = []
+_original_memory_limit = None
+_memory_limit_lock = threading.Lock()
+
+
+def _update_memory_limit(start=None, stop=None):
+    """Start or stop a memory limit, and apply the lowest one that is still in use."""
+    global _original_memory_limit
+    with _memory_limit_lock:
+        if start is not None:
+            if not _memory_limits:
+                _original_memory_limit = resource.getrlimit(resource.RLIMIT_AS)
+            _memory_limits.append(start)
+        elif stop in _memory_limits:  # not in a process that was forked meanwhile
+            _memory_limits.remove(stop)
+        soft, hard = _original_memory_limit
+        lower = [x for x in _memory_limits if (x < soft if soft >= 0 else hard < 0 or x <= hard)]
         try:
-            signal.signal(signal.SIGALRM, TimeoutHandler)
-            signal.alarm(int(time_limit) or 1)
-            alarm_set = True
+            resource.setrlimit(resource.RLIMIT_AS, (int(min(lower)) if lower else soft, hard))
         except ValueError:
+            # According to https://bugs.python.org/issue40518, it's a mac-specific error.
             pass
 
+
+def _reset_memory_limit_after_fork():
+    # the fits of the parent process don't run in the child
+    global _memory_limit_lock
+    _memory_limit_lock = threading.Lock()
+    if _memory_limits:
+        del _memory_limits[1:]
+        _update_memory_limit(stop=_memory_limits[0])
+
+
+if hasattr(os, "register_at_fork"):
+    os.register_at_fork(after_in_child=_reset_memory_limit_after_fork)
+
+
+@contextmanager
+def limit_resource(memory_limit, time_limit):
+    alarm_set = False
     try:
-        yield
-    finally:
-        if alarm_set:
-            signal.alarm(0)
         if memory_limit > 0:
+            _update_memory_limit(start=memory_limit)
+        if time_limit is not None and threading.current_thread() is threading.main_thread():
             try:
-                resource.setrlimit(resource.RLIMIT_AS, (soft, hard))
+                signal.signal(signal.SIGALRM, TimeoutHandler)
+                signal.alarm(int(time_limit) or 1)
+                alarm_set = True
             except ValueError:
                 pass
+        yield
+    finally:
+        try:
+            if alarm_set:
+                signal.alarm(0)
+        finally:
+            if memory_limit > 0:
+                _update_memory_limit(stop=memory_limit)
 
 
 def _is_string_column(column):
@@ -2598,7 +2630,8 @@ class CatBoostEstimator(BaseEstimator):
         kwargs.pop("groups", None)
         start_time = time.time()
         deadline = start_time + budget if budget else np.inf
-        train_dir = f"catboost_{str(start_time)}"
+        # not named after the time: fits that start together would share a directory, and the first one deletes it
+        train_dir = f"catboost_{uuid.uuid4().hex}"
         X_train = self._fit_preprocess(X_train)
         if isinstance(X_train, DataFrame):
             cat_features = list(X_train.select_dtypes(include="category").columns)

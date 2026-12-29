@@ -1,4 +1,5 @@
 import inspect
+import threading
 from contextlib import contextmanager
 from datetime import datetime
 from test.conftest import CatBoostClassifier
@@ -120,6 +121,63 @@ def test_lrl2_resource_failure_uses_fitted_fallback(monkeypatch, error_type):
     assert limits == [(-1, 1e-5)]
     assert isinstance(lr.estimator, DummyClassifier)
     np.testing.assert_array_equal(lr.predict(X), np.zeros(len(y)))
+
+
+@pytest.mark.parametrize("original", [-1, 5000])
+@pytest.mark.parametrize("first_done", [0, 1])
+def test_limit_resource_in_overlapping_threads(monkeypatch, original, first_done):
+    import flaml.automl.model as model_module
+
+    # the limit of the process, which Windows doesn't have
+    limit = [(original, -1)]
+
+    class Resource:
+        RLIMIT_AS = 9
+        getrlimit = staticmethod(lambda which: limit[0])
+        setrlimit = staticmethod(lambda which, value: limit.__setitem__(0, value))
+
+    monkeypatch.setattr(model_module, "resource", Resource)
+    memory_limits = (2000, 1000)
+    entered, done = ([threading.Event() for _ in memory_limits] for _ in range(2))
+
+    def fit(i):
+        with model_module.limit_resource(memory_limits[i], None):
+            entered[i].set()
+            assert done[i].wait(30)
+
+    threads = [threading.Thread(target=fit, args=(i,), daemon=True) for i in range(2)]
+    try:
+        for thread, event in zip(threads, entered):
+            thread.start()
+            assert event.wait(30)
+        # both are fitting: the lower limit counts
+        assert limit[0] == (1000, -1)
+        for i, expected in ((first_done, memory_limits[1 - first_done]), (1 - first_done, original)):
+            done[i].set()
+            threads[i].join(30)
+            assert limit[0] == (expected, -1)
+    finally:
+        # they use the fake limit, so they must end before it is removed
+        for event, thread in zip(done, threads):
+            event.set()
+            if thread.ident:
+                thread.join(30)
+
+
+@pytest.mark.skipif(CatBoostClassifier is None, reason="catboost is not installed")
+def test_catboost_fits_at_the_same_time_use_different_directories(monkeypatch):
+    import flaml.automl.model as model_module
+
+    # before Python 3.13, time.time() has steps of about 16 ms on Windows
+    monkeypatch.setattr(model_module.time, "time", lambda: 1.0)
+    X = np.arange(40.0).reshape(20, 2)
+    y = np.arange(20) % 2
+    train_dirs = set()
+    for _ in range(2):
+        estimator = CatBoostEstimator(task="binary", n_estimators=1, n_jobs=1)
+        estimator.fit(X, y)
+        train_dirs.add(estimator.estimator.get_params()["train_dir"])
+    assert len(train_dirs) == 2
 
 
 def test_prep():
