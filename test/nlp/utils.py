@@ -20,6 +20,44 @@ def create_local_checkpoint(directory, num_labels):
     BertForSequenceClassification(config).save_pretrained(directory)
 
 
+def create_local_summarization_checkpoint(directory):
+    """Build a tiny T5 checkpoint that always writes "cats", without accessing the model hub."""
+    from tokenizers import Tokenizer, models, pre_tokenizers, processors
+    from transformers import GenerationConfig, PreTrainedTokenizerFast, T5Config, T5ForConditionalGeneration
+
+    words = ["<pad>", "</s>", "<unk>", "summarize", ":", "a", "long", "text", "about", "cats", "dogs"]
+    tokenizer = Tokenizer(models.WordLevel({word: index for index, word in enumerate(words)}, unk_token="<unk>"))
+    tokenizer.pre_tokenizer = pre_tokenizers.Whitespace()
+    tokenizer.post_processor = processors.TemplateProcessing(single="$A </s>", special_tokens=[("</s>", 1)])
+    PreTrainedTokenizerFast(
+        tokenizer_object=tokenizer,
+        pad_token="<pad>",
+        eos_token="</s>",
+        unk_token="<unk>",
+        model_input_names=["input_ids", "attention_mask"],
+    ).save_pretrained(directory)
+    model = T5ForConditionalGeneration(
+        T5Config(
+            vocab_size=len(words),
+            d_model=16,
+            d_kv=8,
+            d_ff=32,
+            num_layers=1,
+            num_heads=2,
+            decoder_start_token_id=0,
+        )
+    )
+    model.generation_config = GenerationConfig(
+        decoder_start_token_id=0,
+        pad_token_id=0,
+        eos_token_id=1,
+        forced_bos_token_id=words.index("cats"),
+        forced_eos_token_id=1,
+        max_length=3,
+    )
+    model.save_pretrained(directory)
+
+
 def get_toy_data_seqclassification():
     train_data = {
         "sentence1": [
