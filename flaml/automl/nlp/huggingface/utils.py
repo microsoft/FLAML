@@ -214,7 +214,7 @@ def tokenize_onedataframe(
     _, tokenized_column_names = tokenize_row(
         dict(X.iloc[0]),
         tokenizer,
-        prefix=(prefix_str,) if task is SUMMARIZATION else None,
+        prefix=(prefix_str,) if task == SUMMARIZATION else None,
         task=task,
         hf_args=hf_args,
         return_column_name=True,
@@ -223,7 +223,7 @@ def tokenize_onedataframe(
         lambda x: tokenize_row(
             x,
             tokenizer,
-            prefix=(prefix_str,) if task is SUMMARIZATION else None,
+            prefix=(prefix_str,) if task == SUMMARIZATION else None,
             task=task,
             hf_args=hf_args,
         ),
@@ -244,7 +244,8 @@ def tokenize_row(
     return_column_name=False,
 ):
     if prefix:
-        this_row = tuple("".join(x) for x in zip(prefix, this_row))
+        this_row = tuple(this_row)
+        this_row = tuple("".join(x) for x in zip(prefix, this_row)) + this_row[len(prefix) :]
 
     # tokenizer.pad_token = tokenizer.eos_token
     tokenized_example = tokenizer(
