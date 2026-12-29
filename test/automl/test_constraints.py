@@ -187,8 +187,15 @@ def _fit_with_metric(metric, metric_constraints, estimator_list=("lgbm",), **kwa
     return automl
 
 
-@pytest.mark.parametrize("eval_method", ["holdout", "cv"])
-def test_custom_metric_with_scalar_array_loss(eval_method):
+def _mean_as_scalar_array(losses, log_metrics):
+    # the function gets the losses as the metric returned them
+    return np.asarray(np.mean([loss.item() for loss in losses])), {}
+
+
+@pytest.mark.parametrize(
+    "eval_method, cv_score_agg_func", [("holdout", None), ("cv", None), ("cv", _mean_as_scalar_array)]
+)
+def test_custom_metric_with_scalar_array_loss(eval_method, cv_score_agg_func):
     from sklearn.datasets import make_classification
 
     def metric(*args):
@@ -204,6 +211,7 @@ def test_custom_metric_with_scalar_array_loss(eval_method):
         estimator_list=["lrl1"],
         eval_method=eval_method,
         n_splits=3,
+        cv_score_agg_func=cv_score_agg_func,
         max_iter=2,
         n_jobs=1,
         verbose=0,

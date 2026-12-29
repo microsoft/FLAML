@@ -492,6 +492,14 @@ def compute_estimator(
     if isinstance(estimator, TransformersEstimator):
         del fit_kwargs["metric"], fit_kwargs["X_val"], fit_kwargs["y_val"]
 
+    # Custom metrics and aggregation functions can return a scalar array or tensor instead of a number.
+    if (
+        not isinstance(val_loss, Number)
+        and getattr(val_loss, "shape", None) == ()
+        and hasattr(val_loss, "item")
+        and not np.ma.is_masked(val_loss)
+    ):
+        val_loss = val_loss.item()
     return estimator, val_loss, metric_for_logging, train_time, pred_time
 
 
@@ -976,14 +984,6 @@ def _eval_estimator(
             groups_val,
             fit_kwargs.get("groups"),
         )
-        # Custom metrics can return a scalar array or tensor instead of a number.
-        if (
-            not isinstance(val_loss, Number)
-            and getattr(val_loss, "shape", None) == ()
-            and hasattr(val_loss, "item")
-            and not np.ma.is_masked(val_loss)
-        ):
-            val_loss = val_loss.item()
         pred_time = metric_for_logging.get("pred_time", 0)
         val_pred_y = None
         # eval_metric may return val_pred_y but not necessarily. Setting None for now.
