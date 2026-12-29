@@ -43,6 +43,7 @@ from flaml.automl.time_series.ts_data import (
     create_forward_frame,
     enrich_dataframe,
     enrich_dataset,
+    next_forecast_timestamp,
     normalize_ts_data,
 )
 
@@ -503,7 +504,7 @@ class StatsModelsEstimator(TimeSeriesEstimator):
             if train_end_date is not None and start > train_end_date:
                 # A regular CV training fold can have a different calendar from the full dataset.
                 frequency = self._forecast_frequency()
-                first_forecast_date = train_end_date + frequency
+                first_forecast_date = next_forecast_timestamp(train_end_date, frequency)
                 forecast_dates = pd.date_range(start=first_forecast_date, end=end, freq=frequency)
                 positions = forecast_dates.get_indexer(requested_dates)
                 if (positions < 0).any() or (positions[1:] <= positions[:-1]).any():
@@ -525,13 +526,31 @@ class StatsModelsEstimator(TimeSeriesEstimator):
                 ):
                     # statsmodels 0.15 requires an explicit index when training dates were irregular.
                     forecast_kwargs.setdefault("index", forecast_dates)
-                if exog is not None:
+                positional_forecast = False
+                if (
+                    isinstance(self, (HoltWinters, Naive, SeasonalNaive))
+                    and not isinstance(self._model, SeasonalRandomWalk)
+                    and isinstance(frequency, pd.offsets.Day)
+                    and pd.Timestamp(train_end_date).tz is not None
+                ):
+                    from statsmodels.tsa.holtwinters.results import HoltWintersResults, HoltWintersResultsWrapper
+
+                    positional_forecast = isinstance(self._model, (HoltWintersResults, HoltWintersResultsWrapper))
+                if positional_forecast:
+                    # Holt-Winters can resolve date labels using elapsed hours rather than local calendar days.
+                    # Forecast by observation position so both the values and their labels stay aligned.
+                    n = len(self._model.fittedvalues)
+                    forecast = self._model.predict(start=n, end=n + len(forecast_dates) - 1, **forecast_kwargs)
+                elif exog is not None:
                     forecast = self._model.forecast(steps=len(forecast_dates), exog=exog, **forecast_kwargs)
                 else:
                     forecast = self._model.forecast(steps=len(forecast_dates), **forecast_kwargs)
                 if len(forecast) != len(forecast_dates):
                     raise ValueError("Forecast output length does not match the requested time grid.")
-                if "index" not in kwargs and not isinstance(forecast.index, pd.DatetimeIndex):
+                if "index" not in kwargs and (
+                    not isinstance(forecast.index, pd.DatetimeIndex)
+                    or (positional_forecast and not forecast.index.equals(forecast_dates))
+                ):
                     forecast = forecast.copy()
                     forecast.index = forecast_dates.rename(self.time_col)
                 if len(forecast_dates) != len(requested_dates):
@@ -950,7 +969,7 @@ class SeasonalRandomWalk:
         self.fittedvalues.iloc[:season] = y.iloc[0]
 
     def forecast(self, steps: int, **kwargs) -> pd.Series:
-        start = self.last_date + pd.tseries.frequencies.to_offset(self.frequency)
+        start = next_forecast_timestamp(self.last_date, pd.tseries.frequencies.to_offset(self.frequency))
         index = pd.date_range(start=start, periods=steps, freq=self.frequency)
         return pd.Series(np.resize(self.last_cycle, steps), index=index)
 
