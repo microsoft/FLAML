@@ -1578,12 +1578,12 @@ class TransformersEstimator(BaseEstimator):
             so each estimator does not see all the GPUs
         """
         if gpu_per_trial is not None:
-            tmp_cuda_visible_devices = os.environ.get("CUDA_VISIBLE_DEVICES", "")
+            tmp_cuda_visible_devices = os.environ.get("CUDA_VISIBLE_DEVICES")
             self._trainer.args._n_gpu = gpu_per_trial
 
             # if gpu_per_trial == 0:
             #     os.environ["CUDA_VISIBLE_DEVICES"] = ""
-            if tmp_cuda_visible_devices.count(",") != math.ceil(gpu_per_trial) - 1:
+            if (tmp_cuda_visible_devices or "").count(",") != math.ceil(gpu_per_trial) - 1:
                 os.environ["CUDA_VISIBLE_DEVICES"] = ",".join([str(x) for x in range(math.ceil(gpu_per_trial))])
 
         import time
@@ -1592,7 +1592,11 @@ class TransformersEstimator(BaseEstimator):
         self._trainer.train()
 
         if gpu_per_trial is not None:
-            os.environ["CUDA_VISIBLE_DEVICES"] = tmp_cuda_visible_devices
+            if tmp_cuda_visible_devices is None:
+                # An empty value would hide every GPU from later code, unlike an unset variable.
+                os.environ.pop("CUDA_VISIBLE_DEVICES", None)
+            else:
+                os.environ["CUDA_VISIBLE_DEVICES"] = tmp_cuda_visible_devices
 
         self.params[self.ITER_HP] = self._trainer.state.global_step
 
