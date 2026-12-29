@@ -92,13 +92,16 @@ class Counter:
 class LabelEncoderforTokenClassification:
     def fit_transform(self, y):
         # if the labels are tokens, convert them to ids
-        if any(isinstance(id, str) for id in y[0]):
+        first_labels = y.iloc[0]
+        if any(isinstance(id, str) for id in first_labels):
             self.label_list = sorted(list(set().union(*y)))
             self._tokenlabel_to_id = {self.label_list[id]: id for id in range(len(self.label_list))}
             y = y.apply(lambda sent: [self._tokenlabel_to_id[token] for token in sent])
         # if the labels are not tokens, they must be ids
         else:
-            assert all(isinstance(id, (int, np.integer)) for id in y[0]), "The labels must either be tokens or ids"
+            assert all(
+                isinstance(id, (int, np.integer)) for id in first_labels
+            ), "The labels must either be tokens or ids"
         return y
 
     def transform(self, y):
