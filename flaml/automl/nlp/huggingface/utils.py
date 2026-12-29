@@ -72,7 +72,7 @@ def tokenize_seq2seq(X, Y, tokenizer, task=None, hf_args=None):
             [(each_l if each_l != tokenizer.pad_token_id else -100) for each_l in label]
             for label in model_outputs["input_ids"]
         ]
-        model_outputs = model_outputs.drop(columns=["attention_mask", "input_ids", "decoder_input_ids"])
+        model_outputs = model_outputs.drop(columns=["attention_mask", "input_ids"])
     return model_inputs, model_outputs
 
 
@@ -254,8 +254,6 @@ def tokenize_row(
         max_length=hf_args.max_seq_length if hf_args else None,
         truncation=True,
     )
-    if task in NLG_TASKS:
-        tokenized_example["decoder_input_ids"] = tokenized_example["input_ids"]
     tmp_column_names = sorted(tokenized_example.keys())
 
     if return_column_name:
@@ -354,6 +352,8 @@ def postprocess_prediction_and_true(task, y_pred, tokenizer, hf_args, y_true=Non
     elif task == SUMMARIZATION:
         if isinstance(y_pred, tuple):
             y_pred = np.argmax(y_pred[0], axis=2)
+        # The trainer pads shorter summaries with -100, which the tokenizer can't decode.
+        y_pred = np.where(y_pred != -100, y_pred, tokenizer.pad_token_id)
         decoded_preds = tokenizer.batch_decode(y_pred, skip_special_tokens=True)
 
         import nltk
