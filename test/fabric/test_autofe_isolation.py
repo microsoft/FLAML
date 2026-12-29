@@ -523,6 +523,8 @@ def test_explicit_autofe_validation_keeps_the_supplied_class_subset(monkeypatch)
 
 @pytest.mark.parametrize("evaluation", ["holdout", "cv"])
 def test_forecast_latency_times_validation_rows_not_training_history(monkeypatch, evaluation):
+    from types import SimpleNamespace
+
     import flaml.automl.ml as module
     from flaml.automl.pipeline import _TaskPreprocessor
 
@@ -539,6 +541,8 @@ def test_forecast_latency_times_validation_rows_not_training_history(monkeypatch
         return transform_features(self, frame)
 
     monkeypatch.setattr(module.time, "perf_counter", lambda: clock[0])
+    # The prediction itself must not add real time: a slow machine would exceed the tolerance.
+    monkeypatch.setattr(module, "time", SimpleNamespace(time=lambda: clock[0], perf_counter=lambda: clock[0]))
     monkeypatch.setattr(_TaskPreprocessor, "_transform_forecast_frame", timed_preprocessor)
     monkeypatch.setattr(Featurization, "_transform", timed_features)
     frame = pd.DataFrame(
