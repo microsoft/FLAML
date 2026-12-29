@@ -1096,6 +1096,10 @@ class DataTransformer:
             # ids (input ids, token type id, attention mask, etc.)
             if len(self._str_columns) > 0:
                 X[self._str_columns] = X[self._str_columns].astype("string")
+        elif isinstance(X, DataFrame) and not hasattr(self, "_cat_columns"):
+            # The training data was not a DataFrame: the columns are matched by position.
+            # pandas < 3.1 rejects na_value=np.nan for all-integer frames, even with nothing missing.
+            X = X.to_numpy(na_value=np.nan) if X.isna().any(axis=None) else X.to_numpy()
         elif isinstance(X, DataFrame):
             cat_columns, num_columns, datetime_columns = (
                 self._cat_columns,
