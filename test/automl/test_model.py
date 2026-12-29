@@ -1,4 +1,5 @@
 import inspect
+import os
 import threading
 from contextlib import contextmanager
 from datetime import datetime
@@ -162,6 +163,29 @@ def test_limit_resource_in_overlapping_threads(monkeypatch, original, first_done
             event.set()
             if thread.ident:
                 thread.join(30)
+
+
+@pytest.mark.skipif(not hasattr(os, "fork"), reason="needs fork")
+def test_forked_process_does_not_keep_the_memory_limit():
+    resource = pytest.importorskip("resource")
+    from flaml.automl.model import limit_resource
+
+    original = resource.getrlimit(resource.RLIMIT_AS)
+    with limit_resource(2**45, None):
+        if resource.getrlimit(resource.RLIMIT_AS) == original:
+            pytest.skip("the memory limit can't be set here")
+        pid = os.fork()
+        if pid == 0:
+            restored = False
+            try:
+                restored = resource.getrlimit(resource.RLIMIT_AS) == original
+                with limit_resource(2**44, None):
+                    pass
+                restored = restored and resource.getrlimit(resource.RLIMIT_AS) == original
+            finally:
+                os._exit(0 if restored else 1)
+        assert os.waitpid(pid, 0)[1] == 0
+    assert resource.getrlimit(resource.RLIMIT_AS) == original
 
 
 @pytest.mark.skipif(CatBoostClassifier is None, reason="catboost is not installed")

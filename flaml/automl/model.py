@@ -142,15 +142,19 @@ def _update_memory_limit(start=None, stop=None):
 
 def _reset_memory_limit_after_fork():
     # the fits of the parent process don't run in the child
-    global _memory_limit_lock
-    _memory_limit_lock = threading.Lock()
+    _memory_limit_lock.release()
     if _memory_limits:
         del _memory_limits[1:]
         _update_memory_limit(stop=_memory_limits[0])
 
 
 if hasattr(os, "register_at_fork"):
-    os.register_at_fork(after_in_child=_reset_memory_limit_after_fork)
+    # no thread changes the limit during a fork, so the child knows whether it inherits a temporary one
+    os.register_at_fork(
+        before=_memory_limit_lock.acquire,
+        after_in_parent=_memory_limit_lock.release,
+        after_in_child=_reset_memory_limit_after_fork,
+    )
 
 
 @contextmanager
