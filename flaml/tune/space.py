@@ -13,6 +13,7 @@ except (ImportError, AssertionError):
     from .searcher.variant_generator import generate_variants
 import copy
 import logging
+from numbers import Number
 from typing import Any, Dict, Generator, List, Optional, Tuple, Union
 
 import numpy as np
@@ -309,8 +310,12 @@ def add_cost_to_space(space: Dict, low_cost_point: Dict, choice_cost: Dict):
                     # automatically decide whether to order the choices based on the value type
                     domain.ordered = ordered = all(isinstance(x, (int, float)) for x in domain.categories)
                 if ordered:
-                    # sort the choices by value
-                    ind = np.argsort(domain.categories)
+                    if all(isinstance(x, Number) for x in domain.categories):
+                        # sort the choices by value
+                        ind = np.argsort(domain.categories)
+                    else:
+                        # the values don't tell the order of the choices: keep the order they are given in
+                        ind = np.arange(len(domain.categories))
                     domain.categories = [domain.categories[i] for i in ind]
 
             if low_cost and low_cost not in domain.categories:
@@ -371,9 +376,13 @@ def normalize(
                         # no low cost index. randomly pick one as init point
                         continue
                 else:
-                    # nested dict
-                    config_norm[key] = value
-                    continue
+                    # A mixed choice still has a scalar coordinate after sampling a dictionary.
+                    mixed = isinstance(value, dict) and any(not isinstance(cat, dict) for cat in domain.categories)
+                    index = indexof(domain, value) if mixed else None
+                    if index is None:
+                        config_norm[key] = value
+                        continue
+                    value = domain.categories[index]
             # normalize categorical
             n = len(domain.categories)
             if domain.ordered:
@@ -443,7 +452,11 @@ def denormalize(
                         point["_choice_"] = choice
                         continue
                     if domain.ordered:
-                        config_denorm[key] = domain.categories[min(n - 1, int(np.floor(value * n)))]
+                        index = min(n - 1, int(np.floor(value * n)))
+                        reference = reference_config.get(key)
+                        # Keep the values inside a dictionary when its choice does not change.
+                        same = isinstance(reference, dict) and indexof(domain, reference) == index
+                        config_denorm[key] = reference if same else domain.categories[index]
                     else:
                         assert key in normalized_reference_config
                         if min(n - 1, np.floor(value * n)) == min(

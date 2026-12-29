@@ -3,6 +3,7 @@ from types import ModuleType
 from unittest.mock import Mock
 
 import numpy as np
+import pandas as pd
 import pytest
 from rouge_score.scoring import AggregateScore, Score
 
@@ -82,6 +83,19 @@ def test_huggingface_result_formats(metric_modules, metric_name, result, expecte
     evaluate_module.load = Mock(return_value=metric)
 
     assert metric_loss_score(metric_name, ["a prediction"], ["a reference"]) == pytest.approx(expected)
+
+
+@pytest.mark.parametrize("metric_name", ["pearsonr", "spearmanr"])
+def test_correlation_metrics_accept_series_labels(metric_modules, metric_name):
+    _, evaluate_module = metric_modules
+    metric = Mock()
+    metric.compute.return_value = {metric_name: 0.8}
+    evaluate_module.load = Mock(return_value=metric)
+    y_true = pd.Series([1.0, 2.0, 3.0], index=[7, 3, 9])
+
+    assert metric_loss_score(metric_name, np.array([1.0, 2.0, 4.0]), y_true) == pytest.approx(0.2)
+    # evaluate reads the first reference with references[0], which is a label lookup for a Series
+    assert metric.compute.call_args.kwargs["references"] == [1.0, 2.0, 3.0]
 
 
 @pytest.mark.parametrize("metric_name, is_min", [("wer", True), ("cer", True), ("ter", True), ("chrf", False)])

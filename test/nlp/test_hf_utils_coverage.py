@@ -348,6 +348,12 @@ class TestPostprocessPredictionAndTrue:
         result, y_true = postprocess_prediction_and_true(SEQREGRESSION, y_pred, tokenizer, hf_args)
         assert result.shape == (2,)
 
+    def test_seqregression_single_row(self, tokenizer):
+        from flaml.automl.nlp.huggingface.utils import postprocess_prediction_and_true
+
+        result, _ = postprocess_prediction_and_true(SEQREGRESSION, np.array([[0.5]]), tokenizer, _make_hf_args())
+        assert result.tolist() == [0.5]
+
     def test_tokenclassification_with_y_true(self, tokenizer):
         """Cover lines 321, 324, 335-337, 341, 346-347, 350."""
         from flaml.automl.nlp.huggingface.utils import postprocess_prediction_and_true
@@ -377,6 +383,19 @@ class TestPostprocessPredictionAndTrue:
         )
         assert isinstance(result, list)
         assert y_true_out is None
+
+    def test_tokenclassification_without_y_true_keeps_rows_for_custom_index(self, tokenizer):
+        from flaml.automl.nlp.huggingface.utils import postprocess_prediction_and_true
+
+        hf_args = _make_hf_args()
+        y_pred = np.random.default_rng(0).random((2, 6, 5))
+        X = pd.DataFrame({"tokens": [["John", "lives", "in", "Paris"], ["Hello", "world"]]})
+        expected, _ = postprocess_prediction_and_true(TOKENCLASSIFICATION, y_pred, tokenizer, hf_args, X=X)
+        result, _ = postprocess_prediction_and_true(
+            TOKENCLASSIFICATION, y_pred, tokenizer, hf_args, X=X.set_axis([7, 3])
+        )
+        assert [len(row) for row in result] == [4, 2]
+        assert result == expected
 
     def test_summarization_with_y_true(self, tokenizer):
         """Cover lines 352-354, 356, 358-360, 362-366."""
@@ -575,6 +594,14 @@ class TestFormatVars:
 
 class TestLabelEncoderForTokenClassification:
     """Cover lines 95-98, 101-102, 105-107."""
+
+    def test_string_labels_with_custom_index(self):
+        from flaml.automl.nlp.utils import LabelEncoderforTokenClassification
+
+        encoder = LabelEncoderforTokenClassification()
+        result = encoder.fit_transform(pd.Series([["O", "B-PER"], ["O", "O"]], index=[7, 3]))
+        assert result.tolist() == [[1, 0], [1, 1]]
+        assert result.index.tolist() == [7, 3]
 
     def test_fit_transform_with_string_labels(self):
         from flaml.automl.nlp.utils import LabelEncoderforTokenClassification

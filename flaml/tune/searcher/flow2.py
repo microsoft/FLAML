@@ -4,6 +4,7 @@
 #  * project root for license information.
 import logging
 from collections import defaultdict
+from collections.abc import Hashable
 from typing import Dict, Optional, Tuple
 
 import numpy as np
@@ -25,15 +26,37 @@ except (ImportError, AssertionError):
     from .suggestion import Searcher
 from flaml.config import SAMPLE_MULTIPLY_FACTOR
 
-from .._objectives import _is_valid_score, _lexico_better, _lexico_feasible, _with_lexico_defaults
+from .._objectives import (
+    _is_valid_score,
+    _lexico_better,
+    _lexico_feasible,
+    _minimized_objectives,
+    _negate,
+    _plain,
+    _with_lexico_defaults,
+)
 from ..space import (
     complete_config,
     denormalize,
     generate_variants_compatible,
+    is_constant,
     normalize,
 )
 
 logger = logging.getLogger(__name__)
+
+
+def _hashable(value):
+    """Convert (nested) lists, dicts and sets, e.g., from tune.choice, into hashable values."""
+    if isinstance(value, dict):
+        return dict, frozenset((k, _hashable(v)) for k, v in value.items())
+    if isinstance(value, list):
+        return list, tuple(_hashable(v) for v in value)
+    if isinstance(value, tuple):
+        return tuple(_hashable(v) for v in value)
+    if isinstance(value, set):
+        return set, frozenset(value)
+    return value if isinstance(value, Hashable) else repr(value)
 
 
 class FLOW2(Searcher):
@@ -168,11 +191,16 @@ class FLOW2(Searcher):
                                 break
                 if str(sampler) != "Normal":
                     self._bounded_keys.append(key)
+        normal_steps = self._normal_steps()
+        if normal_steps and len(normal_steps) == len(self._tunable_keys):
+            # in a mixed space, this bound would stop the other variables from converging
+            self._step_lb = min(1.0, *normal_steps.values())
         if not hier:
             self._space_keys = sorted(self._tunable_keys)
         self.hierarchical = hier
         if self.resource_attr and self.resource_attr not in self._space and self.max_resource:
-            self.min_resource = self.min_resource or self._min_resource()
+            # The first trial uses min_resource as is, so it must not exceed max_resource.
+            self.min_resource = min(self.min_resource or self._min_resource(), self.max_resource)
             self._resource = self._round(self.min_resource)
             if not hier:
                 self._space_keys.append(self.resource_attr)
@@ -300,7 +328,9 @@ class FLOW2(Searcher):
             flow2.best_obj = {}
             for k, v in obj.items():
                 flow2.best_obj[k] = (
-                    -v if self.lexico_objectives["modes"][self.lexico_objectives["metrics"].index(k)] == "max" else v
+                    _negate(v)
+                    if self.lexico_objectives["modes"][self.lexico_objectives["metrics"].index(k)] == "max"
+                    else _plain(v)
                 )
         else:
             flow2.best_obj = obj * self.metric_op  # minimize internally
@@ -514,13 +544,7 @@ class FLOW2(Searcher):
             )
             if self._valid_objective(obj):
                 obj = (
-                    {
-                        k: -obj[k] if m == "max" else obj[k]
-                        for k, m in zip(
-                            self.lexico_objectives["metrics"],
-                            self.lexico_objectives["modes"],
-                        )
-                    }
+                    _minimized_objectives(obj, self.lexico_objectives)
                     if isinstance(obj, dict)
                     else obj * self.metric_op
                 )
@@ -581,13 +605,7 @@ class FLOW2(Searcher):
             )
             if self._valid_objective(obj):
                 obj = (
-                    {
-                        k: -obj[k] if m == "max" else obj[k]
-                        for k, m in zip(
-                            self.lexico_objectives["metrics"],
-                            self.lexico_objectives["modes"],
-                        )
-                    }
+                    _minimized_objectives(obj, self.lexico_objectives)
                     if isinstance(obj, dict)
                     else obj * self.metric_op
                 )
@@ -625,6 +643,15 @@ class FLOW2(Searcher):
         mag = np.linalg.norm(vec)
         return vec / mag
 
+    def _normal_steps(self) -> Dict:
+        """The normalized distance between adjacent values of each quantized normal variable."""
+        steps = {}
+        for key in self._tunable_keys:
+            sampler = self._space[key].get_sampler()
+            if isinstance(sampler, sample.Quantized) and str(sampler.get_sampler()) == "Normal":
+                steps[key] = sampler.q / sampler.get_sampler().sd
+        return steps
+
     def suggest(self, trial_id: str) -> Optional[Dict]:
         """Suggest a new config, one of the following cases:
         1. same incumbent, increase resource.
@@ -651,10 +678,18 @@ class FLOW2(Searcher):
         else:
             # propose a new direction
             self._direction_tried = self.rand_vector_unit_sphere(self.dim, self._trunc) * self.step
+            if self._init_phase:
+                # enlarge the step of quantized normal variables only, so that it is not rounded away
+                for key, step in self._normal_steps().items():
+                    self._direction_tried[self._tunable_keys.index(key)] *= max(1, step * self.step_ub / self.step)
             for i, key in enumerate(self._tunable_keys):
                 move[key] += self._direction_tried[i]
         self._project(move)
         config = self.denormalize(move)
+        if self.hierarchical and not is_constant(config):
+            # Switching to a dictionary choice can introduce new domains.
+            _, generated = next(generate_variants_compatible({"config": config}, random_state=self.rs_random))
+            config = generated["config"]
         self._proposed_by[trial_id] = self.incumbent
         self._configs[trial_id] = (config, self.step)
         self._num_proposedby_incumbent += 1
@@ -743,20 +778,16 @@ class FLOW2(Searcher):
             if key == self.resource_attr:
                 value_list.append(value)
             else:
-                # key must be in space
-                domain = space[key]
-                if (
-                    self.hierarchical
-                    and domain is not None
-                    and not isinstance(domain, (str, int, float, sample.Domain))
-                ):
-                    # not domain or hashable
-                    # get rid of list type for hierarchical search space.
+                # A constant in the original space is fixed across trials. A constant
+                # inside a selected dictionary can distinguish two choices.
+                if self.hierarchical and key in self._space and key not in self._tunable_keys:
                     continue
-                if isinstance(domain, sample.Integer):
-                    value_list.append(int(round(value)))
-                else:
-                    value_list.append(value)
+                domain = space.get(key)
+                if domain is not None and not callable(getattr(domain, "get_sampler", None)):
+                    # The config holds a new copy of the constant in each trial.
+                    value = domain
+                value = int(round(value)) if isinstance(domain, sample.Integer) else _hashable(value)
+                value_list.append((key, value) if self.hierarchical else value)
         return tuple(value_list)
 
     @property
