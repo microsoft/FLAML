@@ -187,7 +187,15 @@ class BlendSearch(Searcher):
         original_space = space
         gs_space = getattr(global_search_alg, "_space", None)
         # a custom function samples from the caller's space, so the choices must have the same order there
-        if space and (not callable(gs_space) or isinstance(gs_space, partial)):
+        if space and (
+            not callable(gs_space)
+            or (
+                isinstance(gs_space, partial)
+                and gs_space.func is define_by_run_func
+                and gs_space.keywords.get("space") is original_space
+                and getattr(global_search_alg, "space", None) is original_space
+            )
+        ):
             # the choices are sorted in place: leave the caller's space and points as they are for the next search
             space, init_config, points_to_evaluate = copy_space(space, init_config, points_to_evaluate)
         if not init_config:
