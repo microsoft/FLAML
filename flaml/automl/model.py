@@ -13,6 +13,7 @@ import signal
 import sys
 import threading
 import time
+import uuid
 import warnings
 from contextlib import contextmanager
 from functools import partial, wraps
@@ -113,35 +114,77 @@ def TimeoutHandler(sig, frame):
     raise TimeoutError(sig, frame)
 
 
+# RLIMIT_AS belongs to the whole process, and learners can be fitted in several threads at once: the limit of each
+# fit that is running now, and the limit to restore after the last one.
+_memory_limits = {}
+_original_memory_limit = None
+_memory_limit_lock = threading.Lock()
+
+
+def _update_memory_limit(fit, memory_limit=None):
+    """Start the memory limit of a fit, or stop it if None is given, and apply the lowest one that is still in use."""
+    global _original_memory_limit
+    with _memory_limit_lock:
+        if memory_limit is not None:
+            if not _memory_limits:
+                _original_memory_limit = resource.getrlimit(resource.RLIMIT_AS)
+            _memory_limits[fit] = memory_limit
+        elif _memory_limits.pop(fit, None) is None:
+            return  # a fit of the parent process, see below
+        _apply_memory_limit()
+
+
+def _apply_memory_limit():
+    soft, hard = _original_memory_limit
+    lower = [x for x in _memory_limits.values() if (x < soft if soft >= 0 else hard < 0 or x <= hard)]
+    try:
+        resource.setrlimit(resource.RLIMIT_AS, (int(min(lower)) if lower else soft, hard))
+    except ValueError:
+        # According to https://bugs.python.org/issue40518, it's a mac-specific error.
+        pass
+
+
+def _reset_memory_limit_after_fork():
+    # the fits of the parent process don't run in the child
+    try:
+        if _memory_limits:
+            _memory_limits.clear()
+            _apply_memory_limit()
+    finally:
+        _memory_limit_lock.release()
+
+
+if hasattr(os, "register_at_fork"):
+    # no thread changes the limit during a fork, so the child knows whether it inherits a temporary one
+    os.register_at_fork(
+        before=_memory_limit_lock.acquire,
+        after_in_parent=_memory_limit_lock.release,
+        after_in_child=_reset_memory_limit_after_fork,
+    )
+
+
 @contextmanager
 def limit_resource(memory_limit, time_limit):
-    if memory_limit > 0:
-        soft, hard = resource.getrlimit(resource.RLIMIT_AS)
-        if soft < 0 and (hard < 0 or memory_limit <= hard) or memory_limit < soft:
-            try:
-                resource.setrlimit(resource.RLIMIT_AS, (int(memory_limit), hard))
-            except ValueError:
-                # According to https://bugs.python.org/issue40518, it's a mac-specific error.
-                pass
     alarm_set = False
-    if time_limit is not None and threading.current_thread() is threading.main_thread():
-        try:
-            signal.signal(signal.SIGALRM, TimeoutHandler)
-            signal.alarm(int(time_limit) or 1)
-            alarm_set = True
-        except ValueError:
-            pass
-
+    fit = object()
     try:
+        if memory_limit > 0:
+            _update_memory_limit(fit, memory_limit)
+        if time_limit is not None and threading.current_thread() is threading.main_thread():
+            try:
+                signal.signal(signal.SIGALRM, TimeoutHandler)
+                signal.alarm(int(time_limit) or 1)
+                alarm_set = True
+            except ValueError:
+                pass
         yield
     finally:
-        if alarm_set:
-            signal.alarm(0)
-        if memory_limit > 0:
-            try:
-                resource.setrlimit(resource.RLIMIT_AS, (soft, hard))
-            except ValueError:
-                pass
+        try:
+            if alarm_set:
+                signal.alarm(0)
+        finally:
+            if memory_limit > 0:
+                _update_memory_limit(fit)
 
 
 def _is_string_column(column):
@@ -2598,7 +2641,8 @@ class CatBoostEstimator(BaseEstimator):
         kwargs.pop("groups", None)
         start_time = time.time()
         deadline = start_time + budget if budget else np.inf
-        train_dir = f"catboost_{str(start_time)}"
+        # not named after the time: fits that start together would share a directory, and the first one deletes it
+        train_dir = f"catboost_{uuid.uuid4().hex}"
         X_train = self._fit_preprocess(X_train)
         if isinstance(X_train, DataFrame):
             cat_features = list(X_train.select_dtypes(include="category").columns)
