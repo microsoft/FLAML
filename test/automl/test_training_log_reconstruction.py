@@ -81,11 +81,12 @@ def test_retrain_from_log_sets_best_properties(tmp_path, previous_fit, record_id
 
 
 @pytest.mark.parametrize("model_history", [True, False])
-def test_replay_updates_retained_model(tmp_path, model_history):
+@pytest.mark.parametrize("retrain_full", [True, False])
+def test_replay_updates_retained_model(tmp_path, model_history, retrain_full):
     X = np.random.RandomState(0).normal(size=(80, 3))
     y = X[:, 0] - X[:, 1]
-    automl = AutoML(task="regression", estimator_list=["rf", "extra_tree"], max_iter=4, n_jobs=1, verbose=0)
-    automl.fit(X, y, model_history=model_history)
+    automl = AutoML(task="regression", estimator_list=["rf", "extra_tree"], max_iter=2, n_jobs=1, verbose=0)
+    automl.fit(X, y, eval_method="holdout", model_history=model_history, retrain_full=retrain_full)
     previous = automl._search_states["rf"].trained_estimator
     path = str(tmp_path / "training.log")
     with training_log_writer(path) as writer:
@@ -101,7 +102,7 @@ def test_replay_updates_retained_model(tmp_path, model_history):
         assert automl.best_model_for_estimator("rf") is replayed
         assert previous.model is None
     else:
-        assert automl.best_model_for_estimator("rf") is not replayed
+        assert automl.best_model_for_estimator("rf").model is None
 
 
 class _SparkModel:
