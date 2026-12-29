@@ -1947,6 +1947,17 @@ class LGBMEstimator(BaseEstimator):
         train_time = time.time() - start_time
         return train_time
 
+    @property
+    def trained_iter(self):
+        """The number of iterations of the last fit, which a limit or the user's early stopping can reduce."""
+        if self.limited_iter:
+            return self.limited_iter
+        if hasattr(self._model, "get_booster"):
+            return self._model.get_booster().num_boosted_rounds()
+        if hasattr(self._model, "booster_"):
+            return self._model.booster_.current_iteration()
+        return self.params.get(self.ITER_HP, self.DEFAULT_ITER)
+
     def _callbacks(self, start_time, deadline, free_mem_ratio) -> List[Callable]:
         return [partial(self._callback, start_time, deadline, free_mem_ratio)]
 

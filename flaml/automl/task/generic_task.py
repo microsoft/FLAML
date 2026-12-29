@@ -1260,7 +1260,8 @@ class GenericTask(Task):
             cv_score_agg_func = default_cv_score_agg_func
         val_loss_folds = []
         log_metric_folds = []
-        limited_iter_folds = []
+        limited = False
+        n_iter_folds = []
         metric = None
         train_time = pred_time = 0
         total_fold_num = 0
@@ -1363,7 +1364,9 @@ class GenericTask(Task):
                 fit_kwargs["sample_weight"] = weight
             total_fold_num += 1
             val_loss_folds.append(val_loss_i)
-            limited_iter_folds.append(estimator.limited_iter if isinstance(estimator, LGBMEstimator) else None)
+            if isinstance(estimator, LGBMEstimator) and estimator.HAS_CALLBACK:
+                limited = limited or bool(estimator.limited_iter)
+                n_iter_folds.append(estimator.trained_iter)
             log_metric_folds.append(metric_i)
             train_time += train_time_i
             pred_time += pred_time_i
@@ -1371,11 +1374,10 @@ class GenericTask(Task):
                 X_train.spark.unpersist()  # uncache data to free memory
                 X_val.spark.unpersist()  # uncache data to free memory
         val_loss, metric = cv_score_agg_func(val_loss_folds, log_metric_folds)
-        if any(limited_iter_folds):
+        if limited:
             # The time or memory limit stopped the training in some folds: record the average size of the models
             # that were evaluated, for the retraining. The folds share the estimator, so do it after the last one.
-            n_iter = estimator.params.get(estimator.ITER_HP, estimator.DEFAULT_ITER)
-            estimator.limited_iter = round(np.mean([i or n_iter for i in limited_iter_folds]))
+            estimator.limited_iter = round(np.mean(n_iter_folds))
         n = total_fold_num
         pred_time /= n
         return val_loss, metric, train_time, pred_time

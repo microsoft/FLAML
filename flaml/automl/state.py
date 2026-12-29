@@ -344,9 +344,10 @@ class SearchState:
             if n_iter:
                 if limited_iter:
                     domain = self._search_space_domain.get(trained_estimator.ITER_HP)
-                    limited_iter = max(limited_iter, getattr(domain, "lower", limited_iter))
-                    if self.valid_starting_point_one_dim(limited_iter, domain):
-                        n_iter = limited_iter
+                    # keep the config in the search space, to be a valid starting point
+                    allowed_iter = max(limited_iter, getattr(domain, "lower", limited_iter))
+                    if self.valid_starting_point_one_dim(allowed_iter, domain):
+                        n_iter = allowed_iter
                 if "ml" in config:
                     config["ml"][trained_estimator.ITER_HP] = n_iter
                 else:

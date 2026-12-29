@@ -47,7 +47,9 @@ class TestTrainingLog(unittest.TestCase):
                 model0 = automl.best_model_for_estimator(estimator)
                 print(model0.params)
                 if "n_estimators" in config:
-                    assert model0.params["n_estimators"] == config["n_estimators"]
+                    # config has more if train_time_limit stopped the training below the search space
+                    evaluated_config = automl._search_states[estimator].best_evaluated_config
+                    assert model0.params["n_estimators"] == evaluated_config["n_estimators"]
 
                 # train on full data with no time limit
                 automl._state.time_budget = -1

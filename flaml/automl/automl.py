@@ -829,8 +829,9 @@ class AutoML(BaseEstimator):
 
             If the time or memory limit stopped the training of a LightGBM or XGBoost config,
             `n_estimators` is the number of iterations that were trained. If the search space
-            doesn't allow that number, e.g., because `n_estimators` is a `choice`, it's the number
-            that the search chose, and only the final model and the log file have the trained number.
+            doesn't allow that number, it's the lower bound of the range, or the number that the
+            search chose if `n_estimators` is fixed or a `choice`. Then only the final model and
+            the log file have the trained number.
 
         Example:
 
@@ -4129,6 +4130,13 @@ class AutoML(BaseEstimator):
                 estimators = [(name, with_gpu_request(est, gpu_request(name))) for name, est in estimators]
                 # a user-supplied final_estimator is not one of the searched learners: it gets the global request
                 final_name = self._best_estimator if final_estimator is self._trained_estimator else None
+                if final_name and final_estimator is not None and self._selected.best_limited_iter:
+                    # the trained model has the original parameters: make the final learner as large as evaluated
+                    final_estimator = self._selected.learner_class(
+                        task=self._state.task,
+                        n_jobs=self._state.n_jobs,
+                        **AutoMLState.sanitize(self._selected.best_evaluated_config),
+                    )
                 final_estimator = with_gpu_request(final_estimator, gpu_request(final_name))
                 stacker = Stacker(
                     estimators,
