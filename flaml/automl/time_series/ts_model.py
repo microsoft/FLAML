@@ -438,13 +438,31 @@ class StatsModelsEstimator(TimeSeriesEstimator):
                 ):
                     # statsmodels 0.15 requires an explicit index when training dates were irregular.
                     forecast_kwargs.setdefault("index", forecast_dates)
-                if exog is not None:
+                positional_forecast = False
+                if (
+                    isinstance(self, (HoltWinters, Naive, SeasonalNaive))
+                    and not isinstance(self._model, SeasonalRandomWalk)
+                    and isinstance(frequency, pd.offsets.Day)
+                    and pd.Timestamp(train_end_date).tz is not None
+                ):
+                    from statsmodels.tsa.holtwinters.results import HoltWintersResults, HoltWintersResultsWrapper
+
+                    positional_forecast = isinstance(self._model, (HoltWintersResults, HoltWintersResultsWrapper))
+                if positional_forecast:
+                    # Holt-Winters can resolve date labels using elapsed hours rather than local calendar days.
+                    # Forecast by observation position so both the values and their labels stay aligned.
+                    n = len(self._model.fittedvalues)
+                    forecast = self._model.predict(start=n, end=n + len(forecast_dates) - 1, **forecast_kwargs)
+                elif exog is not None:
                     forecast = self._model.forecast(steps=len(forecast_dates), exog=exog, **forecast_kwargs)
                 else:
                     forecast = self._model.forecast(steps=len(forecast_dates), **forecast_kwargs)
                 if len(forecast) != len(forecast_dates):
                     raise ValueError("Forecast output length does not match the requested time grid.")
-                if "index" not in kwargs and not isinstance(forecast.index, pd.DatetimeIndex):
+                if "index" not in kwargs and (
+                    not isinstance(forecast.index, pd.DatetimeIndex)
+                    or (positional_forecast and not forecast.index.equals(forecast_dates))
+                ):
                     forecast = forecast.copy()
                     forecast.index = forecast_dates.rename(self.time_col)
                 if len(forecast_dates) != len(requested_dates):

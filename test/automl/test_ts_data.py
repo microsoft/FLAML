@@ -151,6 +151,35 @@ def test_statsmodels_daily_forecast_preserves_local_calendar(estimator_name, las
         np.testing.assert_allclose(forecast, target[-7:-5])
 
 
+@pytest.mark.parametrize("estimator_name", ["holt_winters", "naive", "seasonal_naive"])
+@pytest.mark.parametrize("last_day", ["2024-03-10", "2024-11-03", "2024-02-15"])
+@pytest.mark.parametrize("timezone", ["America/New_York", None])
+@pytest.mark.parametrize("as_steps", [False, True])
+def test_holt_winters_daily_forecast_preserves_dates_and_values(estimator_name, last_day, timezone, as_steps):
+    from flaml.automl.time_series.ts_model import HoltWinters, Naive, SeasonalNaive
+
+    dates = pd.date_range(end=last_day, periods=60, freq="D", tz=timezone)
+    data = pd.DataFrame({"ds": dates, "y": np.arange(60.0)})
+    dataset = TimeSeriesDataset(data, time_col="ds", target_names="y")
+    if estimator_name == "holt_winters":
+        estimator = HoltWinters(seasonal_periods=7, seasonal=None, trend="add", damped_trend=False)
+        expected_values = np.arange(60.0, 63.0)
+    elif estimator_name == "naive":
+        estimator = Naive()
+        expected_values = np.full(3, 59.0)
+    else:
+        estimator = SeasonalNaive(season=1)
+        expected_values = np.full(3, 59.0)
+    estimator.fit(dataset, None)
+
+    expected_dates = pd.date_range(dates[-1], periods=4, freq="D")[1:]
+    future = pd.DataFrame({"ds": expected_dates})
+    forecast = estimator.predict(3 if as_steps else future)
+    pd.testing.assert_index_equal(forecast.index, expected_dates, check_names=False)
+    np.testing.assert_allclose(forecast, expected_values, atol=1e-4)
+    assert forecast.name == "y"
+
+
 @pytest.mark.parametrize("estimator_name", ["arima", "sarimax"])
 @pytest.mark.parametrize("user_regressors", [False, True])
 def test_irregular_forecast_preserves_future_gaps(estimator_name, user_regressors):
