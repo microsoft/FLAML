@@ -143,8 +143,9 @@ def test_low_cost_points_shared_with_points_to_evaluate(searcher, set_space_late
         assert points_to_evaluate == [{"model": [{"n": 1}, {"m": 2}, 1]}]
 
 
+@pytest.mark.parametrize("copied", [False, True])
 @pytest.mark.parametrize("define_by_run", [False, True])
-def test_custom_global_search_uses_the_same_order(define_by_run):
+def test_custom_global_search_uses_the_same_order(define_by_run, copied):
     pytest.importorskip("optuna")
     from functools import partial
 
@@ -160,7 +161,7 @@ def test_custom_global_search_uses_the_same_order(define_by_run):
             mode="min",
             seed=1,
         )
-        global_search.space = space
+        global_search.space = space.copy() if copied else space
         alg = BlendSearch(
             metric="loss",
             mode="min",

@@ -188,7 +188,6 @@ class BlendSearch(Searcher):
         self._use_incumbent_result_in_evaluation = use_incumbent_result_in_evaluation
         self.lexico_objectives = _with_lexico_defaults(lexico_objectives)
         init_config = low_cost_partial_config or {}
-        original_space = space
         if space:
             space, init_config, points_to_evaluate = self._copy_space(
                 global_search_alg, space, init_config, points_to_evaluate
@@ -263,7 +262,7 @@ class BlendSearch(Searcher):
         self._ls.lexico_objectives = self.lexico_objectives
         if global_search_alg is not None:
             self._gs = global_search_alg
-            if space and getattr(self._gs, "space", None) is original_space:
+            if space and hasattr(self._gs, "space"):
                 # the global search has to see the choices in the same order as the local search
                 self._gs.space = space
         elif getattr(self, "__name__", None) != "CFO":
