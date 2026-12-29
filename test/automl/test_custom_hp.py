@@ -52,6 +52,38 @@ def test_custom_hp_nlp(tmp_path, monkeypatch):
     assert "CUDA_VISIBLE_DEVICES" not in os.environ  # an empty value would hide every GPU after fit
 
 
+@pytest.mark.skipif(
+    sys.platform == "darwin"
+    or not _transformers_installed
+    or (sys.platform == "win32" and platform.machine() == "ARM64"),
+    reason="do not run on mac os, transformers not installed, or win-arm64 machine (datasets not available)",
+)
+@pytest.mark.parametrize("visible", [None, "0,1"])
+def test_failed_training_restores_visible_gpus(tmp_path, monkeypatch, visible):
+    from test.nlp.utils import create_local_checkpoint, get_automl_settings, get_toy_data_seqclassification
+
+    X_train, y_train, _, _, _ = get_toy_data_seqclassification()
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("HF_HUB_OFFLINE", "1")
+    monkeypatch.delenv("CUDA_VISIBLE_DEVICES", raising=False)
+    if visible is not None:
+        monkeypatch.setenv("CUDA_VISIBLE_DEVICES", visible)
+    checkpoint = tmp_path / "checkpoint"
+    checkpoint.mkdir()
+    create_local_checkpoint(checkpoint, 2)
+
+    def fail(self, *args, **kwargs):
+        raise RuntimeError("training failed")
+
+    monkeypatch.setattr(transformers.Trainer, "train", fail)
+    automl_settings = get_automl_settings()
+    automl_settings["custom_hp"] = {"transformer": {"model_path": {"domain": tune.choice([checkpoint.name])}}}
+    automl_settings["fit_kwargs_by_estimator"] = {"transformer": {"output_dir": "training", "fp16": False}}
+    with pytest.raises(RuntimeError, match="training failed"):
+        AutoML().fit(X_train=X_train, y_train=y_train, **automl_settings)
+    assert os.environ.get("CUDA_VISIBLE_DEVICES") == visible
+
+
 def test_custom_hp():
     from sklearn.datasets import load_iris
 
