@@ -308,6 +308,16 @@ class TestTokenizeRow:
         )
         assert isinstance(result, list)
 
+    def test_summarization_estimator_task_adds_prefix(self):
+        """The estimator passes a Task object, not the string constant."""
+        from flaml.automl.nlp.huggingface.utils import tokenize_onedataframe
+        from flaml.automl.task.factory import task_factory
+
+        tokenizer = MagicMock(return_value={"input_ids": [1], "attention_mask": [1]})
+        X = pd.DataFrame({"document": ["a long text"]})
+        tokenize_onedataframe(X, tokenizer, task=task_factory(SUMMARIZATION), prefix_str="summarize: ")
+        assert tokenizer.call_args.args == ("summarize: a long text",)
+
     def test_nlg_decoder_input_ids(self, tokenizer):
         """Cover line 257: decoder_input_ids for NLG tasks."""
         from flaml.automl.nlp.huggingface.utils import tokenize_row
