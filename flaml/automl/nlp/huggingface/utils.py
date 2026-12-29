@@ -316,7 +316,7 @@ def postprocess_prediction_and_true(task, y_pred, tokenizer, hf_args, y_true=Non
     if task == SEQCLASSIFICATION:
         return np.argmax(y_pred, axis=1), y_true
     elif task == SEQREGRESSION:
-        return np.squeeze(y_pred), y_true  # predictions.reshape((len(predictions),))
+        return np.reshape(y_pred, -1), y_true  # keep one row as an array too
     elif task == TOKENCLASSIFICATION:
         assert (y_true is not None) or (X is not None), "One of y_true and X must not be None"
         ## If y_true is not None, we use y_true to remove the -100 in the prediction (postprocessing), and return the postprocessed y_true and prediction

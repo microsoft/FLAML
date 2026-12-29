@@ -348,6 +348,12 @@ class TestPostprocessPredictionAndTrue:
         result, y_true = postprocess_prediction_and_true(SEQREGRESSION, y_pred, tokenizer, hf_args)
         assert result.shape == (2,)
 
+    def test_seqregression_single_row(self, tokenizer):
+        from flaml.automl.nlp.huggingface.utils import postprocess_prediction_and_true
+
+        result, _ = postprocess_prediction_and_true(SEQREGRESSION, np.array([[0.5]]), tokenizer, _make_hf_args())
+        assert result.tolist() == [0.5]
+
     def test_tokenclassification_with_y_true(self, tokenizer):
         """Cover lines 321, 324, 335-337, 341, 346-347, 350."""
         from flaml.automl.nlp.huggingface.utils import postprocess_prediction_and_true
