@@ -1489,6 +1489,81 @@ def test_random_search_counts_every_suggested_config():
     assert not searcher._has_run_trials()
 
 
+@pytest.mark.parametrize("points", [None, [{"x": 0.5}]])
+def test_cfo_suggests_the_empty_config_only_once(points):
+    # without low-cost values, the start point of a restart is random, not the default values again
+    from flaml import tune
+
+    searcher = CFO(
+        metric="loss",
+        mode="min",
+        space={"x": tune.uniform(0, 1)},
+        points_to_evaluate=points,
+        metric_constraints=[("m", "<=", 1)],
+        allow_empty_config=True,
+    )
+    configs = []
+    for i in range(20):
+        config = searcher.suggest(f"t{i}")
+        if config is not None:
+            configs.append(config)
+            # the first three trials violate the constraint, so that no local search starts from them
+            result = {"loss": 1.0 - 0.01 * i, "m": 5 if len(configs) <= 3 else 0, "config": config}
+            searcher.on_trial_complete(f"t{i}", result)
+    assert configs.count({}) == 1
+    assert len({config["x"] for config in configs if config}) == len(configs) - 1 > 5
+
+
+def _suggest_and_complete(searcher, n, result):
+    configs = []
+    for i in range(n):
+        config = searcher.suggest(f"t{i}")
+        if config is not None:
+            configs.append(config)
+            searcher.on_trial_complete(f"t{i}", {**result(config), "config": config})
+    return configs
+
+
+@pytest.mark.parametrize("points", [[{"x": 0.5}, {}], [{}, {"x": 0.5}]])
+@pytest.mark.parametrize("rewards", [None, [1.0]])
+def test_cfo_starts_no_local_search_from_the_empty_config(points, rewards):
+    from flaml import tune
+
+    if rewards and not points[0]:
+        pytest.skip("An empty config can't have a reward.")
+    searcher = CFO(
+        metric="loss",
+        mode="min",
+        space={"x": tune.uniform(0, 1)},
+        points_to_evaluate=points,
+        evaluated_rewards=rewards,
+        allow_empty_config=True,
+    )
+    # the default values are the best, so the local search starts from the other point
+    configs = _suggest_and_complete(searcher, 10, lambda config: {"loss": 1 + config["x"] if config else 0.0})
+    assert configs.count({}) == 1
+    assert len(configs) > 5
+    if rewards:
+        # the first config after the empty one comes from the local search
+        assert searcher._thread_count == 2 and abs(configs[1]["x"] - 0.5) <= 0.1 + 1e-9
+
+
+def test_empty_config_is_suggested_again_when_asked_for():
+    from flaml import tune
+
+    kwargs = {"metric": "loss", "mode": "min", "allow_empty_config": True}
+    # points given by the user
+    searcher = CFO(space={"x": tune.uniform(0, 1)}, points_to_evaluate=[{}, {}, {"x": 0.75}], **kwargs)
+    assert _suggest_and_complete(searcher, 3, lambda config: {"loss": 1.0}) == [{}, {}, {"x": 0.75}]
+    # another metric starts a new search
+    searcher.set_search_properties("score", "max")
+    assert searcher.suggest("new") == {}
+    # there is nothing to tune
+    for space in ({}, {"x": 1}):
+        for searcher in (BlendSearch(space=space, **kwargs), CFO(space=space, **kwargs)):
+            assert _suggest_and_complete(searcher, 4, lambda config: {"loss": 1.0}) == [{}] * 4
+
+
 def test_random_search_forgets_its_suggestions_only_when_it_is_reset():
     from flaml import tune
     from flaml.tune.searcher.blendsearch import RandomSearch

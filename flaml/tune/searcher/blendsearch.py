@@ -32,7 +32,7 @@ from .._objectives import (
     _with_lexico_defaults,
 )
 from ..result import TIME_TOTAL_S
-from ..space import add_cost_to_space, define_by_run_func, indexof, normalize
+from ..space import add_cost_to_space, define_by_run_func, indexof, is_constant, normalize
 from ..trial import flatten_dict, unflatten_dict
 from .flow2 import FLOW2
 from .search_thread import SearchThread
@@ -486,6 +486,7 @@ class BlendSearch(Searcher):
         # config_constraints, not an evaluation; they go with the results they mark
         self._config_constraint_signatures = set()
         self._has_suggested = False  # only RandomSearch sets it
+        self._empty_config_suggested = False  # whether the empty config, i.e., the default values, was suggested
         self._cost_used = 0
         while self._evaluated_rewards:
             # go over the evaluated rewards
@@ -961,14 +962,21 @@ class BlendSearch(Searcher):
             if self._candidate_start_points is not None and self._points_to_evaluate:
                 self._candidate_start_points[trial_id] = None
             reward = None
+            # after the empty config, a restart needs a new start point, unless there is nothing to tune
+            needs_new_start = (
+                not self._points_to_evaluate
+                and getattr(self, "_empty_config_suggested", False)
+                and not is_constant(self._ls.space)
+            )
             if self._points_to_evaluate:
                 init_config = self._points_to_evaluate.pop(0)
                 if self._evaluated_rewards:
                     reward = self._evaluated_rewards.pop(0)
             else:
                 init_config = self._ls.init_config
-            if self._allow_empty_config and not init_config:
+            if self._allow_empty_config and not init_config and not needs_new_start:
                 assert reward is None, "Empty config can't have reward."
+                self._empty_config_suggested = True
                 return init_config
             config, space = self._ls.complete_config(init_config, self._ls_bound_min, self._ls_bound_max)
             config_signature = self._ls.config_signature(config, space)
@@ -1299,10 +1307,9 @@ class CFO(BlendSearchTuner):
     def suggest(self, trial_id: str) -> Optional[Dict]:
         # Number of threads is 1 or 2. Thread 0 is a vacuous thread
         assert len(self._search_thread_pool) < 3, len(self._search_thread_pool)
-        if len(self._search_thread_pool) < 2:
-            # When a local thread converges, the number of threads is 1
-            # Need to restart
-            self._init_used = False
+        # When a local thread converges, the number of threads is 1
+        # Need to restart
+        self._init_used = len(self._search_thread_pool) == 2
         return super().suggest(trial_id)
 
     def _select_thread(self) -> Tuple:
@@ -1342,8 +1349,8 @@ class CFO(BlendSearchTuner):
     def on_trial_complete(self, trial_id: str, result: Optional[Dict] = None, error: bool = False):
         super().on_trial_complete(trial_id, result, error)
         if self._candidate_start_points and trial_id in self._candidate_start_points:
-            # the trial is a candidate start point
-            if error or not self._valid_result(result):
+            # the trial is a candidate start point, unless it is empty: a local search needs the values
+            if error or not self._valid_result(result) or not self._result_config(result):
                 del self._candidate_start_points[trial_id]
                 self._subspace.pop(trial_id, None)
             else:
