@@ -345,6 +345,10 @@ class AutoMLPipeline(Pipeline):
         restore_index = getattr(type(self._final_estimator), "_restore_prediction_index", None)
         if callable(restore_index):
             prediction = restore_index(self._final_estimator, X, prediction)
+        first_step = self.steps[0][1]
+        task = getattr(first_step, "task_", None) if isinstance(first_step, _TaskPreprocessor) else None
+        if task is not None and task.is_token_classification():
+            return prediction  # already label names, one list per row
         transformer = getattr(self, "label_transformer_", self.label_transformer)
         if transformer is not None:
             codes = np.asarray(prediction)

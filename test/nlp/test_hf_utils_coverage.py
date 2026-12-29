@@ -639,3 +639,31 @@ class TestLabelEncoderForTokenClassification:
         encoder.fit_transform(y)
         result = encoder.transform(y)
         assert list(result.iloc[0]) == [0, 1, 2]
+
+
+@pytest.mark.parametrize("predictions", [[["B-PER", "O"], ["O"]], [["B-PER", "O"], ["O", "O"]]])
+def test_exported_pipeline_keeps_token_labels(predictions):
+    """The pipeline logged to MLflow must not decode token labels a second time."""
+    from sklearn.base import BaseEstimator, ClassifierMixin
+
+    from flaml import AutoML
+    from flaml.automl.data import DataTransformer
+    from flaml.automl.pipeline import make_automl_pipeline
+    from flaml.automl.task.factory import task_factory
+
+    class TokenClassifier(ClassifierMixin, BaseEstimator):
+        def fit(self, X, y=None):
+            self.is_fitted_ = True
+            return self
+
+        def predict(self, X):
+            return predictions
+
+    X = pd.DataFrame({"tokens": [["john", "lives"], ["hello", "world"]]})
+    automl = AutoML()
+    automl._state.task = task_factory("token-classification")
+    automl._transformer = DataTransformer()
+    automl._transformer.fit_transform(X, pd.Series(predictions), automl._state.task)
+    automl._label_transformer = automl._transformer.label_transformer
+
+    assert make_automl_pipeline(automl, TokenClassifier().fit(X)).predict(X) == predictions
