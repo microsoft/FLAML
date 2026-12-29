@@ -358,15 +358,22 @@ def postprocess_prediction_and_true(task, y_pred, tokenizer, hf_args, y_true=Non
 
         import nltk
 
-        nltk.download("punkt")
-        decoded_preds = [pred.strip() for pred in decoded_preds]
-        decoded_preds = ["\n".join(nltk.sent_tokenize(pred)) for pred in decoded_preds]
+        def split_sentences(text):
+            text = text.strip()
+            try:
+                sentences = nltk.sent_tokenize(text)
+            except LookupError:
+                # NLTK's newer PunktTokenizer reads tabular data instead of the legacy punkt model.
+                nltk.download("punkt_tab" if hasattr(nltk.tokenize, "PunktTokenizer") else "punkt")
+                sentences = nltk.sent_tokenize(text)
+            return "\n".join(sentences)
+
+        decoded_preds = [split_sentences(pred) for pred in decoded_preds]
 
         if y_true is not None:
             y_true_labels = np.where(y_true != -100, y_true, tokenizer.pad_token_id)
             decoded_y_true_labels = tokenizer.batch_decode(y_true_labels, skip_special_tokens=True)
-            decoded_y_true_labels = [label.strip() for label in decoded_y_true_labels]
-            decoded_y_true_labels = ["\n".join(nltk.sent_tokenize(label)) for label in decoded_y_true_labels]
+            decoded_y_true_labels = [split_sentences(label) for label in decoded_y_true_labels]
         else:
             decoded_y_true_labels = None
 

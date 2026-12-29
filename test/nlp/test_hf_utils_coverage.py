@@ -417,6 +417,30 @@ class TestPostprocessPredictionAndTrue:
         assert [len(row) for row in result] == [4, 2]
         assert result == expected
 
+    @pytest.mark.parametrize("resource", ["punkt", "punkt_tab"])
+    def test_summarization_downloads_missing_tokenizer_once(self, monkeypatch, resource):
+        import nltk
+
+        from flaml.automl.nlp.huggingface.utils import postprocess_prediction_and_true
+
+        if resource == "punkt_tab":
+            monkeypatch.setattr(nltk.tokenize, "PunktTokenizer", object, raising=False)
+        else:
+            monkeypatch.delattr(nltk.tokenize, "PunktTokenizer", raising=False)
+
+        tokenize = MagicMock(side_effect=[LookupError(resource), ["One.", "Two."], ["Label."]])
+        monkeypatch.setattr(nltk, "sent_tokenize", tokenize)
+        tokenizer = MagicMock(pad_token_id=0)
+        tokenizer.batch_decode.side_effect = [[" One. Two. "], [" Label. "]]
+
+        predictions, labels = postprocess_prediction_and_true(
+            SUMMARIZATION, np.array([[1, 2]]), tokenizer, _make_hf_args(), y_true=np.array([[3, -100]])
+        )
+
+        nltk.download.assert_called_once_with(resource)
+        assert predictions == ["One.\nTwo."]
+        assert labels == ["Label."]
+
     def test_summarization_with_y_true(self, tokenizer):
         """Cover lines 352-354, 356, 358-360, 362-366."""
         from flaml.automl.nlp.huggingface.utils import postprocess_prediction_and_true
@@ -435,7 +459,9 @@ class TestPostprocessPredictionAndTrue:
         assert len(result) == 2
 
     def test_summarization_without_y_true(self, tokenizer):
-        """Cover lines 367-368, 370."""
+        """A locally available sentence tokenizer needs no download."""
+        import nltk
+
         from flaml.automl.nlp.huggingface.utils import postprocess_prediction_and_true
 
         hf_args = _make_hf_args()
@@ -444,6 +470,7 @@ class TestPostprocessPredictionAndTrue:
         result, y_true_out = postprocess_prediction_and_true(SUMMARIZATION, y_pred, tokenizer, hf_args, y_true=None)
         assert isinstance(result, list)
         assert y_true_out is None
+        nltk.download.assert_not_called()
 
     def test_multichoice(self, tokenizer):
         from flaml.automl.nlp.huggingface.utils import postprocess_prediction_and_true
