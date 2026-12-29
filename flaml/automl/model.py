@@ -25,7 +25,7 @@ from sklearn.dummy import DummyClassifier, DummyRegressor
 from sklearn.ensemble import ExtraTreesClassifier, ExtraTreesRegressor, RandomForestClassifier, RandomForestRegressor
 from sklearn.exceptions import ConvergenceWarning
 from sklearn.linear_model import ElasticNet, LassoLars, LogisticRegression, SGDClassifier, SGDRegressor
-from sklearn.preprocessing import Normalizer
+from sklearn.preprocessing import StandardScaler
 from sklearn.svm import LinearSVC
 
 from flaml.automl.gpu import (
@@ -2956,7 +2956,7 @@ class SGDEstimator(SKLearnEstimator):
             self.estimator_class = SGDRegressor
         else:
             raise ValueError("SGD only supports classification and regression tasks")
-        self.normalizer = Normalizer()
+        self.scaler = None
 
     def _fit(self, X_train, y_train, **kwargs):
         current_time = time.time()
@@ -2998,9 +2998,19 @@ class SGDEstimator(SKLearnEstimator):
         X = self._preprocess(X)
         return self._model.predict_proba(X)
 
+    def _fit_preprocess(self, X):
+        # SGD needs features of a similar scale. The scale is learned from the training data only.
+        self.scaler = None
+        X = super()._fit_preprocess(X)
+        self.scaler = StandardScaler(with_mean=not issparse(X))
+        return self.scaler.fit_transform(X)
+
     def _preprocess(self, X):
         X = super()._preprocess(X)
-        X = self.normalizer.fit_transform(X)
+        # Models saved by earlier versions have a row normalizer instead of a scaler.
+        scaler = self.__dict__.get("scaler", self.__dict__.get("normalizer"))
+        if scaler is not None:
+            X = scaler.transform(X)
         return X
 
 
