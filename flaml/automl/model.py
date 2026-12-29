@@ -114,38 +114,42 @@ def TimeoutHandler(sig, frame):
     raise TimeoutError(sig, frame)
 
 
-# RLIMIT_AS belongs to the whole process, and learners can be fitted in several threads at once: the limits of the
-# fits that are running now, and the limit to restore after the last one.
-_memory_limits = []
+# RLIMIT_AS belongs to the whole process, and learners can be fitted in several threads at once: the limit of each
+# fit that is running now, and the limit to restore after the last one.
+_memory_limits = {}
 _original_memory_limit = None
 _memory_limit_lock = threading.Lock()
 
 
-def _update_memory_limit(start=None, stop=None):
-    """Start or stop a memory limit, and apply the lowest one that is still in use."""
+def _update_memory_limit(fit, memory_limit=None):
+    """Start the memory limit of a fit, or stop it if None is given, and apply the lowest one that is still in use."""
     global _original_memory_limit
     with _memory_limit_lock:
-        if start is not None:
+        if memory_limit is not None:
             if not _memory_limits:
                 _original_memory_limit = resource.getrlimit(resource.RLIMIT_AS)
-            _memory_limits.append(start)
-        elif stop in _memory_limits:  # not in a process that was forked meanwhile
-            _memory_limits.remove(stop)
-        soft, hard = _original_memory_limit
-        lower = [x for x in _memory_limits if (x < soft if soft >= 0 else hard < 0 or x <= hard)]
-        try:
-            resource.setrlimit(resource.RLIMIT_AS, (int(min(lower)) if lower else soft, hard))
-        except ValueError:
-            # According to https://bugs.python.org/issue40518, it's a mac-specific error.
-            pass
+            _memory_limits[fit] = memory_limit
+        elif _memory_limits.pop(fit, None) is None:
+            return  # a fit of the parent process, see below
+        _apply_memory_limit()
+
+
+def _apply_memory_limit():
+    soft, hard = _original_memory_limit
+    lower = [x for x in _memory_limits.values() if (x < soft if soft >= 0 else hard < 0 or x <= hard)]
+    try:
+        resource.setrlimit(resource.RLIMIT_AS, (int(min(lower)) if lower else soft, hard))
+    except ValueError:
+        # According to https://bugs.python.org/issue40518, it's a mac-specific error.
+        pass
 
 
 def _reset_memory_limit_after_fork():
     # the fits of the parent process don't run in the child
-    _memory_limit_lock.release()
     if _memory_limits:
-        del _memory_limits[1:]
-        _update_memory_limit(stop=_memory_limits[0])
+        _memory_limits.clear()
+        _apply_memory_limit()
+    _memory_limit_lock.release()
 
 
 if hasattr(os, "register_at_fork"):
@@ -160,9 +164,10 @@ if hasattr(os, "register_at_fork"):
 @contextmanager
 def limit_resource(memory_limit, time_limit):
     alarm_set = False
+    fit = object()
     try:
         if memory_limit > 0:
-            _update_memory_limit(start=memory_limit)
+            _update_memory_limit(fit, memory_limit)
         if time_limit is not None and threading.current_thread() is threading.main_thread():
             try:
                 signal.signal(signal.SIGALRM, TimeoutHandler)
@@ -177,7 +182,7 @@ def limit_resource(memory_limit, time_limit):
                 signal.alarm(0)
         finally:
             if memory_limit > 0:
-                _update_memory_limit(stop=memory_limit)
+                _update_memory_limit(fit)
 
 
 def _is_string_column(column):

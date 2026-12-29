@@ -170,22 +170,31 @@ def test_forked_process_does_not_keep_the_memory_limit():
     resource = pytest.importorskip("resource")
     from flaml.automl.model import limit_resource
 
-    original = resource.getrlimit(resource.RLIMIT_AS)
+    def current():
+        return resource.getrlimit(resource.RLIMIT_AS)
+
+    original = current()
     with limit_resource(2**45, None):
-        if resource.getrlimit(resource.RLIMIT_AS) == original:
+        if current() == original:
             pytest.skip("the memory limit can't be set here")
+        inherited = limit_resource(2**45, None)
+        inherited.__enter__()
         pid = os.fork()
         if pid == 0:
-            restored = False
+            correct = False
             try:
-                restored = resource.getrlimit(resource.RLIMIT_AS) == original
-                with limit_resource(2**44, None):
-                    pass
-                restored = restored and resource.getrlimit(resource.RLIMIT_AS) == original
+                correct = current() == original
+                with limit_resource(2**45, None):
+                    limited = current()
+                    # leaving a context of the parent doesn't end the limit of a fit in the child
+                    inherited.__exit__(None, None, None)
+                    correct = correct and limited != original and current() == limited
+                correct = correct and current() == original
             finally:
-                os._exit(0 if restored else 1)
+                os._exit(0 if correct else 1)
+        inherited.__exit__(None, None, None)
         assert os.waitpid(pid, 0)[1] == 0
-    assert resource.getrlimit(resource.RLIMIT_AS) == original
+    assert current() == original
 
 
 @pytest.mark.skipif(CatBoostClassifier is None, reason="catboost is not installed")
