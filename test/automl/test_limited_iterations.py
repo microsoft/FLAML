@@ -5,7 +5,9 @@ import pytest
 from sklearn.datasets import make_classification
 from sklearn.metrics import log_loss
 
-from flaml import AutoML
+from flaml import AutoML, tune
+from flaml.automl.model import LGBMEstimator, XGBoostSklearnEstimator
+from flaml.automl.training_log import training_log_reader
 
 MANY = 5000  # far more trees than fit into the time limit
 
@@ -16,7 +18,7 @@ def n_trees(estimator):
     return booster.current_iteration() if hasattr(booster, "current_iteration") else booster.num_boosted_rounds()
 
 
-def fit(learner, n_estimators, **settings):
+def fit(learner, n_estimators, init_value=None, **settings):
     if learner == "lgbm":
         pytest.importorskip("lightgbm")
     else:
@@ -36,7 +38,7 @@ def fit(learner, n_estimators, **settings):
         task="classification",
         metric=metric,
         estimator_list=[learner],
-        custom_hp={learner: {"n_estimators": {"domain": n_estimators, "init_value": n_estimators}}},
+        custom_hp={learner: {"n_estimators": {"domain": n_estimators, "init_value": init_value or n_estimators}}},
         time_budget=-1,
         n_jobs=1,
         verbose=0,
@@ -50,7 +52,7 @@ def test_retrain_with_evaluated_iterations_holdout(learner):
     automl, evaluated = fit(learner, MANY, eval_method="holdout", max_iter=2, train_time_limit=0.2)
     assert max(evaluated) < MANY
     assert n_trees(automl.model) in evaluated
-    assert automl.best_config["n_estimators"] == n_trees(automl.model)
+    assert automl.best_config["n_estimators"] == MANY  # as the search chose it
 
 
 @pytest.mark.parametrize("learner", ["lgbm", "xgboost", "xgb_limitdepth"])
@@ -59,7 +61,7 @@ def test_retrain_with_evaluated_iterations_cv(learner):
     assert max(evaluated) < MANY
     trials = [round(np.mean(evaluated[i : i + 3])) for i in range(0, len(evaluated), 3)]
     assert n_trees(automl.model) in trials
-    assert automl.best_config["n_estimators"] == n_trees(automl.model)
+    assert automl.best_config["n_estimators"] == MANY
 
 
 @pytest.mark.parametrize("eval_method", ["holdout", "cv"])
@@ -70,23 +72,121 @@ def test_iterations_unchanged_without_limit(learner, eval_method):
     assert n_trees(automl.model) == automl.best_config["n_estimators"] == 7
 
 
+@pytest.mark.parametrize("domain", [MANY, tune.choice([2000, MANY])], ids=["fixed", "choice"])
+@pytest.mark.parametrize("learner", ["lgbm", "xgboost", "xgb_limitdepth"])
+def test_config_keeps_the_choice_when_limited(learner, domain):
+    settings = {"init_value": MANY, "eval_method": "holdout", "max_iter": 2, "keep_search_state": True}
+    automl, evaluated = fit(learner, domain, train_time_limit=0.2, **settings)
+    assert max(evaluated) < 2000
+    start = {**automl.best_config, "learning_rate": 0.037}
+    warm, _ = fit(learner, domain, train_time_limit=0.2, starting_points={learner: start}, **settings)
+    assert warm._search_states[learner].init_config[0] == start
+
+
 @pytest.mark.parametrize("learner", ["lgbm", "xgboost", "xgb_limitdepth"])
 def test_limited_config_is_a_valid_starting_point(learner):
     pytest.importorskip("lightgbm" if learner == "lgbm" else "xgboost")
     X, y = make_classification(300, 5, random_state=0)
-    settings = {
-        "task": "classification",
-        "estimator_list": [learner],
-        "max_iter": 2,
-        "time_budget": -1,
-        "eval_method": "holdout",
-        "keep_search_state": True,
-        "verbose": 0,
-    }
     automl = AutoML()
-    automl.fit(X, y, free_mem_ratio=1, **settings)  # the memory limit stops the training after one iteration
+    automl.fit(
+        X,
+        y,
+        task="classification",
+        estimator_list=[learner],
+        eval_method="holdout",
+        max_iter=2,
+        time_budget=-1,
+        free_mem_ratio=1,  # the memory limit stops the training after one iteration
+        keep_search_state=True,
+        verbose=0,
+    )
     state = automl._search_states[learner]
     assert automl.best_config["n_estimators"] == state.search_space["n_estimators"].lower
     assert state.valid_starting_point(
         automl.best_config, {name: {"domain": domain} for name, domain in state.search_space.items()}
     )
+
+
+def test_log_has_the_evaluated_iterations(tmp_path):
+    log = str(tmp_path / "limited.log")
+    automl, evaluated = fit(
+        "lgbm", MANY, eval_method="holdout", max_iter=2, train_time_limit=0.2, log_file_name=log, log_type="all"
+    )
+    with training_log_reader(log) as reader:
+        logged = [record.config["n_estimators"] for record in reader.records()]
+    assert logged == evaluated
+    X, y = make_classification(1500, 20, n_informative=6, flip_y=0.2, random_state=0)
+    retrained = AutoML()
+    retrained.retrain_from_log(log, X_train=X, y_train=y, task="classification", train_full=True)
+    assert n_trees(retrained.model) == n_trees(automl.model)
+
+
+def test_ensemble_has_the_evaluated_iterations():
+    pytest.importorskip("lightgbm")
+    pytest.importorskip("xgboost", minversion="2.0")
+    X, y = make_classification(1500, 20, n_informative=6, flip_y=0.2, random_state=0)
+    learners = ["lgbm", "xgboost"]
+    automl = AutoML()
+    automl.fit(
+        X,
+        y,
+        task="classification",
+        estimator_list=learners,
+        custom_hp={name: {"n_estimators": {"domain": MANY, "init_value": MANY}} for name in learners},
+        eval_method="holdout",
+        max_iter=4,
+        train_time_limit=0.2,
+        time_budget=-1,
+        ensemble=True,
+        n_jobs=1,
+        verbose=0,
+    )
+    stacked = automl.model.estimators_
+    assert len(stacked) == 2
+    assert all(n_trees(estimator) < MANY for estimator in stacked)
+
+
+# The folds stop after 1, 1 and 4 iterations: 2 on average, but at least the lower bound of the search space.
+@pytest.mark.parametrize("domain, expected", [(4, 2), (tune.randint(4, 6), 4)], ids=["fixed", "range"])
+@pytest.mark.parametrize("limited_folds", [(True, True, False), (False, True, True), (True, False, True)])
+def test_cv_iterations_do_not_depend_on_the_fold_order(limited_folds, domain, expected):
+    pytest.importorskip("lightgbm")
+    limited = iter(limited_folds * 2)  # for the folds of both trials; the retraining isn't limited
+
+    class LimitedFolds(LGBMEstimator):
+        def _callbacks(self, start_time, deadline, free_mem_ratio):
+            if start_time and next(limited, False):
+                deadline = start_time  # stops after the first iteration
+            return super()._callbacks(start_time, deadline, free_mem_ratio)
+
+    X, y = make_classification(300, 5, random_state=0)
+    automl = AutoML()
+    automl.add_learner("limited", LimitedFolds)
+    automl.fit(
+        X,
+        y,
+        task="classification",
+        estimator_list=["limited"],
+        custom_hp={"limited": {"n_estimators": {"domain": domain, "init_value": 4}}},
+        eval_method="cv",
+        n_splits=3,
+        max_iter=2,
+        time_budget=-1,
+        verbose=0,
+    )
+    assert n_trees(automl.model) == expected
+    assert automl.best_config["n_estimators"] == 4
+
+
+@pytest.mark.parametrize("base", [LGBMEstimator, XGBoostSklearnEstimator])
+def test_learner_without_callbacks(base):
+    pytest.importorskip("lightgbm" if base is LGBMEstimator else "xgboost")
+
+    class NoCallbacks(base):
+        def _callbacks(self, start_time, deadline, free_mem_ratio):
+            return []
+
+    X, y = make_classification(300, 5, random_state=0)
+    estimator = NoCallbacks(task="binary", n_estimators=3, max_leaves=4)
+    estimator.fit(X, y)
+    assert n_trees(estimator) == 3

@@ -1375,7 +1375,7 @@ class GenericTask(Task):
             # The time or memory limit stopped the training in some folds: record the average size of the models
             # that were evaluated, for the retraining. The folds share the estimator, so do it after the last one.
             n_iter = estimator.params.get(estimator.ITER_HP, estimator.DEFAULT_ITER)
-            estimator.params[estimator.ITER_HP] = round(np.mean([i or n_iter for i in limited_iter_folds]))
+            estimator.limited_iter = round(np.mean([i or n_iter for i in limited_iter_folds]))
         n = total_fold_num
         pred_time /= n
         return val_loss, metric, train_time, pred_time

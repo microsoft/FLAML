@@ -309,6 +309,9 @@ class SearchState:
         self.search_alg = None
         self.best_config = None
         self.best_result = None
+        # Number of iterations to retrain with if the time or memory limit stopped the training, else None.
+        # It's stored separately, because the configs can't have it if it's outside of the search space.
+        self.limited_iter = self.best_limited_iter = None
         self.best_loss = self.best_loss_old = np.inf
         self.total_time_used = 0
         self.total_iter = 0
@@ -337,18 +340,21 @@ class SearchState:
                 and hasattr(trained_estimator, "ITER_HP")
                 and trained_estimator.params.get(trained_estimator.ITER_HP)
             )
+            limited_iter = getattr(trained_estimator, "limited_iter", None)
             if n_iter:
-                if getattr(trained_estimator, "limited_iter", None):
-                    # stopped by a limit: keep the config in the search space, to be a valid starting point
+                if limited_iter:
                     domain = self._search_space_domain.get(trained_estimator.ITER_HP)
-                    n_iter = max(n_iter, getattr(domain, "lower", n_iter))
+                    limited_iter = max(limited_iter, getattr(domain, "lower", limited_iter))
+                    if self.valid_starting_point_one_dim(limited_iter, domain):
+                        n_iter = limited_iter
                 if "ml" in config:
                     config["ml"][trained_estimator.ITER_HP] = n_iter
                 else:
                     config[trained_estimator.ITER_HP] = n_iter
         else:
-            obj, time2eval, trained_estimator = np.inf, 0.0, None
+            obj, time2eval, trained_estimator, limited_iter = np.inf, 0.0, None, None
             metric_for_logging = config = None
+        self.limited_iter = limited_iter
         self.trial_model = trained_estimator if retain_trial_model else None
         self.trial_time = time2eval
         self.total_time_used += time_used if self._budget >= 0 else 1
@@ -364,6 +370,7 @@ class SearchState:
             self.time_best_found = self.total_time_used
             self.iter_best_found = self.total_iter
             self.best_config = config
+            self.best_limited_iter = self.limited_iter
             self.best_config_sample_size = self.sample_size
             self.best_config_train_time = time_used
             if time2eval:
@@ -377,6 +384,26 @@ class SearchState:
             trained_estimator.cleanup()
         self.metric_for_logging = metric_for_logging
         self.val_loss, self.config = obj, config
+
+    def _with_limited_iter(self, config, limited_iter):
+        if not limited_iter:
+            return config
+        config = config.copy()
+        if "ml" in config:
+            config["ml"] = {**config["ml"], self.learner_class.ITER_HP: limited_iter}
+        else:
+            config[self.learner_class.ITER_HP] = limited_iter
+        return config
+
+    @property
+    def evaluated_config(self):
+        """The last config, with the number of iterations that was evaluated."""
+        return self._with_limited_iter(self.config, self.limited_iter)
+
+    @property
+    def best_evaluated_config(self):
+        """The best config, with the number of iterations that was evaluated."""
+        return self._with_limited_iter(self.best_config, self.best_limited_iter)
 
     def get_hist_config_sig(self, sample_size, config):
         config_values = tuple(config[k] for k in self._hp_names if k in config)

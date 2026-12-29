@@ -827,6 +827,11 @@ class AutoML(BaseEstimator):
             LightGBM instead of `max_bin`. Use the FLAML estimator's `config2params()`
             method to convert to the original model's parameters.
 
+            If the time or memory limit stopped the training of a LightGBM or XGBoost config,
+            `n_estimators` is the number of iterations that were trained. If the search space
+            doesn't allow that number, e.g., because `n_estimators` is a `choice`, it's the number
+            that the search chose, and only the final model and the log file have the trained number.
+
         Example:
 
         ```python
@@ -3658,7 +3663,7 @@ class AutoML(BaseEstimator):
                 search_state.trial_time,
                 self._state.time_from_start,
                 search_state.val_loss,
-                search_state.config,
+                search_state.evaluated_config,
                 estimator,
                 search_state.sample_size,
                 **({"training_info": training_info} if training_info is not None else {}),
@@ -3956,7 +3961,7 @@ class AutoML(BaseEstimator):
                 state = self._search_states[self._best_estimator]
                 self._trained_estimator, retrain_time = self._state._train_with_config(
                     self._best_estimator,
-                    state.best_config,
+                    state.best_evaluated_config,
                     self.data_size_full,
                 )
                 logger.info(f"retrain {self._best_estimator} for {retrain_time:.1f}s")
@@ -4064,7 +4069,7 @@ class AutoML(BaseEstimator):
                         x[1].learner_class(
                             task=self._state.task,
                             n_jobs=self._state.n_jobs,
-                            **AutoMLState.sanitize(x[1].best_config),
+                            **AutoMLState.sanitize(x[1].best_evaluated_config),
                         ),
                     )
                     for x in search_states[:2]
@@ -4075,7 +4080,7 @@ class AutoML(BaseEstimator):
                         x[1].learner_class(
                             task=self._state.task,
                             n_jobs=self._state.n_jobs,
-                            **AutoMLState.sanitize(x[1].best_config),
+                            **AutoMLState.sanitize(x[1].best_evaluated_config),
                         ),
                     )
                     for x in search_states[2:]
@@ -4198,7 +4203,7 @@ class AutoML(BaseEstimator):
                         retrain_time,
                     ) = self._state._train_with_config(
                         self._best_estimator,
-                        state.best_config,
+                        state.best_evaluated_config,
                         self.data_size_full,
                         is_retrain=True,
                     )

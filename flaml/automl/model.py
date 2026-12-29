@@ -1918,7 +1918,7 @@ class LGBMEstimator(BaseEstimator):
                 kwargs.pop("callbacks")
             else:
                 callbacks = self._callbacks(start_time, deadline, free_mem_ratio)
-            resource_limit = callbacks[-1]
+            resource_limit = callbacks[-1] if callbacks else None
             if isinstance(self, XGBoostSklearnEstimator):
                 from xgboost import __version__
 
