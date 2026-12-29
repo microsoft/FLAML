@@ -1111,7 +1111,8 @@ class AutoML(BaseEstimator):
 
         Returns:
             A array-like of shape n * 1: each element is a predicted
-            label for an instance.
+            label for an instance. For token classification, a list of
+            predicted token labels for each input sequence.
         """
         estimator = getattr(self, "_trained_estimator", None)
         if estimator is None:
@@ -1127,6 +1128,10 @@ class AutoML(BaseEstimator):
         restore_index = getattr(type(estimator), "_restore_prediction_index", None)
         if callable(restore_index):
             y_pred = restore_index(estimator, original_X, y_pred)
+
+        # Token-classification predictions already contain decoded labels for each sequence.
+        if self._state.task.is_token_classification():
+            return y_pred
 
         if isinstance(y_pred, np.ndarray) and y_pred.ndim > 1 and isinstance(y_pred, np.ndarray):
             y_pred = y_pred.flatten()
