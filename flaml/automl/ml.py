@@ -166,7 +166,7 @@ def metric_loss_score(
 
             if metric_name.startswith("seqeval"):
                 y_processed_true = [[labels[tr] for tr in each_list] for each_list in y_processed_true]
-            elif metric in ("pearsonr", "spearmanr"):
+            elif metric_name in ("pearsonr", "spearmanr"):
                 y_processed_true = (
                     y_processed_true.to_list() if isinstance(y_processed_true, Series) else list(y_processed_true)
                 )
