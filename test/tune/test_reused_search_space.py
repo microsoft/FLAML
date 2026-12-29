@@ -203,28 +203,37 @@ def test_copied_dictionary_as_low_cost_choice():
         assert space["m"].categories[0] is branch
 
 
-def test_custom_function_as_global_search():
+@pytest.mark.parametrize("function", ["define_by_run", "opaque_partial", "lambda"])
+@pytest.mark.parametrize("set_space_later", [False, True])
+def test_custom_function_samples_from_the_ordered_choices(function, set_space_later):
     pytest.importorskip("optuna")
+    from functools import partial
+
     from flaml.tune.searcher.suggestion import OptunaSearch
     from flaml.tune.space import define_by_run_func
 
     space = {"m": tune.choice([{"a": tune.uniform(0, 1)}, {"b": tune.uniform(0, 1)}])}
-    global_search = OptunaSearch(
-        space=lambda trial: define_by_run_func(trial, space), metric="loss", mode="min", seed=1
-    )
-    global_search.space = space
-    alg = BlendSearch(
-        metric="loss",
-        mode="min",
-        space=space,
-        cat_hp_cost={"m": [{}, {}, [5, 1]]},
-        global_search_alg=global_search,
-    )
+    sample = {
+        "define_by_run": partial(define_by_run_func, space=space),
+        "opaque_partial": partial(lambda trial: define_by_run_func(trial, space)),
+        "lambda": lambda trial: define_by_run_func(trial, space),
+    }[function]
+    global_search = OptunaSearch(space=sample, metric="loss", mode="min", seed=1)
+    kwargs = {"cat_hp_cost": {"m": [{}, {}, [5, 1]]}, "global_search_alg": global_search}
+    if set_space_later:
+        alg = BlendSearch(**kwargs)
+        alg.set_search_properties(metric="loss", mode="min", config=space)
+    else:
+        global_search.space = space
+        alg = BlendSearch(metric="loss", mode="min", space=space, **kwargs)
     for i in range(20):
+        # fails with a KeyError if the function samples from choices in another order
         config = alg.suggest(f"t{i}")
         if config is not None:
             loss = config["m"].get("a", config["m"].get("b"))
             result = {f"config/{key}": value for key, value in config.items()}
             alg.on_trial_complete(f"t{i}", {"loss": loss, "time_total_s": 1, **result})
-    # the function samples from the caller's space, so the local search has to use it too
-    assert alg._ls.space is space
+    # only define_by_run_func can sample from a copy of the caller's space
+    assert (alg._ls.space is space) == (function != "define_by_run")
+    if function == "define_by_run":
+        assert ["a" in choice for choice in space["m"].categories] == [True, False]

@@ -185,19 +185,10 @@ class BlendSearch(Searcher):
         self.lexico_objectives = _with_lexico_defaults(lexico_objectives)
         init_config = low_cost_partial_config or {}
         original_space = space
-        gs_space = getattr(global_search_alg, "_space", None)
-        # a custom function samples from the caller's space, so the choices must have the same order there
-        if space and (
-            not callable(gs_space)
-            or (
-                isinstance(gs_space, partial)
-                and gs_space.func is define_by_run_func
-                and gs_space.keywords.get("space") is original_space
-                and getattr(global_search_alg, "space", None) is original_space
-            )
-        ):
-            # the choices are sorted in place: leave the caller's space and points as they are for the next search
-            space, init_config, points_to_evaluate = copy_space(space, init_config, points_to_evaluate)
+        if space:
+            space, init_config, points_to_evaluate = self._copy_space(
+                global_search_alg, space, init_config, points_to_evaluate
+            )
         if not init_config:
             logger.info(
                 "No low-cost partial config given to the search algorithm. "
@@ -254,9 +245,6 @@ class BlendSearch(Searcher):
             self._gs = global_search_alg
             if space and getattr(self._gs, "space", None) is original_space:
                 # the global search has to see the choices in the same order as the local search
-                gs_space = getattr(self._gs, "_space", None)
-                if isinstance(gs_space, partial) and gs_space.keywords.get("space") is original_space:
-                    self._gs._space = partial(gs_space, space=space)
                 self._gs.space = space
         elif getattr(self, "__name__", None) != "CFO":
             # Use define-by-run for OptunaSearch when needed:
@@ -342,6 +330,26 @@ class BlendSearch(Searcher):
         if space is not None:
             self._init_search()
 
+    @staticmethod
+    def _copy_space(global_search, space, init_config, points_to_evaluate):
+        """Copy the space and the points in it, so that the caller can use them for another search.
+
+        The choices are sorted in place. A custom function as the global search samples from the
+        caller's space and needs the same order there. Nothing is copied in this case, unless the
+        function is a partial of define_by_run_func, which can use the copy instead.
+        """
+        gs_space = getattr(global_search, "_space", None)
+        if callable(gs_space) and not (
+            isinstance(gs_space, partial)
+            and gs_space.func is define_by_run_func
+            and gs_space.keywords.get("space") is space
+        ):
+            return space, init_config, points_to_evaluate
+        space, init_config, points_to_evaluate = copy_space(space, init_config, points_to_evaluate)
+        if callable(gs_space):
+            global_search._space = partial(gs_space, space=space)
+        return space, init_config, points_to_evaluate
+
     def set_search_properties(
         self,
         metric: Optional[str] = None,
@@ -350,9 +358,8 @@ class BlendSearch(Searcher):
         **spec,
     ) -> bool:
         if config and not self._ls.space:
-            # as in __init__, leave the caller's space as it is
-            config, self._ls.init_config, self._points_to_evaluate = copy_space(
-                config, self._ls.init_config, self._points_to_evaluate
+            config, self._ls.init_config, self._points_to_evaluate = self._copy_space(
+                self._gs, config, self._ls.init_config, self._points_to_evaluate
             )
             self._ls.best_config = flatten_dict(self._ls.init_config)
         metric_changed = mode_changed = False
