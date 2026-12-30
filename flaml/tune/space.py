@@ -563,8 +563,9 @@ def complete_config(
                     domain.categories[index],
                     flow2,
                     disturb,
-                    lower and lower.get(key) and lower[key][index],
-                    upper and upper.get(key) and upper[key][index],
+                    # the bounds are a number if the low-cost config has a choice that is not a dictionary
+                    lower and isinstance(lower.get(key), list) and lower[key][index],
+                    upper and isinstance(upper.get(key), list) and upper[key][index],
                 )
                 assert "_choice_" not in subspace[key], "_choice_ is a reserved key for hierarchical search space"
                 subspace[key]["_choice_"] = index

@@ -810,7 +810,7 @@ class BlendSearch(Searcher):
                     normal = (choice + 0.5) / len(domain.categories)
                     admissible_max[key][-1] = max(normal, admissible_max[key][-1])
                     admissible_min[key][-1] = min(normal, admissible_min[key][-1])
-            elif isinstance(value, dict):
+            elif isinstance(value, dict) and isinstance(admissible_max[key], dict):
                 self._update_admissible_region(
                     value,
                     admissible_min[key],
@@ -818,7 +818,10 @@ class BlendSearch(Searcher):
                     subspace[key],
                     space[key],
                 )
-            else:
+            elif isinstance(admissible_max[key], (int, float)):
+                if isinstance(value, dict):
+                    # a dictionary in a choice that also has other values: use the position of the choice
+                    value = (indexof(space[key], value) + 0.5) / len(space[key].categories)
                 if value > admissible_max[key]:
                     admissible_max[key] = value
                 elif value < admissible_min[key]:
@@ -899,7 +902,7 @@ class BlendSearch(Searcher):
                     self._expand_admissible_region(lower[key][choice], upper[key][choice], space[key])
             elif isinstance(ub, dict):
                 self._expand_admissible_region(lower[key], ub, space[key])
-            else:
+            elif isinstance(ub, (int, float)):  # not a fixed value such as a string
                 upper[key] += self._ls.STEPSIZE
                 lower[key] -= self._ls.STEPSIZE
 

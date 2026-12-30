@@ -509,8 +509,18 @@ def _feasible_trials_of_cfo(space, low_cost_partial_config, evaluate, seed):
             {"algo": "a", "x": 0.0},
             lambda config: (config["x"], 1 - config["x"]),
         ),
+        (
+            {"k": "hi", "n": None, "x": tune.uniform(0, 1)},
+            {"k": "hi", "n": None, "x": 0.0},
+            lambda config: (config["x"], 1 - config["x"]),
+        ),
+        (
+            {"model": tune.choice(["none", {"p": tune.uniform(0, 1)}]), "x": tune.uniform(0, 1)},
+            {"model": "none", "x": 0.0},
+            lambda config: (config["x"], float(config["model"] == "none")),
+        ),
     ],
-    ids=["choice", "number"],
+    ids=["choice", "number", "fixed values", "choice with a dictionary"],
 )
 def test_cfo_leaves_infeasible_low_cost_config(space, low_cost_partial_config, evaluate, seed):
     assert _feasible_trials_of_cfo(space, low_cost_partial_config, evaluate, seed) > 0
