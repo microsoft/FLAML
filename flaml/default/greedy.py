@@ -68,9 +68,13 @@ def construct_portfolio(regret_matrix, meta_features, regret_bound):
     eps = 1e-5
     while True:
         candidates = [configs + [d] for d in all_configs.difference(configs)]
+        if not candidates:
+            print(f"All {i} configs are selected and the regret bound of {regret_bound} is not reached. Stopping.")
+            break
         losses, avg_regret = tuple(zip(*(loss(x) for x in candidates)))
         sorted_losses = np.sort(losses)
-        if sorted_losses[1] - sorted_losses[0] < eps:
+        # With a single candidate left there is nothing to tie with.
+        if len(sorted_losses) > 1 and sorted_losses[1] - sorted_losses[0] < eps:
             minloss = np.nanmin(losses)
             print(f"tie detected at loss = {sorted_losses[0]}, using alternative metric.")
             tied = np.flatnonzero(losses - minloss < eps)
