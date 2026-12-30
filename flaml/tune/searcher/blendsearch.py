@@ -262,8 +262,9 @@ class BlendSearch(Searcher):
         self._ls.lexico_objectives = self.lexico_objectives
         if global_search_alg is not None:
             self._gs = global_search_alg
-            if space and hasattr(self._gs, "space"):
-                # the global search has to see the choices in the same order as the local search
+            if space and hasattr(self._gs, "space") and not callable(getattr(self._gs, "_space", None)):
+                # The global search has to see the choices in the same order as the local search.
+                # If it samples with a function, _copy_space has already done what is needed.
                 self._gs.space = space
         elif getattr(self, "__name__", None) != "CFO":
             # Use define-by-run for OptunaSearch when needed:

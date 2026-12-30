@@ -240,3 +240,47 @@ def test_custom_function_samples_from_the_ordered_choices(function, space_of_sea
     assert (alg._ls.space is space) == (function != "define_by_run")
     if function == "define_by_run":
         assert ["a" in choice for choice in space["m"].categories] == [True, False]
+
+
+def test_custom_function_over_a_separate_space_keeps_that_space():
+    pytest.importorskip("optuna")
+    from functools import partial
+
+    from flaml.tune.searcher.suggestion import OptunaSearch
+    from flaml.tune.space import define_by_run_func
+
+    def make_space():
+        return {
+            "m": tune.choice(
+                [
+                    {"tag": "A", "v": tune.choice(["a"]), "x": tune.uniform(0, 1)},
+                    {"tag": "B", "v": tune.choice(["b"]), "y": tune.uniform(0, 1)},
+                ]
+            )
+        }
+
+    space, other = make_space(), make_space()
+    global_search = OptunaSearch(space=partial(define_by_run_func, space=other), metric="loss", mode="min", seed=1)
+    global_search.space = other
+    alg = BlendSearch(
+        metric="loss",
+        mode="min",
+        space=space,
+        cat_hp_cost={"m": [{}, {}, [2, 1]]},
+        global_search_alg=global_search,
+    )
+    # the function samples from the other space, so the samples have to be decoded with it
+    assert global_search.space is other
+    tags = set()
+    for i in range(30):
+        config = alg.suggest(f"t{i}")
+        if config is not None:
+            choice = config["m"]
+            assert (choice["v"], "x" in choice, "y" in choice) == {
+                "A": ("a", True, False),
+                "B": ("b", False, True),
+            }[choice["tag"]]
+            tags.add(choice["tag"])
+            result = {f"config/{key}": value for key, value in config.items()}
+            alg.on_trial_complete(f"t{i}", {"loss": choice.get("x", choice.get("y")), "time_total_s": 1, **result})
+    assert tags == {"A", "B"}
