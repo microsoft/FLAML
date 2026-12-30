@@ -97,12 +97,14 @@ def test_replay_updates_retained_model(tmp_path, model_history, retrain_full):
     replayed = automl.model
     automl.retrain_from_log(path, X, y, task="regression", record_id=1, n_jobs=1)
 
+    retained = automl.best_model_for_estimator("rf")
     assert automl.best_config_per_estimator["rf"]["n_estimators"] == 7
+    assert retained.get_params()["n_estimators"] == 7
     if model_history:
-        assert automl.best_model_for_estimator("rf") is replayed
+        assert retained is replayed
         assert previous.model is None
     else:
-        assert automl.best_model_for_estimator("rf").model is None
+        assert retained.model is None
 
 
 class _SparkModel:

@@ -1652,6 +1652,9 @@ class AutoML(BaseEstimator):
             state.trained_estimator.cleanup()
         if getattr(self._state, "model_history", self._settings.get("model_history")):
             state.trained_estimator = self._trained_estimator
+        elif state.trained_estimator is not None:
+            # best_model_for_estimator can return this unfitted learner for a later fit.
+            state.trained_estimator.params = self._trained_estimator.params.copy()
         state.best_config = record.config
         state.best_loss = record.validation_loss
         state.best_config_train_time = train_time
