@@ -144,7 +144,9 @@ def test_texts_and_targets_are_matched_by_position(tmp_path, task, index):
     # The same rows, but the index of the targets or of both is different
     y_reindexed = y.set_axis(index)
     assert Estimator()._preprocess_data(X, y_reindexed)[0].to_list() == expected
-    assert Estimator()._preprocess_data(X.set_axis(index), y_reindexed)[0].to_list() == expected
+    dataset, processed_X, processed_y = Estimator()._preprocess_data(X.set_axis(index), y_reindexed)
+    assert dataset.to_list() == expected
+    assert processed_X.index.to_list() == processed_y.index.to_list() == index
     assert y_reindexed.index.to_list() == index
 
 
@@ -164,14 +166,14 @@ def test_offline_automl_validation_targets_with_another_index(tmp_path):
         seen = []
 
         def metric(X_test, y_test, estimator, labels, X_train, y_train, *args, **kwargs):
-            seen.append(list(y_test))
+            seen.append((list(y_test), list(X_test.index), list(y_test.index)))
             return 0.0, {"loss": 0.0}
 
         automl = AutoML()
         automl.fit(
             X.iloc[:8],
             y.iloc[:8],
-            X_val=X.iloc[8:].reset_index(drop=True),
+            X_val=X.iloc[8:],
             y_val=y.iloc[8:].set_axis([3, 2, 1, 0]),
             task="seq-regression",
             metric=metric,
@@ -208,6 +210,6 @@ def test_offline_automl_validation_targets_with_another_index(tmp_path):
         assert automl.model is not None
         # The metric is called during training and once more after it
         assert len(seen) > 1
-        assert all(values == [0.0, 0.3, 0.6, 1.0] for values in seen)
+        assert all(call == ([0.0, 0.3, 0.6, 1.0], [8, 9, 10, 11], [3, 2, 1, 0]) for call in seen)
     finally:
         torch.set_num_threads(previous_threads)
