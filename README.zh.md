@@ -15,7 +15,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/microsoft/FLAML/blob/main/README.md">English</a> · <b>简体中文</b>
+  <a href="https://github.com/microsoft/FLAML/blob/main/README.md">English</a> · <b>简体中文</b> · <a href="https://github.com/microsoft/FLAML/blob/main/README.zh-TW.md">繁體中文</a>
 </p>
 
 :fire: **FLAML 3.1.0** 新增对 Python 3.15 的支持。我们在 Python 3.15 上测试 PySpark 4.3，在 Python 3.14 上测试 PySpark 4.2 和 4.3。请参阅 [Spark 安装指南（英文）](https://microsoft.github.io/FLAML/docs/Installation#distributed-tuning)。
