@@ -273,7 +273,11 @@ def sklearn_metric_loss_score(
     """
 
     metric_name = metric_name.lower()
-    if metric_name.startswith("roc_auc") and np.ndim(y_predict) == 2 and np.shape(y_predict)[1] == 2:
+    if (
+        metric_name.startswith("roc_auc")
+        and np.shape(y_predict)[1:] == (2,)
+        and np.shape(y_true)[1:] != (2,)  # multilabel targets have a column for each label
+    ):
         # for two classes, roc_auc_score only accepts the scores of the second class
         y_predict = np.asarray(y_predict)[:, 1]
 
