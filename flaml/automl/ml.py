@@ -373,7 +373,7 @@ def to_numpy(x):
     if isinstance(x, (Series, DataFrame)):
         x = x.values
     else:
-        x = np.ndarray(x)
+        x = np.asarray(x)
 
     return x.reshape((-1, 1))
 

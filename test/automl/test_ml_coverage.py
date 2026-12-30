@@ -244,6 +244,16 @@ class TestToNumpy:
         result = to_numpy(df)
         assert result.shape == (2, 1)
 
+    def test_list_input(self):
+        result = to_numpy([2, 3])
+        np.testing.assert_array_equal(result, [[2], [3]])
+
+    def test_array_input(self):
+        values = np.array([0.25, -1.5], dtype=np.float32)
+        result = to_numpy(values)
+        np.testing.assert_array_equal(result, values[:, None])
+        assert result.dtype == values.dtype
+
 
 class TestDefaultCvScoreAggFunc:
     """Cover default_cv_score_agg_func (lines 600-615)."""
