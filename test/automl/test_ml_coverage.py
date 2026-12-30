@@ -168,6 +168,15 @@ class TestSklearnMetricLossScore:
         score = sklearn_metric_loss_score("roc_auc_ovo", y_pred, y_true)
         assert isinstance(score, float)
 
+    @pytest.mark.parametrize("metric", ["roc_auc_ovr", "roc_auc_ovo", "roc_auc_ovr_weighted", "roc_auc_ovo_weighted"])
+    def test_multiclass_roc_auc_with_two_classes(self, metric):
+        """The scores of both classes give the same loss as roc_auc with the scores of the second class."""
+        y_true = np.array([0, 1, 0, 1, 1])
+        proba = np.array([0.2, 0.9, 0.6, 0.4, 0.7])
+        expected = sklearn_metric_loss_score("roc_auc", proba, y_true)
+        assert 0 < expected < 1
+        assert sklearn_metric_loss_score(metric, np.column_stack([1 - proba, proba]), y_true) == pytest.approx(expected)
+
     def test_roc_auc_value_error(self):
         """Cover roc_auc branch (line 242): roc_auc with valid input."""
         y_true = [0, 1, 0, 1]
@@ -330,3 +339,28 @@ class TestGetYPred:
         task = task_factory("classification")
         result = get_y_pred(estimator, np.zeros((3, 2)), "accuracy", task)
         assert isinstance(result, np.ndarray)
+
+
+@pytest.mark.parametrize("eval_method", ["holdout", "cv"])
+@pytest.mark.parametrize("metric", ["roc_auc_ovr", "roc_auc_ovo"])
+def test_automl_trains_with_multiclass_roc_auc_on_two_classes(metric, eval_method):
+    from flaml import AutoML
+
+    rng = np.random.RandomState(0)
+    X = rng.rand(100, 2)
+    y = (X[:, 0] + 0.3 * rng.rand(100) > 0.6).astype(int)
+    automl = AutoML()
+    automl.fit(
+        X,
+        y,
+        task="classification",
+        metric=metric,
+        eval_method=eval_method,
+        n_splits=3,
+        estimator_list=["lgbm"],
+        max_iter=2,
+        n_jobs=1,
+        verbose=0,
+    )
+    assert automl.best_loss < 0.5
+    assert automl.predict_proba(X).shape == (100, 2)
