@@ -1136,7 +1136,10 @@ class AutoML(BaseEstimator):
         if isinstance(y_pred, np.ndarray) and y_pred.ndim > 1 and isinstance(y_pred, np.ndarray):
             y_pred = y_pred.flatten()
         if self.label_transformer:
-            return self.label_transformer.inverse_transform(Series(y_pred.astype(int)))
+            labels = self.label_transformer.inverse_transform(Series(y_pred.astype(int)))
+            if isinstance(y_pred, Series):  # a forecast
+                labels = Series(labels, index=y_pred.index, name=y_pred.name)
+            return labels
         else:
             return y_pred
 

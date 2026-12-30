@@ -374,7 +374,10 @@ class AutoMLPipeline(Pipeline):
                 raise ValueError("Classifier predictions must be finite integral class indices.") from exc
             if not np.array_equal(codes, indices):
                 raise ValueError("Classifier predictions must be finite integral class indices.")
-            prediction = transformer.inverse_transform(indices)
+            labels = transformer.inverse_transform(indices)
+            if isinstance(prediction, pd.Series):  # a forecast
+                labels = pd.Series(labels, index=prediction.index, name=prediction.name)
+            prediction = labels
         return prediction
 
     @available_if(lambda self: hasattr(self._final_estimator, "predict_proba"))
