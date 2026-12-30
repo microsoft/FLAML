@@ -64,6 +64,7 @@ from flaml.fabric.logger import init_kusto_logger
 from flaml.fabric.telemetry import log_telemetry
 from flaml.tune._objectives import (
     _as_python_number,
+    _is_skip,
     _is_valid_score,
     _metric_constraint_violations,
     _real_kind,
@@ -568,7 +569,10 @@ class AutoML(BaseEstimator):
                 in the following format: the first element of the 3-tuple is the name of the
                 metric, the second element is the inequality sign chosen from ">=" and "<=",
                 and the third element is the constraint value. E.g., `('val_loss', '<=', 0.1)`.
-                Note that all the metric names in metric_constraints need to be reported via
+                With "skip" as a fourth element, e.g., `('gpu_memory', '<=', 8, 'skip')`, the constraint
+                isn't checked for a trial that has no value or NaN for the metric. Otherwise, such a
+                trial doesn't satisfy the constraint.
+                Note that the metrics in metric_constraints need to be reported via
                 the metrics_to_log dictionary returned by a customized metric function.
                 The customized metric function shall be provided via the `metric` key word
                 argument of the fit() function or the automl constructor.
@@ -2606,7 +2610,10 @@ class AutoML(BaseEstimator):
                 in the following format: the first element of the 3-tuple is the name of the
                 metric, the second element is the inequality sign chosen from ">=" and "<=",
                 and the third element is the constraint value. E.g., `('precision', '>=', 0.9)`.
-                Note that all the metric names in metric_constraints need to be reported via
+                With "skip" as a fourth element, e.g., `('gpu_memory', '<=', 8, 'skip')`, the constraint
+                isn't checked for a trial that has no value or NaN for the metric. Otherwise, such a
+                trial doesn't satisfy the constraint.
+                Note that the metrics in metric_constraints need to be reported via
                 the metrics_to_log dictionary returned by a customized metric function.
                 The customized metric function shall be provided via the `metric` key word argument
                 of the fit() function or the automl constructor.
@@ -2811,8 +2818,9 @@ class AutoML(BaseEstimator):
                     # the number that a 0-d or one-element array holds
                     threshold = _as_python_number(threshold)
                 valid = (
-                    len(constraint) == 3
+                    len(constraint) in (3, 4)
                     and constraint[1] in ("<=", ">=")
+                    and _is_skip(constraint[3:])
                     and _real_kind(_scalar(threshold)) == "number"
                 )
             except (TypeError, KeyError, IndexError):
@@ -2820,9 +2828,10 @@ class AutoML(BaseEstimator):
             if not valid:
                 raise ValueError(
                     "Each metric constraint must be a (metric, sign, threshold) tuple with sign '<=' or '>=' "
-                    f"and a numeric threshold other than NaN, got {constraint!r} in metric_constraints."
+                    "and a numeric threshold other than NaN, optionally with 'skip' as the fourth item, "
+                    f"got {constraint!r} in metric_constraints."
                 )
-            self._metric_constraints[i] = (*constraint[:2], threshold)
+            self._metric_constraints[i] = (*constraint[:2], threshold, *constraint[3:])
         if np.isfinite(pred_time_limit):
             self._metric_constraints.append(("pred_time", "<=", pred_time_limit))
         verbose = self._settings.get("verbose") if verbose is None else verbose
@@ -3459,17 +3468,17 @@ class AutoML(BaseEstimator):
                 result["val_loss"] = np.inf
                 return
         metrics = result.get("metric_for_logging")
-        for name, sign, threshold in self.metric_constraints:
+        for constraint in self.metric_constraints:
+            name, sign, threshold, *skip = constraint
             if (
                 name == "pred_time"
+                and not skip
                 and callable(self._state.metric)
                 and (not isinstance(metrics, dict) or name not in metrics)
             ):
                 result["val_loss"] = np.inf
                 return
-            violation = (
-                _metric_constraint_violations(result, [(name, sign, threshold)])[0] if sign in ("<=", ">=") else None
-            )
+            violation = _metric_constraint_violations(result, [constraint])[0] if sign in ("<=", ">=") else None
             if violation is None:
                 raise ValueError(f"Invalid or missing metric constraint: {name} {sign} {threshold}")
             if violation > 0:

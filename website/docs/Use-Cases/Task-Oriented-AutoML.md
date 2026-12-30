@@ -512,6 +512,9 @@ The constraints are checked only on the search trials:
 - With `max_iter` < 2, no search is run, so the constraints aren't checked.
 
 A constrained metric must be reported for every trial: a trial without it, or with a NaN value, doesn't satisfy the constraint.
+If only some trials report the metric, add `"skip"` as a fourth element, e.g., `("gpu_memory", "<=", 8, "skip")` when only some learners use a GPU. The constraint is then not checked for trials without a value.
+Check the name of the metric carefully in this case: a constraint on a metric that no trial reports is never checked.
+
 For example, `train_loss` is only reported with `log_training_metric=True` (or by a custom metric function):
 
 ```python

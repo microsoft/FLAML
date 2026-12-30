@@ -21,6 +21,7 @@ from flaml.automl.spark.utils import len_labels
 from flaml.automl.task.factory import task_factory
 from flaml.automl.task.task import Task
 from flaml.automl.time_series import TimeSeriesDataset
+from flaml.tune._objectives import _is_missing
 
 try:
     from xgboost import XGBClassifier
@@ -799,13 +800,20 @@ def default_cv_score_agg_func(val_loss_folds, log_metrics_folds):
         if metrics_to_log is None:
             metrics_to_log = single_fold
         elif isinstance(metrics_to_log, dict):
-            metrics_to_log = {k: metrics_to_log[k] + v for k, v in single_fold.items()}
+            # a metric without a value in one of the folds has no average: it stays None
+            folds = metrics_to_log, single_fold
+            metrics_to_log = {
+                k: None if any(_is_missing(fold.get(k)) for fold in folds) else metrics_to_log[k] + single_fold[k]
+                for k in {**metrics_to_log, **single_fold}
+            }
         else:
             metrics_to_log += single_fold
     if metrics_to_log:
         n = len(val_loss_folds)
         metrics_to_log = (
-            {k: v / n for k, v in metrics_to_log.items()} if isinstance(metrics_to_log, dict) else metrics_to_log / n
+            {k: None if _is_missing(v) else v / n for k, v in metrics_to_log.items()}
+            if isinstance(metrics_to_log, dict)
+            else metrics_to_log / n
         )
     return metric_to_minimize, metrics_to_log
 
