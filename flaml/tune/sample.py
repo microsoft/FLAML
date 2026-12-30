@@ -17,7 +17,8 @@
 # Copyright (c) Microsoft Corporation.
 import logging
 from copy import copy
-from math import isclose
+from fractions import Fraction
+from math import ceil, floor, isclose, isfinite
 from typing import Any, Dict, List, Optional, Sequence, Union
 
 import numpy as np
@@ -496,11 +497,72 @@ class Quantized(Sampler):
             # instead of via np.asarray(..., dtype=np.int64) * q.
             return [int(i) * q for i in indices]
 
+        # The grid is the same for -q, so work with |q| (a negative step was accepted before).
+        # An integer q becomes a Python int first: abs(np.int8(-128)) overflows and stays negative.
+        step_q = abs(int(self.q) if isinstance(self.q, (int, np.integer)) else self.q)
+
+        def grid_point(index):
+            # As samples are built: a float64 index times q (float64, so a numpy int q cannot overflow).
+            return np.float64(index) * step_q
+
+        def exact(x):
+            # Ints stay exact past 2**53 (as Python ints: a numpy numerator overflows in Fraction
+            # arithmetic); floats (float32 too) widen exactly.
+            return Fraction(int(x)) if isinstance(x, (int, np.integer)) else Fraction(float(x))
+
+        def bound_index(bound, round_bound, step):
+            if not isfinite(bound):
+                return bound
+            # Exact ratio of the binary values: every index it admits gives a grid point inside the
+            # bound, since rounding k * q to float cannot cross a bound that is itself a float.
+            exact_bound, exact_q = exact(bound), exact(step_q)
+            index = round_bound(exact_bound / exact_q)
+            # Only for real integer bounds: an integral-valued float such as float(2**53 - 1) * 3.0 may be
+            # a rounded product and needs the grid_point check below.
+            if isinstance(bound, (int, np.integer)) and exact_q.denominator == 1:
+                return index
+            # One more index is the bound itself if k * q rounds onto it (3 * 0.3 == 0.8999999999999999)
+            # or if the bound and q as written divide exactly (0.3 / 0.1 == 2.9999999999999996 in floats).
+            outer = index + step
+            # A float32 bound such as np.float32(9) * np.float32(0.1) is rounded in float32, not float64.
+            # The index must survive that dtype, or a neighbouring grid point passes for this one.
+            in_dtype = (
+                isinstance(bound, np.floating)
+                # The index can exceed the dtype's range (float16 bounds, tiny float64 q) although the bound does not.
+                and abs(outer) <= float(np.finfo(type(bound)).max)
+                and int(type(bound)(outer)) == outer
+                and type(bound)(outer) * step_q == bound
+            )
+            # k * q can also miss a bound such as 5 / 7 by one float step; only count that if the step is tiny next to q
+            # and q is itself rounded: with an exact q such as 0.5, a bound one step past 1.0 is really off the grid.
+            ulp = np.spacing(abs(float(bound)))
+            one_step_off = (
+                Fraction(str(step_q)) != exact_q and ulp < step_q / 100 and abs(grid_point(outer) - bound) <= ulp
+            )
+            # The written decimal only counts if it sits within float rounding of the bound: at 1e15 the
+            # string '1000000000000000.4' is 0.025 away from the float 1000000000000000.375.
+            written = Fraction(str(bound))
+            as_written = abs(written - exact_bound) < exact_q / 100 and written / Fraction(str(step_q)) == outer
+            if in_dtype or grid_point(outer) == bound or one_step_off or as_written:
+                return outer
+            return index
+
+        lower_index = bound_index(domain.lower, ceil, -1)
+        upper_index = bound_index(domain.upper, floor, 1)
+        low, high = grid_point(lower_index), grid_point(upper_index)
+        if lower_index > upper_index:
+            # The bounds passed the divisibility tolerance, but no grid point lies between them, e.g. both are
+            # np.float32(1e8) with q = np.float32(0.1). Sample the bounds as given; the last clip returns a bound.
+            low, high = domain.lower, domain.upper
+            lower_index, upper_index = upper_index, lower_index
         quantized_domain = copy(domain)
-        quantized_domain.lower = np.ceil(domain.lower / self.q) * self.q
-        quantized_domain.upper = np.floor(domain.upper / self.q) * self.q
+        quantized_domain.lower = float(low)
+        quantized_domain.upper = float(high)
         values = self.sampler.sample(quantized_domain, spec, size, random_state=random_state)
-        quantized = np.round(np.divide(values, self.q)) * self.q
+        # Clip the index, since a sampler can return a value just outside its bounds (qloguniform at
+        # 1e15), then the value: the top point 3 * 0.1 == 0.30000000000000004 must come back as 0.3.
+        indices = np.clip(np.round(np.divide(values, step_q)), float(lower_index), float(upper_index))
+        quantized = np.clip(grid_point(indices), domain.lower, domain.upper)
 
         if not isinstance(quantized, np.ndarray):
             return domain.cast(quantized)
