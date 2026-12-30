@@ -12,8 +12,9 @@ from flaml import AutoML
 
 @pytest.mark.parametrize("retrain_full", [True, False])
 @pytest.mark.parametrize("task, ensemble", [("classification", True), ("regression", {"n_jobs": 1})])
-def test_stacking_defaults_to_search_winner(task, ensemble, retrain_full):
+def test_stacking_default_final_estimator(task, ensemble, retrain_full):
     from sklearn.datasets import make_classification, make_regression
+    from sklearn.linear_model import LogisticRegression, RidgeCV
 
     make_data = make_classification if task == "classification" else make_regression
     X, y = make_data(n_samples=400, n_features=10, random_state=42)
@@ -35,9 +36,14 @@ def test_stacking_defaults_to_search_winner(task, ensemble, retrain_full):
     )
 
     stack = automl.model
-    winner = dict(stack.estimators)[automl.best_estimator]
-    assert type(stack.final_estimator_) is type(winner)
-    assert stack.final_estimator_.params == winner.params
+    if retrain_full:
+        expected = LogisticRegression if task == "classification" else RidgeCV
+        assert stack.final_estimator is None
+        assert isinstance(stack.final_estimator_, expected)
+    else:
+        winner = dict(stack.estimators)[automl.best_estimator]
+        assert type(stack.final_estimator_) is type(winner)
+        assert stack.final_estimator_.params == winner.params
 
 
 def test_sequential_search_does_not_select_an_error_trial_with_a_report(monkeypatch):

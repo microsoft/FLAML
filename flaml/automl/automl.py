@@ -399,11 +399,13 @@ class AutoML(BaseEstimator):
                 and 'final_estimator' to specify the passthrough and
                 final_estimator in the stacker. The dict can also contain
                 'n_jobs' as the key to specify the number of jobs for the stacker.
-                Note: The hyperparameters of a custom 'final_estimator' are NOT
-                automatically tuned. If you provide an estimator instance (e.g.,
-                CatBoostClassifier()), it will use the parameters you specified
-                or their defaults. If 'final_estimator' is not provided, the best
-                model found during the search will be used as the final estimator.
+                If you omit 'final_estimator', the default depends on whether
+                FLAML retains the fitted search winner. For example, with an
+                internal holdout and sequential search, retrain_full=False
+                passes the fitted winner to the stacker. With retrain_full=True,
+                scikit-learn uses LogisticRegression for classification or
+                RidgeCV for regression. FLAML does not tune a custom
+                'final_estimator'.
             eval_method: A string of resampling strategy, one of
                 ['auto', 'cv', 'holdout'].
             split_ratio: A float of the valiation data percentage for holdout.
@@ -2431,11 +2433,13 @@ class AutoML(BaseEstimator):
                 and 'final_estimator' to specify the passthrough and
                 final_estimator in the stacker. The dict can also contain
                 'n_jobs' as the key to specify the number of jobs for the stacker.
-                Note: The hyperparameters of a custom 'final_estimator' are NOT
-                automatically tuned. If you provide an estimator instance (e.g.,
-                CatBoostClassifier()), it will use the parameters you specified
-                or their defaults. If 'final_estimator' is not provided, the best
-                model found during the search will be used as the final estimator.
+                If you omit 'final_estimator', the default depends on whether
+                FLAML retains the fitted search winner. For example, with an
+                internal holdout and sequential search, retrain_full=False
+                passes the fitted winner to the stacker. With retrain_full=True,
+                scikit-learn uses LogisticRegression for classification or
+                RidgeCV for regression. FLAML does not tune a custom
+                'final_estimator'.
             eval_method: A string of resampling strategy, one of
                 ['auto', 'cv', 'holdout'].
             split_ratio: A float of the valiation data percentage for holdout.
@@ -4058,18 +4062,28 @@ class AutoML(BaseEstimator):
             ):
                 search_states = list(x for x in self._search_states.items() if x[1].best_config)
                 search_states.sort(key=lambda x: x[1].best_loss)
-
-                def estimator_from_state(state):
-                    return state.learner_class(
-                        task=self._state.task,
-                        n_jobs=self._state.n_jobs,
-                        **AutoMLState.sanitize(state.best_config),
-                    )
-
                 estimators = [
-                    (name, estimator_from_state(state))
-                    for i, (name, state) in enumerate(search_states)
-                    if i < 2 or state.best_loss < 4 * self._selected.best_loss
+                    (
+                        x[0],
+                        x[1].learner_class(
+                            task=self._state.task,
+                            n_jobs=self._state.n_jobs,
+                            **AutoMLState.sanitize(x[1].best_config),
+                        ),
+                    )
+                    for x in search_states[:2]
+                ]
+                estimators += [
+                    (
+                        x[0],
+                        x[1].learner_class(
+                            task=self._state.task,
+                            n_jobs=self._state.n_jobs,
+                            **AutoMLState.sanitize(x[1].best_config),
+                        ),
+                    )
+                    for x in search_states[2:]
+                    if x[1].best_loss < 4 * self._selected.best_loss
                 ]
                 logger.info([(estimator[0], estimator[1].params) for estimator in estimators])
             if len(estimators) > 1:
@@ -4093,9 +4107,15 @@ class AutoML(BaseEstimator):
                     else max(1, int(n_cpus / 2 / self._state.n_jobs))
                     # the total degree of parallelization = parallelization degree per estimator * parallelization degree of ensemble
                 )
-                options = self._ensemble if isinstance(self._ensemble, dict) else {}
-                passthrough = options.get("passthrough", True)
-                ensemble_n_jobs = options.get("n_jobs", ensemble_n_jobs)
+                if isinstance(self._ensemble, dict):
+                    # Use the fitted winner if retained. After full retraining, None selects
+                    # scikit-learn's LogisticRegression for classification or RidgeCV for regression.
+                    final_estimator = self._ensemble.get("final_estimator", self._trained_estimator)
+                    passthrough = self._ensemble.get("passthrough", True)
+                    ensemble_n_jobs = self._ensemble.get("n_jobs", ensemble_n_jobs)
+                else:
+                    final_estimator = self._trained_estimator
+                    passthrough = True
 
                 # sklearn's stacking clones its members and fits them without fit kwargs: carry each one's own
                 # GPU request along (fit_kwargs_by_estimator wins over the global setting, as in the search)
@@ -4104,15 +4124,9 @@ class AutoML(BaseEstimator):
                     return kwargs.get("gpu_per_trial")
 
                 estimators = [(name, with_gpu_request(est, gpu_request(name))) for name, est in estimators]
-                if "final_estimator" in options:
-                    # A user-supplied estimator gets the global GPU request.
-                    final_estimator = with_gpu_request(options["final_estimator"], gpu_request(None))
-                else:
-                    # Full retraining can discard the fitted winner. Stacking only needs its configuration.
-                    final_estimator = self._trained_estimator
-                    if final_estimator is None:
-                        final_estimator = estimator_from_state(self._selected)
-                    final_estimator = with_gpu_request(final_estimator, gpu_request(self._best_estimator))
+                # a user-supplied final_estimator is not one of the searched learners: it gets the global request
+                final_name = self._best_estimator if final_estimator is self._trained_estimator else None
+                final_estimator = with_gpu_request(final_estimator, gpu_request(final_name))
                 stacker = Stacker(
                     estimators,
                     final_estimator,
