@@ -1406,6 +1406,10 @@ class TransformersEstimator(BaseEstimator):
     def _preprocess_data(self, X, y):
         from datasets import Dataset
 
+        # X and y are matched by position, but the code below joins them on their index
+        X = X.reset_index(drop=True)
+        if isinstance(y, Series):
+            y = y.reset_index(drop=True)
         processed_X, processed_y_df = self._tokenize_text(X=X, y=y, **self._kwargs)
         # convert y from pd.DataFrame back to pd.Series
         processed_y = processed_y_df.iloc[:, 0]
