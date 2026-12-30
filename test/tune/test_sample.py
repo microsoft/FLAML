@@ -1,6 +1,7 @@
 from collections import Counter
 
 import numpy as np
+import pytest
 
 from flaml.tune import choice
 from flaml.tune.sample import (
@@ -19,6 +20,39 @@ from flaml.tune.sample import (
     randn,
     uniform,
 )
+
+
+@pytest.mark.parametrize("factory", [randint, lograndint])
+def test_integer_validation_excludes_upper_bound(factory):
+    domain = factory(2, 8)
+    assert domain.is_valid(2)
+    assert domain.is_valid(7)
+    assert not domain.is_valid(8)
+
+
+@pytest.mark.parametrize("factory", [qrandint, qlograndint])
+def test_quantized_integer_validation_uses_inclusive_grid(factory):
+    domain = factory(2, 8, 2)
+    assert domain.is_valid(2)
+    assert domain.is_valid(8)
+    assert not domain.is_valid(3)
+    assert not domain.is_valid(10)
+
+
+@pytest.mark.parametrize("factory", [qrandint, qlograndint])
+def test_integer_validation_accepts_large_sample_with_numpy_step(factory):
+    domain = factory(2**64, 2**64, np.int64(2**62))
+    assert domain.is_valid(domain.sample(random_state=0))
+
+
+def test_integer_validation_preserves_custom_sampler_upper_bound():
+    class InclusiveSampler(Integer._Uniform):
+        def sample(self, domain, spec=None, size=1, random_state=None):
+            return domain.upper
+
+    domain = Integer(2, 8)
+    domain.set_sampler(InclusiveSampler())
+    assert domain.is_valid(domain.sample())
 
 
 def test_sampler():

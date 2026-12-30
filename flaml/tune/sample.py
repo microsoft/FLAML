@@ -383,6 +383,13 @@ class Integer(Domain):
         return new
 
     def is_valid(self, value: int):
+        sampler = self.get_sampler()
+        # Only the built-in samplers define the exclusive bound and quantized grid.
+        builtins = (Integer._Uniform, Integer._LogUniform)
+        if type(sampler) in builtins:
+            return self.lower <= value < self.upper
+        if isinstance(sampler, Quantized) and type(sampler.get_sampler()) in builtins:
+            return self.lower <= value <= self.upper and value % int(sampler.q) == 0
         return self.lower <= value <= self.upper
 
     @property
