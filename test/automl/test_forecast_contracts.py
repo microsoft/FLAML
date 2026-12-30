@@ -7,6 +7,7 @@ import pandas as pd
 import pytest
 from sklearn.dummy import DummyRegressor
 from sklearn.ensemble import RandomForestRegressor
+from sklearn.metrics import accuracy_score, mean_absolute_error, r2_score
 
 from flaml import AutoML
 from flaml.automl.model import RandomForestEstimator
@@ -1250,6 +1251,29 @@ def test_reused_automl_object_keeps_an_added_learner(add_after_first_fit):
         automl.add_learner("rf", MyForest)
     automl.fit(X, X[:, 0])
     assert isinstance(automl.model, MyForest)
+
+
+@pytest.mark.parametrize("estimator", ["arima", "holt-winters", "rf"])
+def test_forecast_score_accepts_a_metric(estimator):
+    X = pd.DataFrame({"date": pd.date_range("2026-01-01", periods=60)})
+    y = pd.Series(np.arange(60) + 5 * np.sin(np.arange(60)), name="sales")
+    automl = AutoML(max_iter=1, verbose=0, mlflow_logging=False)
+    automl.fit(X[:50], y[:50], task="ts_forecast", period=10, estimator_list=[estimator], eval_method="holdout")
+    predictions = automl.predict(X[50:])
+    assert automl.score(X[50:], y[50:], metric="mae") == pytest.approx(mean_absolute_error(y[50:], predictions))
+    assert automl.score(X[50:], y[50:]) == pytest.approx(r2_score(y[50:], predictions))
+
+
+@pytest.mark.parametrize("labels", [(0, 1), ("low", "high")])
+def test_forecast_score_of_classes_is_accuracy(labels):
+    promo = np.random.default_rng(0).integers(0, 2, 80)
+    X = pd.DataFrame({"date": pd.date_range("2026-01-01", periods=80), "promo": promo})
+    y = pd.Series(np.where(np.arange(80) % 7 == 0, 1 - promo, promo), name="sales").map(dict(enumerate(labels)))
+    automl = AutoML(max_iter=1, verbose=0, mlflow_logging=False)
+    automl.fit(
+        X[:70], y[:70], task="ts_forecast_classification", period=10, estimator_list=["rf"], eval_method="holdout"
+    )
+    assert automl.score(X[70:], y[70:]) == pytest.approx(accuracy_score(y[70:], automl.predict(X[70:])))
 
 
 def test_holt_winters_uses_the_seasonal_period_it_searches():
