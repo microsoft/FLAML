@@ -102,3 +102,112 @@ def test_offline_automl_fit_and_predict_with_local_checkpoint(tmp_path, task, nu
             assert set(predictions) <= {0, 1}
     finally:
         torch.set_num_threads(previous_threads)
+
+
+@pytest.mark.parametrize("index", [[2, 1, 0], [5, 6, 7], [0, 0, 1]])
+@pytest.mark.parametrize("task", ["seq-regression", "seq-classification", "summarization", "token-classification"])
+def test_texts_and_targets_are_matched_by_position(tmp_path, task, index):
+    from types import SimpleNamespace
+
+    import pandas as pd
+    from transformers import BertTokenizerFast
+
+    from flaml.automl.model import TransformersEstimator
+    from flaml.automl.task.factory import task_factory
+
+    create_local_checkpoint(tmp_path, 1)
+    tokenizer = BertTokenizerFast.from_pretrained(tmp_path, model_input_names=["input_ids", "attention_mask"])
+    if task == "token-classification":
+        X = pd.DataFrame({"tokens": [["hello"], ["good", "world"], ["bad", "world", "example"]]})
+        y = pd.Series([[0], [0, 1], [0, 1, 1]], name="target")
+    else:
+        X = pd.DataFrame({"text": ["hello", "good world", "bad world example"]}, dtype="string")
+        targets = {
+            "seq-regression": [0.1, 0.2, 0.3],
+            "seq-classification": [0, 1, 2],
+            "summarization": ["hello", "good", "bad"],
+        }
+        y = pd.Series(targets[task], name="target")
+
+    class Estimator(TransformersEstimator):
+        def __init__(self):
+            self._task = task_factory(task)
+            self._kwargs = {}
+            self._training_args = SimpleNamespace(
+                max_seq_length=16, pad_to_max_length=False, label_all_tokens=False, label_list=["O", "B-PER"]
+            )
+
+    Estimator.tokenizer = tokenizer
+    expected = Estimator()._preprocess_data(X, y)[0].to_list()
+    assert len(expected) == 3
+
+    # The same rows, but the index of the targets or of both is different
+    y_reindexed = y.set_axis(index)
+    assert Estimator()._preprocess_data(X, y_reindexed)[0].to_list() == expected
+    assert Estimator()._preprocess_data(X.set_axis(index), y_reindexed)[0].to_list() == expected
+    assert y_reindexed.index.to_list() == index
+
+
+def test_offline_automl_validation_targets_with_another_index(tmp_path):
+    import pandas as pd
+
+    from flaml import AutoML
+
+    previous_threads = torch.get_num_threads()
+    torch.set_num_threads(1)
+    try:
+        checkpoint = tmp_path / "checkpoint"
+        checkpoint.mkdir()
+        create_local_checkpoint(checkpoint, 1)
+        X = pd.DataFrame({"text": ["hello world", "good example", "bad example", "hello example"] * 3})
+        y = pd.Series([0.0, 0.3, 0.6, 1.0] * 3, name="target")
+        seen = []
+
+        def metric(X_test, y_test, estimator, labels, X_train, y_train, *args, **kwargs):
+            seen.append(list(y_test))
+            return 0.0, {"loss": 0.0}
+
+        automl = AutoML()
+        automl.fit(
+            X.iloc[:8],
+            y.iloc[:8],
+            X_val=X.iloc[8:].reset_index(drop=True),
+            y_val=y.iloc[8:].set_axis([3, 2, 1, 0]),
+            task="seq-regression",
+            metric=metric,
+            estimator_list=["transformer"],
+            max_iter=2,
+            time_budget=30,
+            n_jobs=1,
+            verbose=0,
+            mlflow_logging=False,
+            retrain_full=False,
+            featurization="off",
+            custom_hp={
+                "transformer": {
+                    "global_max_steps": {"domain": 2, "init_value": 2},
+                    "num_train_epochs": {"domain": 1, "init_value": 1},
+                    "per_device_train_batch_size": {"domain": 4, "init_value": 4},
+                }
+            },
+            fit_kwargs_by_estimator={
+                "transformer": {
+                    "model_path": str(checkpoint),
+                    "output_dir": str(tmp_path / "training"),
+                    "fp16": False,
+                    "max_seq_length": 16,
+                    "report_to": [],
+                    "disable_tqdm": True,
+                    "logging_steps": 1,
+                    "eval_steps": 1,
+                    "save_steps": 1,
+                }
+            },
+            gpu_per_trial=0,
+        )
+        assert automl.model is not None
+        # The metric is called during training and once more after it
+        assert len(seen) > 1
+        assert all(values == [0.0, 0.3, 0.6, 1.0] for values in seen)
+    finally:
+        torch.set_num_threads(previous_threads)
