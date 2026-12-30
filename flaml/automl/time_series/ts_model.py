@@ -218,16 +218,19 @@ class TimeSeriesEstimator(SKLearnEstimator):
         self.user_regressors = self.X_train.regressors
 
     def score(self, X_val: DataFrame, y_val: Series, **kwargs):
-        from sklearn.metrics import r2_score
+        from sklearn.metrics import accuracy_score, r2_score
 
         from ..ml import metric_loss_score
 
+        # the statistical models pass the other keyword arguments on to their library
+        self._metric = kwargs.pop("metric", None)
         y_pred = self.predict(X_val, **kwargs)
         if isinstance(X_val, TimeSeriesDataset):
             y_val = X_val.test_data[X_val.target_names[0]]
-        self._metric = kwargs.get("metric", None)
         if self._metric:
             return metric_loss_score(self._metric, y_pred, y_val)
+        elif self._task.is_classification():
+            return accuracy_score(y_val, y_pred)
         else:
             return r2_score(y_val, y_pred)
 
