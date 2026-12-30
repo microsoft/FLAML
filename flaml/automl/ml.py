@@ -698,8 +698,8 @@ def multi_class_curves(
             "Pass one column for each class in y_true, in sorted class order."
         )
     y_true_binary = label_binarize(y_true, classes=classes)
-    if len(classes) == 2:
-        # label_binarize returns only the indicator for classes[1] in the binary case.
+    if len(classes) == 2 and y_true_binary.shape[1] == 1:
+        # For binary labels, expand the single indicator for classes[1] unless already one-hot encoded.
         y_true_binary = np.hstack((1 - y_true_binary, y_true_binary))
 
     curve_x, curve_y = {}, {}

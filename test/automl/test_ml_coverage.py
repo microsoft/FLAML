@@ -227,6 +227,19 @@ def test_multi_class_curves_binary(curve_func, as_dataframe):
         np.testing.assert_allclose(y[i], expected_y)
 
 
+@pytest.mark.parametrize("curve_func", [roc_curve, precision_recall_curve])
+def test_multi_class_curves_binary_one_hot(curve_func):
+    labels = np.eye(2, dtype=int)[[0, 1, 1, 0, 1]]
+    probabilities = labels * 0.8 + 0.1
+
+    x, y = multi_class_curves(labels, probabilities, curve_func)
+
+    for i in range(2):
+        expected_x, expected_y, _ = curve_func(labels[:, i], probabilities[:, i])
+        np.testing.assert_allclose(x[i], expected_x)
+        np.testing.assert_allclose(y[i], expected_y)
+
+
 @pytest.mark.parametrize("as_dataframe", [True, False])
 @pytest.mark.parametrize("n_columns", [2, 4])
 def test_multi_class_curves_mismatched_columns(as_dataframe, n_columns):
