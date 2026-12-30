@@ -207,7 +207,8 @@ def _real_kind(value):
 
 
 def _is_missing(value):
-    """Whether there is no value, for one read with ``_scalar``."""
+    """Whether ``value`` is None, masked, or an array holding only None."""
+    value = _scalar(value)
     return value is None or np.ma.is_masked(value) and np.size(value) == 1
 
 
