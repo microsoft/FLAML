@@ -473,8 +473,8 @@ class TimeSeriesTask(Task):
         train_time = pred_time = 0
         total_fold_num = 0
         n = kf.get_n_splits()
-        if self.is_classification() and y_train_all is not None:
-            labels = np.unique(y_train_all)
+        if self.is_classification():
+            labels = np.unique(X_train_all.y_all if y_train_all is None else y_train_all)
         else:
             labels = fit_kwargs.get("label_list")  # pass the label list on to compute the evaluation metric
         ts_data = X_train_all

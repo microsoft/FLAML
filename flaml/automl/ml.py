@@ -346,7 +346,11 @@ def sklearn_metric_loss_score(
 
 
 def get_y_pred(estimator, X, eval_metric, task: Task):
-    if eval_metric in ["roc_auc", "ap", "roc_auc_weighted"] and task.is_binary():
+    # the forecasting task for classes has one name for two and for more classes
+    binary = task.is_binary() or (
+        task.is_ts_forecast() and task.is_classification() and len(getattr(estimator, "classes_", ())) == 2
+    )
+    if eval_metric in ["roc_auc", "ap", "roc_auc_weighted"] and binary:
         y_pred_classes = estimator.predict_proba(X)
         if isinstance(y_pred_classes, (psSeries, psDataFrame)):
             y_pred = y_pred_classes
@@ -457,6 +461,8 @@ def compute_estimator(
             labels = training_labels
             if labels is None:
                 _, labels = len_labels(y_train if y_train_all is None else y_train_all, return_labels=True)
+        elif labels is None and task.is_classification() and isinstance(X_train, TimeSeriesDataset):
+            labels = np.unique(X_train.y_all)  # the few rows of the forecast horizon can lack a class
         val_loss, metric_for_logging, train_time, pred_time = get_val_loss(
             config_dic,
             estimator,
@@ -746,6 +752,10 @@ def get_val_loss(
     preprocessor = getattr(estimator, "_flaml_preprocessor", None)
     if preprocessor is not None:
         X_train = preprocessor.fit_transform(X_train, y_train)
+        label_transformer = getattr(getattr(preprocessor, "transformer_", None), "label_transformer", None)
+        if labels is not None and label_transformer is not None and isinstance(X_train, TimeSeriesDataset):
+            # the preprocessor has encoded the targets, so the labels of the metric have to match
+            labels = label_transformer.transform([label for label in labels if label in label_transformer.classes_])
         if X_val is not None:
             X_val, transform_time = _transform_validation_data(preprocessor, X_val)
             validation_transform_time += transform_time

@@ -637,6 +637,120 @@ def test_nonpositive_forecast_period_is_rejected_before_splitting(period):
         automl.fit(dataframe=frame, label="target", task="ts_forecast", period=period)
 
 
+@pytest.mark.parametrize("featurization", ["off", "auto"])
+@pytest.mark.parametrize("estimator", ["lgbm", "xgboost"])
+@pytest.mark.parametrize("labels", [(0, 1), ("low", "high"), ("a", "b", "c")])
+def test_forecasting_classification_predicts_probabilities(labels, estimator, featurization):
+    level = np.random.default_rng(0).permutation(np.arange(200) % len(labels))
+    X = pd.DataFrame({"date": pd.date_range("2026-01-01", periods=200), "level": level})
+    y = pd.Series(np.array(labels)[level], name="sales")
+    automl = AutoML(max_iter=2, n_jobs=1, verbose=0, mlflow_logging=False, featurization=featurization)
+    settings = {"estimator_list": [estimator], "eval_method": "holdout", "metric": "accuracy"}
+    automl.fit(X[:190], y[:190], task="ts_forecast_classification", period=4, **settings)
+    probabilities = automl.predict_proba(X[190:])
+    assert probabilities.shape == (10, len(labels))
+    np.testing.assert_allclose(probabilities.sum(axis=1), 1, rtol=1e-6)
+    np.testing.assert_array_equal(np.asarray(automl.classes_)[probabilities.argmax(axis=1)], automl.predict(X[190:]))
+    np.testing.assert_allclose(automl.predict_proba(X[190:][::-1]), probabilities[::-1])
+
+
+@pytest.mark.parametrize("metric, one_class", [("roc_auc", False), ("log_loss", False), ("log_loss", True)])
+def test_forecasting_classification_accepts_metrics_of_probabilities(metric, one_class):
+    from sklearn.metrics import log_loss, roc_auc_score
+
+    rng = np.random.default_rng(0)
+    promo = rng.integers(0, 2, 90)
+    X = pd.DataFrame({"date": pd.date_range("2026-01-01", periods=90), "promo": promo})
+    y = pd.Series(np.where(rng.random(90) < 0.2, 1 - promo, promo), name="high_sales")
+    if one_class:  # in the 10 validation rows
+        y[80:] = 1
+    settings = {"task": "ts_forecast_classification", "period": 10, "estimator_list": ["rf"], "metric": metric}
+    automl = AutoML(max_iter=2, verbose=0, mlflow_logging=False)
+    automl.fit(X, y, eval_method="holdout", retrain_full=False, **settings)
+    # without the final fit on all rows, the model has not seen the last 10
+    probabilities = automl.predict_proba(X[80:])
+    if metric == "log_loss":
+        expected = log_loss(y[80:], probabilities, labels=[0, 1])
+    else:
+        expected = 1 - roc_auc_score(y[80:], probabilities[:, 1])
+    assert automl.best_loss == pytest.approx(expected)
+    automl.fit(X, y, eval_method="cv", n_splits=3, **settings)
+    assert np.isfinite(automl.best_loss)
+
+
+@pytest.mark.parametrize("eval_method", ["holdout", "cv"])
+def test_forecasting_classification_log_loss_encodes_labels_like_targets(eval_method):
+    rng = np.random.default_rng(0)
+    promo = rng.integers(0, 2, 90)
+    X = pd.DataFrame({"date": pd.date_range("2026-01-01", periods=90), "promo": promo})
+    y = pd.Series(np.where(rng.random(90) < 0.2, 1 - promo, promo), name="sales")
+    losses = []
+    for target in (y, y.map({0: "high", 1: "low"})):
+        automl = AutoML(max_iter=2, verbose=0, mlflow_logging=False, featurization="auto")
+        settings = {"estimator_list": ["rf"], "metric": "log_loss", "eval_method": eval_method, "n_splits": 3}
+        automl.fit(X, target, task="ts_forecast_classification", period=10, **settings)
+        losses.append(automl.best_loss)
+    assert np.isfinite(losses[0])
+    assert losses[1] == pytest.approx(losses[0])
+
+
+@pytest.mark.parametrize("estimator", ["lgbm", "rf"])
+def test_forecasting_classification_with_one_class_in_training(estimator):
+    X = pd.DataFrame({"date": pd.date_range("2026-01-01", periods=90), "promo": np.arange(90) % 2})
+    y = pd.Series([1] * 80 + [0, 1] * 5, name="high_sales")
+    automl = AutoML(max_iter=2, n_jobs=1, verbose=0, mlflow_logging=False)
+    settings = {"estimator_list": [estimator], "metric": "log_loss", "eval_method": "holdout"}
+    automl.fit(X, y, task="ts_forecast_classification", period=10, retrain_full=False, **settings)
+    assert np.isfinite(automl.best_loss)
+    np.testing.assert_array_equal(automl.predict_proba(X[80:]), np.ones((10, 1)))
+
+
+@pytest.mark.parametrize("labels", [("a", "b", "c"), (0, 1, 2)])
+@pytest.mark.parametrize("training", [(1, 2), (1,)])
+@pytest.mark.parametrize("estimator", ["lgbm", "rf"])
+def test_forecasting_probabilities_have_a_column_for_every_class(estimator, training, labels):
+    # the first class occurs only in the validation rows, so the model does not know it
+    codes = np.array([training[i % len(training)] for i in range(80)] + [0, 1, 2, 1, 2] * 2)
+    X = pd.DataFrame({"date": pd.date_range("2026-01-01", periods=90), "promo": codes})
+    y = pd.Series(np.array(labels)[codes], name="sales")
+    automl = AutoML(max_iter=2, n_jobs=1, verbose=0, mlflow_logging=False, featurization="off")
+    settings = {"estimator_list": [estimator], "metric": "log_loss", "eval_method": "holdout"}
+    automl.fit(X, y, task="ts_forecast_classification", period=10, retrain_full=False, **settings)
+    probabilities = automl.predict_proba(X[80:])
+    assert probabilities.shape == (10, len(automl.classes_))
+    np.testing.assert_allclose(probabilities.sum(axis=1), 1)
+    known = np.isin(automl.classes_, np.array(labels)[list(training)])
+    np.testing.assert_array_equal(probabilities[:, ~known], 0)
+    np.testing.assert_array_equal(automl.classes_[probabilities.argmax(axis=1)], automl.predict(X[80:]))
+
+
+@pytest.mark.parametrize("estimator", ["lgbm", "rf"])
+def test_forecasting_probabilities_with_autofe_match_the_classes(estimator):
+    codes = np.random.default_rng(0).integers(0, 3, 90)
+    X = pd.DataFrame({"date": pd.date_range("2026-01-01", periods=90), "promo": codes})
+    y = pd.Series(np.array(["a", "b", "c"])[codes], name="sales")
+    automl = AutoML(max_iter=2, n_jobs=1, verbose=0, mlflow_logging=False, featurization="auto")
+    settings = {"estimator_list": [estimator], "metric": "log_loss", "eval_method": "holdout"}
+    automl.fit(X[:80], y[:80], task="ts_forecast_classification", period=10, **settings)
+    for model in (automl, automl.automl_pipeline):
+        probabilities = model.predict_proba(X[80:])
+        assert probabilities.shape == (10, 3)
+        assert probabilities.sum() == pytest.approx(10)
+        best = np.asarray(model.classes_)[np.asarray(probabilities).argmax(axis=1)]
+        np.testing.assert_array_equal(best, model.predict(X[80:]))
+
+
+@pytest.mark.parametrize("metric", ["log_loss", "roc_auc"])
+def test_forecasting_probabilities_of_short_series_with_cross_validation(metric):
+    # the first folds have too few rows to train the models of the later steps
+    promo = np.random.default_rng(0).permutation(np.arange(50) % 2)
+    X = pd.DataFrame({"date": pd.date_range("2026-01-01", periods=50), "promo": promo})
+    automl = AutoML(max_iter=2, n_jobs=1, verbose=0, mlflow_logging=False)
+    settings = {"estimator_list": ["rf"], "metric": metric, "eval_method": "cv", "n_splits": 5}
+    automl.fit(X, pd.Series(promo, name="sales"), task="ts_forecast_classification", period=7, **settings)
+    assert np.isfinite(automl.best_loss)
+
+
 @pytest.mark.parametrize("missing_partition", [False, True])
 def test_empty_forecast_validation_does_not_predict_or_divide_by_zero(missing_partition):
     from flaml.automl.ml import get_val_loss

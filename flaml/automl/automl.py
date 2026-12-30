@@ -1206,7 +1206,7 @@ class AutoML(BaseEstimator):
         # A failed task change can leave the previous classifier installed.
         # Keep its retained native class axis aligned until the model is replaced.
         if (
-            self._state.task.name in ("classification", "binary", "multiclass")
+            self._state.task.name in ("classification", "binary", "multiclass", "ts_forecast_classification")
             or getattr(self, "_classes", None) is not None
         ) and _is_probability_output(estimator, pred_kwargs):
             # Match the estimator's encoded or native labels to the full class set.
