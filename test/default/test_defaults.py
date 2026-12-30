@@ -428,8 +428,9 @@ def test_xgboost_classes_are_the_original_labels(labels):
     y = pd.Series(np.array(labels)[(X["x0"] * len(labels)).astype(int)])
     classifier = XGBClassifier(n_estimators=5)
     # a second fit must not check the encoded labels against the classes of the first one
-    classifier.fit(X, pd.Series(np.array(["p", "q"])[(X["x1"] > 0.5).astype(int)]))
-    assert classifier.classes_.tolist() == ["p", "q"]
+    first_labels = ["p", "q", "r"][: len(labels)]
+    classifier.fit(X, pd.Series(np.array(first_labels)[(X["x1"] * len(labels)).astype(int)]))
+    assert classifier.classes_.tolist() == first_labels
     classifier.fit(X, y)
     for fitted in (classifier, pickle.loads(pickle.dumps(classifier))):
         assert fitted.classes_.tolist() == labels
