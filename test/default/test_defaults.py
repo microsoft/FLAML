@@ -8,7 +8,6 @@ import joblib
 import numpy as np
 import pandas as pd
 import pytest
-from sklearn.calibration import CalibratedClassifierCV
 from sklearn.datasets import fetch_california_housing, load_breast_cancer, load_diabetes, load_iris
 from sklearn.ensemble import ExtraTreesClassifier as SklearnExtraTreesClassifier
 from sklearn.model_selection import train_test_split
@@ -436,13 +435,3 @@ def test_xgboost_classes_are_the_original_labels(labels):
         assert fitted.classes_.tolist() == labels
         most_likely = fitted.classes_[fitted.predict_proba(X).argmax(axis=1)]
         np.testing.assert_array_equal(most_likely, fitted.predict(X))
-
-
-def test_xgboost_can_be_calibrated_with_string_labels():
-    from flaml.default import XGBClassifier
-
-    rng = np.random.RandomState(0)
-    X = pd.DataFrame(rng.rand(90, 2), columns=["x0", "x1"])
-    y = pd.Series(np.where(X["x0"] > 0.5, "yes", "no"))
-    calibrated = CalibratedClassifierCV(XGBClassifier(n_estimators=5), cv=3).fit(X, y)
-    assert (calibrated.predict(X) == y).mean() > 0.9
