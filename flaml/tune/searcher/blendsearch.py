@@ -414,9 +414,12 @@ class BlendSearch(Searcher):
                         seed=self._gs_seed,
                         sampler=self._gs._sampler,
                     )
+                    self._gs.space = config
                 else:
                     self._gs.set_search_properties(metric, mode, config)
-                self._gs.space = config
+                    if not (callable(getattr(self._gs, "_space", None)) and hasattr(self._gs, "space")):
+                        # a custom function that has a space keeps it, as in __init__
+                        self._gs.space = config
             self._init_search()
         else:
             if metric_changed or mode_changed:

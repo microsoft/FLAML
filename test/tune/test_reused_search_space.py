@@ -242,7 +242,8 @@ def test_custom_function_samples_from_the_ordered_choices(function, space_of_sea
         assert ["a" in choice for choice in space["m"].categories] == [True, False]
 
 
-def test_custom_function_over_a_separate_space_keeps_that_space():
+@pytest.mark.parametrize("set_space_later", [False, True])
+def test_custom_function_over_a_separate_space_keeps_that_space(set_space_later):
     pytest.importorskip("optuna")
     from functools import partial
 
@@ -262,13 +263,12 @@ def test_custom_function_over_a_separate_space_keeps_that_space():
     space, other = make_space(), make_space()
     global_search = OptunaSearch(space=partial(define_by_run_func, space=other), metric="loss", mode="min", seed=1)
     global_search.space = other
-    alg = BlendSearch(
-        metric="loss",
-        mode="min",
-        space=space,
-        cat_hp_cost={"m": [{}, {}, [2, 1]]},
-        global_search_alg=global_search,
-    )
+    kwargs = {"cat_hp_cost": {"m": [{}, {}, [2, 1]]}, "global_search_alg": global_search}
+    if set_space_later:
+        alg = BlendSearch(**kwargs)
+        alg.set_search_properties(metric="loss", mode="min", config=space)
+    else:
+        alg = BlendSearch(metric="loss", mode="min", space=space, **kwargs)
     # the function samples from the other space, so the samples have to be decoded with it
     assert global_search.space is other
     tags = set()
