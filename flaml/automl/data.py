@@ -212,7 +212,7 @@ def get_output_from_log(filename, time_budget):
             time_used = record.wall_clock_time
             val_loss = record.validation_loss
             config = record.config
-            learner = record.learner
+            learner = record.learner.split("_")[0]
             sample_size = record.sample_size
             metric = record.logged_metric
 
@@ -1877,6 +1877,38 @@ def _numeric_conversion_loses_precision(source, parsed):
     )
 
 
+_DATETIME_CHUNK = 8192
+
+
+def _datetime_parse_cannot_reach(values, required):
+    if len(values) <= 2 * _DATETIME_CHUNK or not (
+        pd.api.types.is_object_dtype(values.dtype) or pd.api.types.is_string_dtype(values.dtype)
+    ):
+        return False
+    try:
+        from pandas.core.tools.datetimes import _guess_datetime_format_for_array
+
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            fmt = _guess_datetime_format_for_array(np.asarray(values, dtype=object)) or "mixed"
+        notnull = values.notna().to_numpy()
+        remaining = int(notnull.sum())
+        parsed = 0
+        for start in range(0, len(values), _DATETIME_CHUNK):
+            chunk = slice(start, start + _DATETIME_CHUNK)
+            parsed += int(pd.to_datetime(values.iloc[chunk], format=fmt, errors="coerce").notna().sum())
+            remaining -= int(notnull[chunk].sum())
+            if parsed + remaining < required:
+                for w in caught:
+                    warnings.warn_explicit(w.message, w.category, w.filename, w.lineno)
+                return True
+            if parsed >= required:
+                return False
+    except Exception:
+        pass
+    return False
+
+
 def _has_datetime_hint(values):
     values = values.dropna()
     strings = values[values.map(lambda value: isinstance(value, str))]
@@ -2444,7 +2476,8 @@ def auto_convert_dtypes_pandas(
             if n_full_nonnull > 0 and (
                 n_inf_nonnull > 0 and _has_datetime_hint(inf_cleaned) or sampled and _has_datetime_hint(full_cleaned)
             ):
-                datetime_full = pd.to_datetime(full_cleaned, errors="coerce")
+                if not _datetime_parse_cannot_reach(full_cleaned, n_full_nonnull * convert_threshold):
+                    datetime_full = pd.to_datetime(full_cleaned, errors="coerce")
         except (TypeError, ValueError):
             datetime_full = None
 
