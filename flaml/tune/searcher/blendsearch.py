@@ -56,6 +56,8 @@ class BlendSearch(Searcher):
     _reward_only_trial = None
     # metric constraints already warned about as missing from a result
     _unreported_metric_constraints = frozenset()
+    # whether a trial that started from the low-cost config violated the metric constraints
+    _low_cost_start_infeasible = False
 
     def __init__(
         self,
@@ -459,6 +461,8 @@ class BlendSearch(Searcher):
         self._init_used = self._ls.init_config is None
         self._trial_proposed_by = {}  # trial_id: str -> thread_id: int
         self._trial_signatures = {}
+        self._low_cost_trials = set()  # running trials that start from the low-cost config
+        self._low_cost_start_infeasible = False
         self._ls_bound_min = normalize(
             self._ls.init_config.copy(),
             self._ls.space,
@@ -654,6 +658,18 @@ class BlendSearch(Searcher):
                     # found a feasible point
                     self._metric_constraint_penalty = [1 for _ in self._metric_constraints]
                 self._metric_constraint_satisfied = True
+        low_cost_trials = getattr(self, "_low_cost_trials", set())
+        if trial_id in low_cost_trials:
+            low_cost_trials.remove(trial_id)
+            if self._gs is None and not metric_constraint_satisfied:
+                # without a global search, restarts are random steps from the low-cost config:
+                # let them go further, and try other unordered choices, see _low_cost_start
+                self._low_cost_start_infeasible = True
+                self._expand_admissible_region(
+                    self._ls_bound_min,
+                    self._ls_bound_max,
+                    self._subspace.get(trial_id, self._ls.space),
+                )
         thread_id = self._trial_proposed_by.get(trial_id)
         if thread_id in self._search_thread_pool:
             self._search_thread_pool[thread_id].on_trial_complete(trial_id, result, error)
@@ -701,9 +717,8 @@ class BlendSearch(Searcher):
                         # self._gs.add_evaluated_point(converted, objective)
                 elif (
                     metric_constraint_satisfied
-                    # without a global search, new start points are random steps from the low-cost config,
-                    # which keep its unordered choices. If the space has nothing else, only a local search
-                    # can move away from an infeasible start point, so it starts from the penalized result.
+                    # without a global search, a space of only unordered choices has no random steps:
+                    # start a local search from the penalized result of an infeasible start point.
                     # In other spaces it could get stuck where every point nearby is equally bad.
                     or (
                         self._gs is None
@@ -1006,13 +1021,18 @@ class BlendSearch(Searcher):
                 init_config = self._points_to_evaluate.pop(0)
                 if self._evaluated_rewards:
                     reward = self._evaluated_rewards.pop(0)
+                from_low_cost = False
             else:
                 init_config = self._ls.init_config
+                from_low_cost = True
             if self._allow_empty_config and not init_config and not needs_new_start:
                 assert reward is None, "Empty config can't have reward."
                 self._empty_config_suggested = True
                 return init_config
-            config, space = self._ls.complete_config(init_config, self._ls_bound_min, self._ls_bound_max)
+            if from_low_cost:
+                config, space = self._low_cost_start()
+            else:
+                config, space = self._ls.complete_config(init_config, self._ls_bound_min, self._ls_bound_max)
             config_signature = self._ls.config_signature(config, space)
             if reward is None:
                 result = self._result.get(config_signature)
@@ -1027,6 +1047,8 @@ class BlendSearch(Searcher):
                 else:  # running but no result yet
                     return
             self._init_used = True
+            if from_low_cost:
+                self.__dict__.setdefault("_low_cost_trials", set()).add(trial_id)  # not in old checkpoints
             self._trial_proposed_by[trial_id] = 0
             self._search_thread_pool[0].running += 1
             self._subspace[trial_id] = space
@@ -1041,6 +1063,27 @@ class BlendSearch(Searcher):
                 choice_thread = self._search_thread_pool[self._trial_proposed_by[trial_id]]
                 config[INCUMBENT_RESULT] = choice_thread.best_result
         return config
+
+    def _low_cost_start(self) -> Tuple[Dict, Dict]:
+        """Get a start point from the low-cost config.
+
+        The first one is the low-cost config, the next ones are random steps from it. These steps keep the
+        unordered choices, so if a start point violated the metric constraints, the choices are sampled.
+        """
+        init_config = self._ls.init_config
+        config, space = self._ls.complete_config(init_config, self._ls_bound_min, self._ls_bound_max)
+        if self._low_cost_start_infeasible:
+            unordered = {
+                key
+                for key, value in init_config.items()
+                # a list holds the low-cost config of each choice
+                if getattr(self._ls.space.get(key), "ordered", True) is False and not isinstance(value, list)
+            }
+            if unordered:
+                config, space = self._ls.complete_config(
+                    {key: value for key, value in config.items() if key not in unordered}
+                )
+        return config, space
 
     def _has_run_trials(self):
         """Whether a trial is pending or has a result, not counting configs rejected by config_constraints.

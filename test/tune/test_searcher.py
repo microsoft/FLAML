@@ -4,6 +4,9 @@ from time import sleep
 import numpy as np
 import pytest
 
+from flaml import tune
+from flaml.tune.searcher.blendsearch import CFO
+
 try:
     from ray import __version__ as ray_version
 
@@ -467,3 +470,62 @@ def test_optuna_points_to_evaluate_with_dict_choice():
 
 if __name__ == "__main__":
     test_unresolved_search_space(None)
+
+
+def _feasible_trials_of_cfo(space, low_cost_partial_config, evaluate, seed):
+    np.random.seed(seed)
+    searcher = CFO(
+        metric="loss",
+        mode="min",
+        space=space,
+        low_cost_partial_config=low_cost_partial_config,
+        metric_constraints=[("violation", "<=", 0.5)],
+        seed=seed,
+    )
+    feasible = 0
+    for i in range(40):
+        config = searcher.suggest(f"trial_{i}")
+        if config is not None:
+            loss, violation = evaluate(config)
+            searcher.on_trial_complete(
+                f"trial_{i}",
+                {"loss": loss, "violation": violation, "config": config, "time_total_s": 1},
+            )
+            feasible += violation <= 0.5
+    return feasible
+
+
+@pytest.mark.parametrize("seed", range(5))
+@pytest.mark.parametrize(
+    "space,low_cost_partial_config,evaluate",
+    [
+        (
+            {"algo": tune.choice(["a", "b", "c"]), "x": tune.uniform(0, 1)},
+            {"algo": "a", "x": 0.0},
+            lambda config: (config["x"], float(config["algo"] == "a")),
+        ),
+        (
+            {"algo": tune.choice(["a", "b", "c"]), "x": tune.uniform(0, 1)},
+            {"algo": "a", "x": 0.0},
+            lambda config: (config["x"], 1 - config["x"]),
+        ),
+    ],
+    ids=["choice", "number"],
+)
+def test_cfo_leaves_infeasible_low_cost_config(space, low_cost_partial_config, evaluate, seed):
+    assert _feasible_trials_of_cfo(space, low_cost_partial_config, evaluate, seed) > 0
+
+
+def test_cfo_keeps_choice_of_feasible_low_cost_config():
+    searcher = CFO(
+        metric="loss",
+        mode="min",
+        space={"algo": tune.choice(["a", "b", "c"]), "x": tune.uniform(0, 1)},
+        low_cost_partial_config={"algo": "a", "x": 0.0},
+        metric_constraints=[("violation", "<=", 0.5)],
+        seed=1,
+    )
+    config = searcher.suggest("trial_0")
+    searcher.on_trial_complete("trial_0", {"loss": 1.0, "violation": 0.0, "config": config, "time_total_s": 1})
+    assert not searcher._low_cost_start_infeasible
+    assert [searcher._low_cost_start()[0]["algo"] for _ in range(5)] == ["a"] * 5
