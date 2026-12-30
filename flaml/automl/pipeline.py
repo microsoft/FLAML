@@ -129,7 +129,9 @@ class _TaskPreprocessor(TransformerMixin, BaseEstimator):
                 if self.preserve_features and task.is_classification():
                     self._target_classes = set(np.unique(labels.iloc[:, 0]))
             features[task.time_col] = pd.to_datetime(features[task.time_col])
-            self.transformer_ = DataTransformerTS(task.time_col, task.target_names, time_idx=time_idx)
+            self.transformer_ = DataTransformerTS(
+                task.time_col, task.target_names, time_idx=time_idx, classification=task.is_classification()
+            )
             transformed = self.transformer_.fit_transform(
                 features,
                 labels,
