@@ -705,6 +705,41 @@ def test_forecasting_classification_with_one_class_in_training(estimator):
     np.testing.assert_array_equal(automl.predict_proba(X[80:]), np.ones((10, 1)))
 
 
+@pytest.mark.parametrize("labels", [("a", "b", "c"), (0, 1, 2)])
+@pytest.mark.parametrize("training", [(1, 2), (1,)])
+@pytest.mark.parametrize("estimator", ["lgbm", "rf"])
+def test_forecasting_probabilities_have_a_column_for_every_class(estimator, training, labels):
+    # the first class occurs only in the validation rows, so the model does not know it
+    codes = np.array([training[i % len(training)] for i in range(80)] + [0, 1, 2, 1, 2] * 2)
+    X = pd.DataFrame({"date": pd.date_range("2026-01-01", periods=90), "promo": codes})
+    y = pd.Series(np.array(labels)[codes], name="sales")
+    automl = AutoML(max_iter=2, n_jobs=1, verbose=0, mlflow_logging=False, featurization="off")
+    settings = {"estimator_list": [estimator], "metric": "log_loss", "eval_method": "holdout"}
+    automl.fit(X, y, task="ts_forecast_classification", period=10, retrain_full=False, **settings)
+    probabilities = automl.predict_proba(X[80:])
+    assert probabilities.shape == (10, len(automl.classes_))
+    np.testing.assert_allclose(probabilities.sum(axis=1), 1)
+    known = np.isin(automl.classes_, np.array(labels)[list(training)])
+    np.testing.assert_array_equal(probabilities[:, ~known], 0)
+    np.testing.assert_array_equal(automl.classes_[probabilities.argmax(axis=1)], automl.predict(X[80:]))
+
+
+@pytest.mark.parametrize("estimator", ["lgbm", "rf"])
+def test_forecasting_probabilities_with_autofe_match_the_classes(estimator):
+    codes = np.random.default_rng(0).integers(0, 3, 90)
+    X = pd.DataFrame({"date": pd.date_range("2026-01-01", periods=90), "promo": codes})
+    y = pd.Series(np.array(["a", "b", "c"])[codes], name="sales")
+    automl = AutoML(max_iter=2, n_jobs=1, verbose=0, mlflow_logging=False, featurization="auto")
+    settings = {"estimator_list": [estimator], "metric": "log_loss", "eval_method": "holdout"}
+    automl.fit(X[:80], y[:80], task="ts_forecast_classification", period=10, **settings)
+    for model in (automl, automl.automl_pipeline):
+        probabilities = model.predict_proba(X[80:])
+        assert probabilities.shape == (10, 3)
+        assert probabilities.sum() == pytest.approx(10)
+        best = np.asarray(model.classes_)[np.asarray(probabilities).argmax(axis=1)]
+        np.testing.assert_array_equal(best, model.predict(X[80:]))
+
+
 @pytest.mark.parametrize("missing_partition", [False, True])
 def test_empty_forecast_validation_does_not_predict_or_divide_by_zero(missing_partition):
     from flaml.automl.ml import get_val_loss
