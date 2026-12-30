@@ -6,7 +6,7 @@ from sklearn.datasets import make_classification
 from sklearn.metrics import log_loss
 
 from flaml import AutoML, tune
-from flaml.automl.model import LGBMEstimator, XGBoostSklearnEstimator
+from flaml.automl.model import LGBMEstimator, XGBoostResourceLimit, XGBoostSklearnEstimator
 from flaml.automl.training_log import training_log_reader
 
 MANY = 5000  # far more trees than fit into the time limit
@@ -244,3 +244,48 @@ def test_learner_without_callbacks(base):
     estimator = NoCallbacks(task="binary", n_estimators=3, max_leaves=4)
     estimator.fit(X, y)
     assert n_trees(estimator) == 3
+
+
+@pytest.mark.parametrize("limited", [False, True])
+def test_xgboost_counts_the_trees_that_predict(limited):
+    xgboost = pytest.importorskip("xgboost", minversion="2.0")
+
+    class ThreeIterations(XGBoostResourceLimit):
+        def check_resource_limits(self, current_time, current_iteration, mllib):
+            return current_iteration < 2
+
+    class Limited(XGBoostSklearnEstimator):
+        def _callbacks(self, start_time, deadline, free_mem_ratio):
+            if limited:
+                return [ThreeIterations(start_time, deadline, free_mem_ratio)]
+            return super()._callbacks(start_time, deadline, free_mem_ratio)
+
+    X, y = make_classification(300, 5, random_state=0)
+    estimator = Limited(task="binary", n_estimators=50, max_leaves=4)
+    # with the wrong labels, the first iteration is the best one
+    estimator.fit(X, y, eval_set=[(X, 1 - y)], callbacks=[xgboost.callback.EarlyStopping(rounds=5)])
+    assert n_trees(estimator) == (3 if limited else 6)
+    assert estimator.trained_iter == 1
+    assert estimator.limited_iter == (1 if limited else None)
+
+
+@pytest.mark.parametrize("limited_folds, expected", [((False, False, False), 4), ((True, False, False), 3)])
+def test_cv_with_xgboost_without_num_boosted_rounds(monkeypatch, limited_folds, expected):
+    xgboost = pytest.importorskip("xgboost", minversion="2.0")
+    monkeypatch.delattr(xgboost.Booster, "num_boosted_rounds")  # as in XGBoost 1.3
+    X, y = make_classification(300, 5, random_state=0)
+    automl = AutoML()
+    automl.add_learner("limited", limit_folds(XGBoostSklearnEstimator, limited_folds))
+    automl.fit(
+        X,
+        y,
+        task="classification",
+        estimator_list=["limited"],
+        custom_hp={"limited": {"n_estimators": {"domain": 4, "init_value": 4}}},
+        eval_method="cv",
+        n_splits=3,
+        max_iter=2,
+        time_budget=-1,
+        verbose=0,
+    )
+    assert len(automl.model.estimator.get_booster().get_dump()) == expected

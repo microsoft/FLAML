@@ -1933,8 +1933,9 @@ class LGBMEstimator(BaseEstimator):
                 self._model.set_params(callbacks=callbacks[:-1])
             else:
                 self._fit(X_train, y_train, callbacks=callbacks, **kwargs)
-            if isinstance(resource_limit, XGBoostResourceLimit):
+            if isinstance(resource_limit, XGBoostResourceLimit) and resource_limit.limited_iter:
                 self.limited_iter = resource_limit.limited_iter
+                self.limited_iter = self.trained_iter  # fewer if the user's early stopping found a better iteration
             best_iteration = (
                 getattr(self._model.get_booster(), "best_iteration", None)
                 if isinstance(self, XGBoostSklearnEstimator)
@@ -1949,11 +1950,18 @@ class LGBMEstimator(BaseEstimator):
 
     @property
     def trained_iter(self):
-        """The number of iterations of the last fit, which a limit or the user's early stopping can reduce."""
+        """The number of iterations that the last fitted model predicts with.
+
+        A limit or the user's early stopping can make it smaller than the planned number.
+        """
+        booster = self._model.get_booster() if hasattr(self._model, "get_booster") else None
+        best_iteration = getattr(booster, "best_iteration", None)
+        if best_iteration is not None:  # XGBoost keeps the later trees, but doesn't predict with them
+            return int(best_iteration) + 1
         if self.limited_iter:
             return self.limited_iter
-        if hasattr(self._model, "get_booster"):
-            return self._model.get_booster().num_boosted_rounds()
+        if hasattr(booster, "num_boosted_rounds"):  # not in XGBoost 1.3
+            return booster.num_boosted_rounds()
         if hasattr(self._model, "booster_"):
             return self._model.booster_.current_iteration()
         return self.params.get(self.ITER_HP, self.DEFAULT_ITER)
