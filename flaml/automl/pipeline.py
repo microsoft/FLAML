@@ -392,7 +392,9 @@ class AutoMLPipeline(Pipeline):
         transformer = getattr(self, "label_transformer_", self.label_transformer)
         first_step = self.steps[0][1]
         task = getattr(first_step, "task_", None) if isinstance(first_step, _TaskPreprocessor) else None
-        if transformer is not None and (task is None or task.name in ("classification", "binary", "multiclass")):
+        if transformer is not None and (
+            task is None or task.name in ("classification", "binary", "multiclass", "ts_forecast_classification")
+        ):
             labels = np.arange(len(transformer.classes_))
         return _align_class_probabilities(probabilities, self._final_estimator, labels, log=log)
 
