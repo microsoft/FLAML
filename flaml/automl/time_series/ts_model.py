@@ -1117,11 +1117,20 @@ class TS_SKLearn(TimeSeriesEstimator):
             pca_features=self.params.get("pca_features", False),
         )
         self._model.fit(X_train[self.regressors], y_train)
+        if self._task.is_classification():
+            self._model.classes_ = np.unique(y_train)
 
         train_time = time.time() - current_time
         return train_time
 
     def predict(self, X, **kwargs):
+        return self._forecast(X, "predict")
+
+    def predict_proba(self, X, **kwargs):
+        assert self._task.is_classification(), "predict_proba() only for classification."
+        return np.asarray(self._forecast(X, "predict_proba"))
+
+    def _forecast(self, X, method):
         X = self.enrich(X)
         if isinstance(X, TimeSeriesDataset):
             data = X
@@ -1146,7 +1155,7 @@ class TS_SKLearn(TimeSeriesEstimator):
             X = X[self.regressors]
             # X = self.transform_X(X)
             X = self._preprocess(X)
-            forecast = self._model.predict(X)
+            forecast = getattr(self._model, method)(X)
             if order is not None:
                 # Restore request positions even when the caller's index has duplicate labels.
                 forecast = forecast.iloc[order.argsort()]

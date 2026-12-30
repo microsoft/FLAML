@@ -118,7 +118,7 @@ class SklearnWrapper:
                 print("[INFO]: Length of data should longer than period + lags.")
         return self
 
-    def predict(self, X, X_train=None, y_train=None):
+    def _forecast(self, X, X_train, y_train, probability):
         if X_train is None:
             X_train = self._X
         if y_train is None:
@@ -129,6 +129,7 @@ class SklearnWrapper:
         Xall = pd.concat([X_train.tail(self.lags), X], ignore_index=True)
         history = y_train.tail(self.lags).tolist()
         predictions = []
+        probabilities = []
         for start in range(0, len(X), self.horizon):
             window = Xall.iloc[start : start + self.lags + 1]
             # make_lag_features shifts the target by one row before using it.
@@ -139,9 +140,26 @@ class SklearnWrapper:
 
             block = [model.predict(features)[0] for model in self.models]
             predictions.extend(block)
+            if probability:
+                probabilities.extend(self._class_probabilities(model, features) for model in self.models)
             history = (history + block)[-self.lags :]
 
-        return pd.Series(predictions[: len(X)], index=X.index, dtype=None if predictions else float)
+        return probabilities[: len(X)] if probability else predictions[: len(X)]
+
+    def _class_probabilities(self, model, features):
+        from flaml.automl.ml import _align_class_probabilities
+
+        # the models of later steps are trained on fewer rows, which can lack one of the classes
+        return _align_class_probabilities(model.predict_proba(features), model, self.classes_)[0]
+
+    def predict(self, X, X_train=None, y_train=None):
+        predictions = self._forecast(X, X_train, y_train, probability=False)
+        return pd.Series(predictions, index=X.index, dtype=None if predictions else float)
+
+    def predict_proba(self, X, X_train=None, y_train=None):
+        """Predict the probability of each class in `classes_`, one row for each row of X."""
+        probabilities = self._forecast(X, X_train, y_train, probability=True)
+        return pd.DataFrame(probabilities, index=X.index, columns=self.classes_, dtype=float)
 
     # TODO: fix
     # @staticmethod
