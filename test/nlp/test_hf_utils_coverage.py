@@ -328,8 +328,8 @@ class TestTokenizeRow:
         tokenize_onedataframe(X, tokenizer, task=task_factory(SUMMARIZATION), prefix_str="summarize: ")
         assert tokenizer.call_args.args == ("summarize: cats", "a long text")
 
-    def test_nlg_decoder_input_ids(self, tokenizer):
-        """Cover line 257: decoder_input_ids for NLG tasks."""
+    def test_nlg_has_no_decoder_input_ids(self, tokenizer):
+        """With the document as decoder input, the model would continue it instead of summarizing it."""
         from flaml.automl.nlp.huggingface.utils import tokenize_row
 
         hf_args = _make_hf_args()
@@ -337,7 +337,7 @@ class TestTokenizeRow:
         result, cols = tokenize_row(
             row, tokenizer, prefix=None, task=SUMMARIZATION, hf_args=hf_args, return_column_name=True
         )
-        assert "decoder_input_ids" in cols
+        assert "decoder_input_ids" not in cols
 
 
 class TestPostprocessPredictionAndTrue:
@@ -457,6 +457,15 @@ class TestPostprocessPredictionAndTrue:
         assert isinstance(result, list)
         assert isinstance(y_true_out, list)
         assert len(result) == 2
+
+    def test_summarization_with_padded_predictions(self):
+        """The trainer pads shorter predictions with -100, which the tokenizer can't decode."""
+        from flaml.automl.nlp.huggingface.utils import postprocess_prediction_and_true
+
+        tokenizer = MagicMock(pad_token_id=0)
+        tokenizer.batch_decode.return_value = ["One.", "Two."]
+        postprocess_prediction_and_true(SUMMARIZATION, np.array([[1, 2], [3, -100]]), tokenizer, _make_hf_args())
+        assert tokenizer.batch_decode.call_args.args[0].tolist() == [[1, 2], [3, 0]]
 
     def test_summarization_without_y_true(self, tokenizer):
         """A locally available sentence tokenizer needs no download."""

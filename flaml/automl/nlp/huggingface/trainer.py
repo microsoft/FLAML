@@ -34,6 +34,9 @@ class TrainerForAuto(Seq2SeqTrainer):
         ignore_keys,
     ):
         if getattr(self, "_is_seq2seq", None):
+            if "labels" in inputs and inputs["labels"] is None:
+                # The data collator adds labels=None to data without labels, and Seq2SeqTrainer would compute a loss.
+                inputs = {key: value for key, value in inputs.items() if key != "labels"}
             return super().prediction_step(model, inputs, prediction_loss_only, ignore_keys)
         else:
             return super(Seq2SeqTrainer, self).prediction_step(model, inputs, prediction_loss_only, ignore_keys)
