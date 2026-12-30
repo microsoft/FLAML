@@ -297,10 +297,10 @@ jobs:
           # this config. Without this, subprocess test code wouldn't
           # be measured.
           COVERAGE_PROCESS_START: ${{ matrix.os == 'ubuntu-latest' && format('{0}/.coveragerc', github.workspace) || '' }}
-          # Timed traceback dumps can crash Python 3.11 on Windows: python/cpython#140815.
-          # Keep normal fatal-error reporting enabled; only disable the unsafe watchdog.
-          PYTEST_FAULTHANDLER_TIMEOUT: ${{ runner.os == 'Windows' && matrix.python-version == '3.11' && '0' || '120' }}
         run: |
+          # faulthandler_timeout shows where a hanging test is stuck. Printing the stacks can crash
+          # Python while other threads run (python/cpython#140815, #158200), so the limit has to be
+          # far above the duration of the slowest test, which is about 10 minutes.
           # -n 2 --dist=loadfile parallelizes tests across 2 worker
           # procs (GitHub-hosted runners have 4 vCPU; 2 workers leaves
           # ~2 cores per worker for lightgbm/xgboost/sklearn internal
@@ -332,7 +332,7 @@ jobs:
           fi
           "${runner[@]}" -m pytest test/ \
             -n 2 --dist=loadfile \
-            -vv --durations=20 -o "faulthandler_timeout=$PYTEST_FAULTHANDLER_TIMEOUT" \
+            -vv --durations=20 -o faulthandler_timeout=1800 \
             --ignore=test/spark \
             --ignore=test/nlp \
             --ignore=test/automl/test_extra_models.py \
