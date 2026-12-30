@@ -1299,3 +1299,24 @@ def test_log_replay_skips_rejected_trials_and_breaks_ties_by_training_size(tmp_p
     assert restored.automl_pipeline is not None
     with pytest.raises(ValueError, match="finite"):
         restored.retrain_from_log(str(log), X_train=X, y_train=y, time_budget=1.5)
+
+
+@pytest.mark.parametrize("featurization", ["off", "auto"])
+@pytest.mark.parametrize("estimator", ["lgbm", "xgboost"])
+@pytest.mark.parametrize("labels", [(-1, 1), (1, 2), (False, True)])
+def test_forecasting_classification_does_not_depend_on_the_label_values(labels, estimator, featurization):
+    promo = np.random.default_rng(0).permutation(np.arange(200) % 2)
+    X = pd.DataFrame({"date": pd.date_range("2026-01-01", periods=200), "promo": promo})
+
+    def forecast(labels):
+        y = pd.Series(np.array(labels)[promo], name="direction")
+        automl = AutoML(max_iter=2, n_jobs=1, verbose=0, mlflow_logging=False, featurization=featurization)
+        settings = {"estimator_list": [estimator], "eval_method": "holdout", "metric": "accuracy"}
+        automl.fit(X[:190], y[:190], task="ts_forecast_classification", period=10, **settings)
+        return np.asarray(automl.predict(X[190:]))
+
+    expected = forecast((0, 1))
+    assert set(expected) == {0, 1}
+    predictions = forecast(labels)
+    assert predictions.dtype == np.array(labels).dtype
+    np.testing.assert_array_equal(predictions, np.array(labels)[expected])
