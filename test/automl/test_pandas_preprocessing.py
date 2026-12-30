@@ -5,7 +5,9 @@ import numpy as np
 import pandas as pd
 import pytest
 
+from flaml import AutoML
 from flaml.automl.data import DataTransformer, concat
+from flaml.automl.task.factory import task_factory
 from flaml.automl.task.generic_task import GenericTask
 
 pytestmark = pytest.mark.filterwarnings("error::DeprecationWarning")
@@ -109,3 +111,34 @@ def test_prepare_data_keeps_weights_aligned_after_shuffle(dataframe, weight_type
         if weight_type == "series":
             assert state.sample_weight_all.index.equals(pd.RangeIndex(6))
     assert labels.index.equals(index)
+
+
+@pytest.mark.parametrize("missing", [False, True])
+def test_timedelta_features_are_used_in_seconds(missing):
+    X = pd.DataFrame(
+        {
+            "wait": pd.to_timedelta([1, 2, 3, 4], unit="h"),
+            "size": [4.0, 3.0, 2.0, 1.0],
+            "kind": ["a", "b", "a", "b"],
+        }
+    )
+    seconds = [3600.0, 7200.0, 10800.0, 14400.0]
+    if missing:
+        X.loc[1, "wait"] = pd.NaT
+        seconds[1] = 10800.0  # the median
+    original = X.copy()
+    transformer = DataTransformer()
+    X_train, _ = transformer.fit_transform(X, pd.Series([0, 1, 0, 1]), task_factory("classification"))
+    assert X_train["wait"].tolist() == seconds
+    assert transformer.transform(X)["wait"].tolist() == seconds
+    pd.testing.assert_frame_equal(X, original)
+
+
+def test_automl_with_timedelta_feature():
+    rng = np.random.RandomState(0)
+    hours = rng.randint(1, 100, 100)
+    X = pd.DataFrame({"wait": pd.to_timedelta(hours, unit="h"), "noise": rng.rand(100)})
+    y = pd.Series((hours > 50).astype(int))
+    automl = AutoML()
+    automl.fit(X, y, task="classification", estimator_list=["lgbm"], max_iter=3, n_jobs=1, verbose=0)
+    assert (automl.predict(X) == y).mean() > 0.9
