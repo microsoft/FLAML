@@ -761,15 +761,15 @@ class BaseEstimator(sklearn.base.ClassifierMixin, sklearn.base.BaseEstimator):
                     sample_weight = kwargs.pop("sample_weight", None)
                     y_pred = _restrict_to_sole_class(self.predict(X_val, **kwargs), self, kwargs)
                     return 1.0 - metric_loss_score(metric or "accuracy", y_pred, y_val, sample_weight=sample_weight)
-                X_val = self._preprocess(X_val)
                 if metric:
+                    # predict() preprocesses the data
                     y_pred = self.predict(X_val, **kwargs)
                     if is_min_metric(metric):
                         return metric_loss_score(metric, y_pred, y_val)
                     else:
                         return 1.0 - metric_loss_score(metric, y_pred, y_val)
                 else:
-                    return self._model.score(X_val, y_val, **kwargs)
+                    return self._model.score(self._preprocess(X_val), y_val, **kwargs)
         else:
             logger.warning("Estimator is not fit yet. Please run fit() before predict().")
             return 0.0
@@ -3010,6 +3010,9 @@ class SGDEstimator(SKLearnEstimator):
         # Models saved by earlier versions have a row normalizer instead of a scaler.
         scaler = self.__dict__.get("scaler", self.__dict__.get("normalizer"))
         if scaler is not None:
+            if issparse(X) and getattr(scaler, "with_mean", False):
+                # The model was trained on dense data. Centering makes the data dense anyway.
+                X = X.toarray()
             X = scaler.transform(X)
         return X
 

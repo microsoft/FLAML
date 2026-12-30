@@ -12,7 +12,7 @@ from pandas import DataFrame
 from sklearn.datasets import make_classification, make_regression
 from sklearn.dummy import DummyClassifier
 from sklearn.linear_model import SGDRegressor
-from sklearn.metrics import log_loss, r2_score
+from sklearn.metrics import log_loss, mean_squared_error, r2_score
 from sklearn.preprocessing import Normalizer
 from sklearn.utils.estimator_checks import check_estimator
 
@@ -1236,6 +1236,26 @@ def test_sgd_keeps_sparse_data_sparse():
     np.testing.assert_allclose(
         sgd.predict(scipy.sparse.csr_matrix(X[400:])), sgd.model.predict(X[400:] / sgd.scaler.scale_)
     )
+
+
+@pytest.mark.parametrize("metric", ["mse", "r2", None])
+def test_sgd_score_scales_the_data_once(metric):
+    X, y = _sgd_data()
+    sgd = SGDEstimator(task="regression")
+    sgd.fit(X[:400], y[:400])
+    pred = sgd.predict(X[400:])
+    expected = mean_squared_error(y[400:], pred) if metric == "mse" else r2_score(y[400:], pred)
+    np.testing.assert_allclose(sgd.score(X[400:], y[400:], metric=metric), expected)
+
+
+@pytest.mark.parametrize("task", ["regression", "binary"])
+def test_sgd_trained_on_dense_data_predicts_on_sparse_data(task):
+    X, y = _sgd_data()
+    if task == "binary":
+        y = (y > 0).astype(int)
+    sgd = SGDEstimator(task=task)
+    sgd.fit(X[:400], y[:400])
+    np.testing.assert_allclose(sgd.predict(scipy.sparse.csr_matrix(X[400:])), sgd.predict(X[400:]))
 
 
 def test_sgd_saved_by_an_earlier_version_still_predicts():
