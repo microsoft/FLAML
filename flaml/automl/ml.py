@@ -742,6 +742,10 @@ def get_val_loss(
     preprocessor = getattr(estimator, "_flaml_preprocessor", None)
     if preprocessor is not None:
         X_train = preprocessor.fit_transform(X_train, y_train)
+        label_transformer = getattr(preprocessor.transformer_, "label_transformer", None)
+        if labels is not None and label_transformer is not None and isinstance(X_train, TimeSeriesDataset):
+            # the preprocessor has encoded the targets, so the labels of the metric have to match
+            labels = label_transformer.transform([label for label in labels if label in label_transformer.classes_])
         if X_val is not None:
             X_val, transform_time = _transform_validation_data(preprocessor, X_val)
             validation_transform_time += transform_time
