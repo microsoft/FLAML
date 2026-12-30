@@ -1277,8 +1277,6 @@ def test_forecast_score_of_classes_is_accuracy(labels):
 
 
 def test_overlapping_forecast_scores_keep_their_own_metric():
-    from flaml.automl.time_series.ts_model import TimeSeriesEstimator
-
     class Model(TimeSeriesEstimator):
         scoring = False
 
