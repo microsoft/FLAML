@@ -740,6 +740,17 @@ def test_forecasting_probabilities_with_autofe_match_the_classes(estimator):
         np.testing.assert_array_equal(best, model.predict(X[80:]))
 
 
+@pytest.mark.parametrize("metric", ["log_loss", "roc_auc"])
+def test_forecasting_probabilities_of_short_series_with_cross_validation(metric):
+    # the first folds have too few rows to train the models of the later steps
+    promo = np.random.default_rng(0).permutation(np.arange(50) % 2)
+    X = pd.DataFrame({"date": pd.date_range("2026-01-01", periods=50), "promo": promo})
+    automl = AutoML(max_iter=2, n_jobs=1, verbose=0, mlflow_logging=False)
+    settings = {"estimator_list": ["rf"], "metric": metric, "eval_method": "cv", "n_splits": 5}
+    automl.fit(X, pd.Series(promo, name="sales"), task="ts_forecast_classification", period=7, **settings)
+    assert np.isfinite(automl.best_loss)
+
+
 @pytest.mark.parametrize("missing_partition", [False, True])
 def test_empty_forecast_validation_does_not_predict_or_divide_by_zero(missing_partition):
     from flaml.automl.ml import get_val_loss
