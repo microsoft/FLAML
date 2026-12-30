@@ -151,6 +151,8 @@ class SklearnWrapper:
     def _class_probabilities(self, model, features):
         from flaml.automl.ml import _align_class_probabilities
 
+        if model._model is None:  # too few rows to train the model of this step
+            return np.full(len(self.classes_), 1 / len(self.classes_))
         # the models of later steps are trained on fewer rows, which can lack one of the classes
         probabilities = _align_class_probabilities(model.predict_proba(features), model, self.classes_)[0]
         if len(self.classes_) == 1 and len(probabilities) == 2:
