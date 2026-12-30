@@ -44,6 +44,7 @@ class SimpleTrial(Trial):
         self.n_steps = [5, 10]
         self.metric_n_steps = {}
         self.metric_n_reports = {}
+        self._exact_averages = {}
 
 
 class BaseTrialRunner:

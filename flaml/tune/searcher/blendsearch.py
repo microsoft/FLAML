@@ -29,6 +29,7 @@ from .._objectives import (
     _check_metric_constraints,
     _lexico_best_index,
     _metric_constraint_violations,
+    _to_float,
     _with_lexico_defaults,
 )
 from ..result import TIME_TOTAL_S
@@ -409,7 +410,10 @@ class BlendSearch(Searcher):
                 if self._input_cost_attr == "auto" and self._time_budget_s:
                     self.cost_attr = self._ls.cost_attr = TIME_TOTAL_S
             if "metric_target" in spec:
-                metric_target = spec.get("metric_target")
+                metric_target = spec["metric_target"]
+                if metric_target is not None:
+                    # e.g. AutoML's best loss, which can be of any real type and size
+                    metric_target = _to_float(metric_target)
                 # a bare target, like the best loss of AutoML, doesn't tell whether it satisfies the constraints,
                 # unless it is the one that a result has already set and verified
                 verified = getattr(self, "_metric_target_unverified", None) is False
@@ -575,7 +579,61 @@ class BlendSearch(Searcher):
         if self.lexico_objectives is not None:
             best = _lexico_best_index([result for _, result in eligible], self.lexico_objectives)
             return eligible[best][0] if best is not None else None
-        return min(eligible, key=lambda item: item[1][self._ls.metric] * self._ls.metric_op)[0]
+        return min(eligible, key=lambda item: self._ls._to_minimize(item[1][self._ls.metric]))[0]
+
+    def _penalized_objective(self, result, update_penalty, reward_only=False):
+        """Return the objective of a result plus its constraint penalty, whether the result satisfies the
+        metric constraints as far as it shows, and whether it lacks a value to tell.
+
+        Only completed trials update the penalty coefficients (``update_penalty``); intermediate
+        reports are penalized the same way, so that a local search doesn't take an infeasible
+        intermediate result as its incumbent. A missing value violates its constraint, unless
+        ``reward_only``: such a result can't show whether the constraint holds.
+        """
+        # the penalty is a float, which e.g. a Decimal loss doesn't mix with, and NumPy scalars such as
+        # float16 would overflow in the arithmetic below
+        objective = float(_as_python_number(result[self._metric]))
+        satisfied, unknown = True, False
+        # the largest penalty term, for a missing or infinite value. It is the same for every trial,
+        # so a trial with a worse objective and a larger violation never scores better, and it keeps
+        # the penalized objective finite. A violating trial can then still score better than a
+        # feasible one when its objective is far better; _metric_target prefers the feasible one
+        cap = self.penalty**2
+        reported = {key: value for key, value in result.items() if not isinstance(value, _PlaceholderCost)}
+        for i, violation in enumerate(_metric_constraint_violations(reported, self._metric_constraints)):
+            if violation is None:
+                if reward_only:
+                    # the result can still start a local search
+                    unknown = True
+                    continue
+                name = self._metric_constraints[i][0]
+                # an intermediate report can lack a metric that the trial reports at its end
+                if update_penalty and name not in self._unreported_metric_constraints:
+                    logger.warning(
+                        f"Trial result has no numeric value for {name!r} in metric constraints; "
+                        "treating it as violated."
+                    )
+                    self._unreported_metric_constraints |= {name}
+                violation = np.inf
+            if violation <= 0:
+                continue
+            satisfied = False
+            if not np.isfinite(violation):
+                # a missing, NaN or infinite value adds a fixed large term, which keeps the
+                # penalized objective finite, so the global search still learns from the trial
+                objective += cap * self._ls.metric_op
+                continue
+            # add penalty term to the metric; it grows with the violation but never
+            # exceeds the term for a missing or infinite value, also when the product overflows
+            term = self._metric_constraint_penalty[i] * violation
+            if term <= cap:
+                # this form keeps a tiny term, for which cap / term would overflow
+                objective += term / (1 + term / cap) * self._ls.metric_op
+            else:
+                objective += cap / (1 + cap / term) * self._ls.metric_op
+            if update_penalty and self._metric_constraint_penalty[i] < self.penalty:
+                self._metric_constraint_penalty[i] += violation
+        return objective, satisfied, unknown
 
     def on_trial_complete(self, trial_id: str, result: Optional[Dict] = None, error: bool = False):
         """search thread updater and cleaner."""
@@ -587,46 +645,9 @@ class BlendSearch(Searcher):
         metric_constraint_unknown = False
         if result and not error and self._metric_constraints and FLOW2._valid_objective(result.get(self._metric)):
             # account for metric constraints if any
-            # NumPy scalars such as float16 would overflow in the arithmetic below
-            objective = _as_python_number(result[self._metric])
-            # the largest penalty term, for a missing or infinite value. It is the same for every trial,
-            # so a trial with a worse objective and a larger violation never scores better, and it keeps
-            # the penalized objective finite. A violating trial can then still score better than a
-            # feasible one when its objective is far better; _metric_target prefers the feasible one
-            cap = self.penalty**2
-            reported = {key: value for key, value in result.items() if not isinstance(value, _PlaceholderCost)}
-            violations = _metric_constraint_violations(reported, self._metric_constraints)
-            for i, violation in enumerate(violations):
-                if violation is None:
-                    if trial_id == self._reward_only_trial:
-                        # the result can still start a local search
-                        metric_constraint_unknown = True
-                        continue
-                    name = self._metric_constraints[i][0]
-                    if name not in self._unreported_metric_constraints:
-                        logger.warning(
-                            f"Trial result has no numeric value for {name!r} in metric constraints; "
-                            "treating it as violated."
-                        )
-                        self._unreported_metric_constraints |= {name}
-                    violation = np.inf
-                if violation > 0:
-                    if np.isfinite(violation):
-                        # add penalty term to the metric; it grows with the violation but never
-                        # exceeds the term for a missing or infinite value, also when the product overflows
-                        term = self._metric_constraint_penalty[i] * violation
-                        if term <= cap:
-                            # this form keeps a tiny term, for which cap / term would overflow
-                            objective += term / (1 + term / cap) * self._ls.metric_op
-                        else:
-                            objective += cap / (1 + cap / term) * self._ls.metric_op
-                        if self._metric_constraint_penalty[i] < self.penalty:
-                            self._metric_constraint_penalty[i] += violation
-                    else:
-                        # a missing, NaN or infinite value adds a fixed large term, which keeps the
-                        # penalized objective finite, so the global search still learns from the trial
-                        objective += cap * self._ls.metric_op
-                    metric_constraint_satisfied = False
+            objective, metric_constraint_satisfied, metric_constraint_unknown = self._penalized_objective(
+                result, update_penalty=True, reward_only=trial_id == self._reward_only_trial
+            )
             result[self._metric + self.lagrange] = objective
             if metric_constraint_satisfied and not metric_constraint_unknown:
                 if not self._metric_constraint_satisfied:
@@ -650,6 +671,8 @@ class BlendSearch(Searcher):
                 # update target metric if improved
                 objective = result.get(self._ls.metric)
                 valid_result = self._valid_result(result)
+                if valid_result:
+                    objective = float(objective)
                 # an unverified result guides the search until one is known to satisfy the constraints
                 unverified = metric_constraint_unknown or not metric_constraint_satisfied
                 if valid_result and self._improves_metric_target(objective, unverified):
@@ -676,7 +699,18 @@ class BlendSearch(Searcher):
                         # converted = convert_key(config, self._gs.space)
                         # logger.info(converted)
                         # self._gs.add_evaluated_point(converted, objective)
-                elif metric_constraint_satisfied and self._create_condition(result):
+                elif (
+                    metric_constraint_satisfied
+                    # without a global search, new start points are random steps from the low-cost config,
+                    # which keep its unordered choices. If the space has nothing else, only a local search
+                    # can move away from an infeasible start point, so it starts from the penalized result.
+                    # In other spaces it could get stuck where every point nearby is equally bad.
+                    or (
+                        self._gs is None
+                        and not self._metric_constraint_satisfied
+                        and len(self._ls._unordered_cat_hp) == len(self._ls._tunable_keys)
+                    )
+                ) and self._create_condition(result):
                     # thread creator
                     thread_id = self._thread_count
                     self._started_from_given = self._candidate_start_points and trial_id in self._candidate_start_points
@@ -782,7 +816,7 @@ class BlendSearch(Searcher):
         if not self._valid_result(result):
             return False
         obj_median = np.median([thread.obj_best1 for id, thread in self._search_thread_pool.items() if id])
-        return result[self._ls.metric] * self._ls.metric_op < obj_median
+        return self._ls._to_minimize(result[self._ls.metric]) < obj_median
 
     def _clean(self, thread_id: int):
         """delete thread and increase admissible region if converged,
@@ -816,7 +850,7 @@ class BlendSearch(Searcher):
                         trial_id
                         for trial_id, r in self._candidate_start_points.items()
                         if r is not None
-                        and (not self._valid_result(r) or r[self._ls.metric] * self._ls.metric_op >= obj)
+                        and (not self._valid_result(r) or self._ls._to_minimize(r[self._ls.metric]) >= obj)
                     ]
                     # logger.info(f"remove candidate start points {worse} than {obj}")
                     for trial_id in worse:
@@ -874,7 +908,7 @@ class BlendSearch(Searcher):
         if thread_id not in self._search_thread_pool:
             return
         if result and self._metric_constraints and FLOW2._valid_objective(result.get(self._metric)):
-            result[self._metric + self.lagrange] = result[self._metric]
+            result[self._metric + self.lagrange] = self._penalized_objective(result, update_penalty=False)[0]
         self._search_thread_pool[thread_id].on_trial_result(trial_id, result)
 
     def suggest(self, trial_id: str) -> Optional[Dict]:
@@ -1335,14 +1369,14 @@ class CFO(BlendSearchTuner):
                 return self._best_candidate([*self._candidate_start_points.items(), (marker, result)]) is marker
             obj_best = min(
                 (
-                    self._ls.metric_op * r[self._ls.metric]
+                    self._ls._to_minimize(r[self._ls.metric])
                     for r in self._candidate_start_points.values()
                     if self._valid_result(r)
                 ),
                 default=np.inf,
             )
 
-            return result[self._ls.metric] * self._ls.metric_op <= obj_best
+            return self._ls._to_minimize(result[self._ls.metric]) <= obj_best
         else:
             return True
 

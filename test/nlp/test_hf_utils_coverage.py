@@ -308,6 +308,26 @@ class TestTokenizeRow:
         )
         assert isinstance(result, list)
 
+    def test_summarization_estimator_task_adds_prefix(self):
+        """The estimator passes a Task object, not the string constant."""
+        from flaml.automl.nlp.huggingface.utils import tokenize_onedataframe
+        from flaml.automl.task.factory import task_factory
+
+        tokenizer = MagicMock(return_value={"input_ids": [1], "attention_mask": [1]})
+        X = pd.DataFrame({"document": ["a long text"]})
+        tokenize_onedataframe(X, tokenizer, task=task_factory(SUMMARIZATION), prefix_str="summarize: ")
+        assert tokenizer.call_args.args == ("summarize: a long text",)
+
+    def test_summarization_prefix_keeps_other_columns(self):
+        """Only the first column gets the prefix, and the other columns are kept."""
+        from flaml.automl.nlp.huggingface.utils import tokenize_onedataframe
+        from flaml.automl.task.factory import task_factory
+
+        tokenizer = MagicMock(return_value={"input_ids": [1], "attention_mask": [1]})
+        X = pd.DataFrame({"title": ["cats"], "document": ["a long text"]})
+        tokenize_onedataframe(X, tokenizer, task=task_factory(SUMMARIZATION), prefix_str="summarize: ")
+        assert tokenizer.call_args.args == ("summarize: cats", "a long text")
+
     def test_nlg_decoder_input_ids(self, tokenizer):
         """Cover line 257: decoder_input_ids for NLG tasks."""
         from flaml.automl.nlp.huggingface.utils import tokenize_row
@@ -397,6 +417,30 @@ class TestPostprocessPredictionAndTrue:
         assert [len(row) for row in result] == [4, 2]
         assert result == expected
 
+    @pytest.mark.parametrize("resource", ["punkt", "punkt_tab"])
+    def test_summarization_downloads_missing_tokenizer_once(self, monkeypatch, resource):
+        import nltk
+
+        from flaml.automl.nlp.huggingface.utils import postprocess_prediction_and_true
+
+        if resource == "punkt_tab":
+            monkeypatch.setattr(nltk.tokenize, "PunktTokenizer", object, raising=False)
+        else:
+            monkeypatch.delattr(nltk.tokenize, "PunktTokenizer", raising=False)
+
+        tokenize = MagicMock(side_effect=[LookupError(resource), ["One.", "Two."], ["Label."]])
+        monkeypatch.setattr(nltk, "sent_tokenize", tokenize)
+        tokenizer = MagicMock(pad_token_id=0)
+        tokenizer.batch_decode.side_effect = [[" One. Two. "], [" Label. "]]
+
+        predictions, labels = postprocess_prediction_and_true(
+            SUMMARIZATION, np.array([[1, 2]]), tokenizer, _make_hf_args(), y_true=np.array([[3, -100]])
+        )
+
+        nltk.download.assert_called_once_with(resource)
+        assert predictions == ["One.\nTwo."]
+        assert labels == ["Label."]
+
     def test_summarization_with_y_true(self, tokenizer):
         """Cover lines 352-354, 356, 358-360, 362-366."""
         from flaml.automl.nlp.huggingface.utils import postprocess_prediction_and_true
@@ -415,7 +459,9 @@ class TestPostprocessPredictionAndTrue:
         assert len(result) == 2
 
     def test_summarization_without_y_true(self, tokenizer):
-        """Cover lines 367-368, 370."""
+        """A locally available sentence tokenizer needs no download."""
+        import nltk
+
         from flaml.automl.nlp.huggingface.utils import postprocess_prediction_and_true
 
         hf_args = _make_hf_args()
@@ -424,6 +470,7 @@ class TestPostprocessPredictionAndTrue:
         result, y_true_out = postprocess_prediction_and_true(SUMMARIZATION, y_pred, tokenizer, hf_args, y_true=None)
         assert isinstance(result, list)
         assert y_true_out is None
+        nltk.download.assert_not_called()
 
     def test_multichoice(self, tokenizer):
         from flaml.automl.nlp.huggingface.utils import postprocess_prediction_and_true
@@ -639,3 +686,31 @@ class TestLabelEncoderForTokenClassification:
         encoder.fit_transform(y)
         result = encoder.transform(y)
         assert list(result.iloc[0]) == [0, 1, 2]
+
+
+@pytest.mark.parametrize("predictions", [[["B-PER", "O"], ["O"]], [["B-PER", "O"], ["O", "O"]]])
+def test_exported_pipeline_keeps_token_labels(predictions):
+    """The pipeline logged to MLflow must not decode token labels a second time."""
+    from sklearn.base import BaseEstimator, ClassifierMixin
+
+    from flaml import AutoML
+    from flaml.automl.data import DataTransformer
+    from flaml.automl.pipeline import make_automl_pipeline
+    from flaml.automl.task.factory import task_factory
+
+    class TokenClassifier(ClassifierMixin, BaseEstimator):
+        def fit(self, X, y=None):
+            self.is_fitted_ = True
+            return self
+
+        def predict(self, X):
+            return predictions
+
+    X = pd.DataFrame({"tokens": [["john", "lives"], ["hello", "world"]]})
+    automl = AutoML()
+    automl._state.task = task_factory("token-classification")
+    automl._transformer = DataTransformer()
+    automl._transformer.fit_transform(X, pd.Series(predictions), automl._state.task)
+    automl._label_transformer = automl._transformer.label_transformer
+
+    assert make_automl_pipeline(automl, TokenClassifier().fit(X)).predict(X) == predictions

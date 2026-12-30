@@ -1,3 +1,4 @@
+import os
 import platform
 import sys
 
@@ -26,6 +27,7 @@ def test_custom_hp_nlp(tmp_path, monkeypatch):
     # FLAML includes the model name in trial directories; avoid Windows drive letters.
     monkeypatch.chdir(tmp_path)
     monkeypatch.setenv("HF_HUB_OFFLINE", "1")
+    monkeypatch.delenv("CUDA_VISIBLE_DEVICES", raising=False)
     checkpoint = tmp_path / "checkpoint"
     checkpoint.mkdir()
     create_local_checkpoint(checkpoint, 2)
@@ -47,6 +49,7 @@ def test_custom_hp_nlp(tmp_path, monkeypatch):
     }
     automl.fit(X_train=X_train, y_train=y_train, **automl_settings)
     assert automl.best_config["model_path"] == checkpoint.name
+    assert "CUDA_VISIBLE_DEVICES" not in os.environ  # an empty value would hide every GPU after fit
 
 
 def test_custom_hp():

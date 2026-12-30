@@ -1,4 +1,4 @@
-"""Shared score eligibility and lexicographic comparison rules."""
+"""Shared metric constraint, score eligibility and lexicographic comparison rules."""
 
 import math
 import numbers
@@ -6,19 +6,91 @@ import sys
 from collections import Counter
 from decimal import Decimal
 from fractions import Fraction
-from numbers import Integral, Number
+from numbers import Integral, Number, Rational, Real
 
 import numpy as np
 
-from .trial import flatten_dict
+
+def _is_finite(value):
+    # without converting to float: an int or Fraction beyond the float range is finite, and so is a large
+    # Decimal or np.longdouble, which float() would round to inf
+    if isinstance(value, Rational):
+        return True
+    is_finite = getattr(value, "is_finite", None)
+    if callable(is_finite):
+        return bool(is_finite())
+    return bool(np.isfinite(value)) if isinstance(value, np.longdouble) else math.isfinite(value)
 
 
-def _is_valid_score(value, *, finite=True):
+def _is_valid_score(value, *, finite=True, float_finite=False):
+    """Whether ``value`` is a number that can be a score: a finite one, or with ``finite=False`` any.
+
+    Finiteness is checked exactly, so selecting the best trial also accepts a finite score beyond the
+    float range, such as an int of 10**400. The searchers compute with floats, so for them
+    ``float_finite`` checks the float form instead, which such a score doesn't have.
+    """
     if not isinstance(value, Number):
         return False
     try:
-        return math.isfinite(value) or not finite
+        return (math.isfinite(value) if float_finite else _is_finite(value)) or not finite
     except (TypeError, ValueError, OverflowError):
+        return False
+
+
+def _to_float(value):
+    """``value`` as a float, where a finite one beyond the float range becomes the largest float of its sign."""
+    try:
+        number = float(value)
+    except OverflowError:
+        return sys.float_info.max if value > 0 else -sys.float_info.max
+    # float() rounds a large Decimal to inf instead of raising
+    return math.copysign(sys.float_info.max, number) if math.isinf(number) and _is_finite(value) else number
+
+
+def _to_python_number(value):
+    """A NumPy number as the equal Python one, and any other value unchanged.
+
+    NumPy arithmetic can overflow, e.g. for np.int32(0) and the large denominator of 0.9, and raises for
+    some Decimal and Fraction values. np.timedelta64 is an integer subclass, but must keep its unit.
+    A one-element array, e.g. as the threshold of a constraint, is read as the number it holds.
+    """
+    if isinstance(value, np.ndarray):
+        value = _as_python_number(value)
+    if isinstance(value, np.longdouble):
+        # on some platforms it has more digits than a float, and Python has no float type for them
+        return Fraction(*value.as_integer_ratio()) if np.isfinite(value) else float(value)
+    if isinstance(value, (np.bool_, np.integer, np.floating)) and not isinstance(value, np.timedelta64):
+        return value.item()
+    return value
+
+
+def _to_exact(value):
+    """``value`` as an equal Python number that can be negated and added to a float: a Decimal as a Fraction."""
+    value = _to_python_number(value)
+    if isinstance(value, Decimal):
+        if value.is_finite():
+            return Fraction(value)
+        # float() raises for a signaling NaN
+        return math.nan if value.is_nan() else float(value)
+    if isinstance(value, Real) and not isinstance(value, (float, Rational)):
+        return float(value)  # a number type of another library
+    return value
+
+
+def _compare(operation, left, right):
+    """``operation(left, right)``, such as operator.le, for two numbers of any real types.
+
+    The comparison is exact, except that NumPy 2 rounds a Python float to the type of a narrower NumPy float,
+    so np.float32(0.9) >= 0.9 holds. A NaN compares as False, also with a Decimal, which would raise
+    InvalidOperation. Values that can't be compared at all raise TypeError or ValueError.
+    """
+    for number, other in ((left, right), (right, left)):
+        # NumPy would also round an integer, and 1e300 to inf, so an infinite value is compared in Python
+        if isinstance(number, (np.float16, np.float32)) and type(other) is float and np.isfinite(number):
+            return bool(operation(left, right))
+    try:
+        return bool(operation(_to_python_number(left), _to_python_number(right)))
+    except ArithmeticError:
         return False
 
 
@@ -191,6 +263,8 @@ def _metric_constraint_violations(result, metric_constraints):
     result has no numeric value for the metric: it is absent, None, masked or an array holding
     None. A 0-d or one-element array is read as the number it holds.
     """
+    from .trial import flatten_dict  # trial.py imports this module
+
     _check_metric_constraints(metric_constraints)
     result = flatten_dict(result or {})
     violations = []

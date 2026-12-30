@@ -31,8 +31,6 @@ from .._objectives import (
     _lexico_better,
     _lexico_feasible,
     _minimized_objectives,
-    _negate,
-    _plain,
     _with_lexico_defaults,
 )
 from ..space import (
@@ -324,16 +322,8 @@ class FLOW2(Searcher):
         flow2.lexico_objectives = self.lexico_objectives
         if not self._valid_objective(obj):
             flow2.best_obj = None
-        elif self.lexico_objectives is not None:
-            flow2.best_obj = {}
-            for k, v in obj.items():
-                flow2.best_obj[k] = (
-                    _negate(v)
-                    if self.lexico_objectives["modes"][self.lexico_objectives["metrics"].index(k)] == "max"
-                    else _plain(v)
-                )
         else:
-            flow2.best_obj = obj * self.metric_op  # minimize internally
+            flow2.best_obj = self._to_minimize(obj)
         flow2.cost_incumbent = cost
         self.seed += 1
         return flow2
@@ -525,7 +515,19 @@ class FLOW2(Searcher):
     @staticmethod
     def _valid_objective(obj):
         values = obj.values() if isinstance(obj, dict) else (obj,)
-        return all(_is_valid_score(value) for value in values)
+        # the search computes with floats, so a score must have a finite float form
+        return all(_is_valid_score(value, float_finite=True) for value in values)
+
+    def _to_minimize(self, obj):
+        """The objective, or the dict of lexicographic objectives, to minimize internally.
+
+        One objective is computed with floats, because a score can be of any real type, and some, such as
+        Decimal, don't mix with floats. Lexicographic ones are only compared, so they stay exact, and the
+        search prefers the same result as ExperimentAnalysis. The result itself keeps the reported score.
+        """
+        if isinstance(obj, dict):
+            return _minimized_objectives(obj, self.lexico_objectives)
+        return float(obj) * self.metric_op
 
     def on_trial_complete(self, trial_id: str, result: Optional[Dict] = None, error: bool = False):
         """
@@ -543,11 +545,7 @@ class FLOW2(Searcher):
                 else {k: result.get(k) for k in self.lexico_objectives["metrics"]}
             )
             if self._valid_objective(obj):
-                obj = (
-                    _minimized_objectives(obj, self.lexico_objectives)
-                    if isinstance(obj, dict)
-                    else obj * self.metric_op
-                )
+                obj = self._to_minimize(obj)
                 self._remember_objective(trial_id, obj, result)
                 config, step = self._configs[trial_id]
                 cost = result.get(self.cost_attr, 1)
@@ -604,11 +602,7 @@ class FLOW2(Searcher):
                 else {k: result.get(k) for k in self.lexico_objectives["metrics"]}
             )
             if self._valid_objective(obj):
-                obj = (
-                    _minimized_objectives(obj, self.lexico_objectives)
-                    if isinstance(obj, dict)
-                    else obj * self.metric_op
-                )
+                obj = self._to_minimize(obj)
                 self._remember_objective(trial_id, obj, result)
                 config = self._configs[trial_id][0]
                 cost = result.get(self.cost_attr, 1)

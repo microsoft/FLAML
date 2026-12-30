@@ -10,11 +10,30 @@ from flaml.automl.logger import logger
 from flaml.automl.ml import compute_estimator, train_estimator
 from flaml.automl.spark import DataFrame, Series, psDataFrame, psSeries
 from flaml.automl.time_series.ts_data import TimeSeriesDataset
+from flaml.tune._objectives import _is_valid_score, _metric_constraint_violations, _to_exact
 
 try:
     from flaml.fabric.autofe import parse_autofe_config
 except ImportError:
     parse_autofe_config = None
+
+
+def satisfies_metric_constraints(result, metric_constraints) -> bool:
+    """Whether a trial result satisfies every ``(metric, sign, threshold)`` constraint.
+
+    The rule is the one of the search, see ``_metric_constraint_violations``. A missing or
+    NaN value doesn't satisfy the constraint.
+    """
+    violations = _metric_constraint_violations(result, metric_constraints or ())
+    return all(violation is not None and violation <= 0 for violation in violations)
+
+
+def _loss_order(feasible, loss):
+    """Sorts results that satisfy the metric constraints first, then by loss.
+
+    The losses of a custom metric can be of types that don't compare, such as Decimal and np.int32.
+    """
+    return not feasible, _to_exact(loss)
 
 
 def _fixed_point_key(value):
@@ -100,6 +119,11 @@ def _preferred_grid_point(candidate, grids, point):
 
 
 class SearchState:
+    # metric constraints of the AutoML run, set by AutoML
+    metric_constraints = ()
+    # whether best_result satisfies metric_constraints
+    best_feasible = False
+
     @property
     def search_space(self):
         return self._search_space_domain
@@ -352,8 +376,16 @@ class SearchState:
 
         if self.base_eci is None:
             self.base_eci = time_used
-        if (obj is not None) and (obj < self.best_loss):
-            self.best_loss_old = self.best_loss if self.best_loss < np.inf else 2 * obj
+        # prefer results that satisfy the metric constraints, then a lower loss
+        feasible = bool(result) and satisfies_metric_constraints(result, self.metric_constraints)
+        if (
+            obj is not None
+            and _is_valid_score(obj)
+            and _loss_order(feasible, obj) < _loss_order(self.best_feasible, self.best_loss)
+        ):
+            first = self.best_loss == np.inf or feasible != self.best_feasible
+            self.best_loss_old = 2 * obj if first else self.best_loss
+            self.best_feasible = feasible
             self.best_loss = obj
             self.best_result = result
             self.time_best_found_old = self.time_best_found
@@ -385,6 +417,9 @@ class SearchState:
 
 
 class AutoMLState:
+    # whether the best result so far satisfies the metric constraints
+    best_feasible = False
+
     def prepare_sample_train_data(self, sample_size: int):
         sampled_weight = groups = None
         if sample_size <= self.data_size[0]:

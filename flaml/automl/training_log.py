@@ -8,9 +8,13 @@ import json
 import logging
 import os
 from contextlib import contextmanager
+from decimal import Decimal
+from fractions import Fraction
 from typing import IO
 
 import numpy as np
+
+from flaml.tune._objectives import _to_float
 
 logger = logging.getLogger("flaml.automl")
 
@@ -64,6 +68,9 @@ def _encode_record(record):
             return int(value)
         if isinstance(value, np.floating):
             return float(value)
+        if isinstance(value, (Decimal, Fraction)) and path[0] == "logged_metric":
+            # a custom metric can log numbers of any real type, and JSON has only floats for them
+            return _to_float(value)
         return value
 
     data = encode(record, [])
@@ -138,7 +145,7 @@ class TrainingLogRecord:
         self.logged_metric = logged_metric
         self.trial_time = trial_time
         self.wall_clock_time = wall_clock_time
-        self.validation_loss = float(validation_loss)
+        self.validation_loss = _to_float(validation_loss)
         self.config = config
         self.learner = learner
         self.sample_size = sample_size

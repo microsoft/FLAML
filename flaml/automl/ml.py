@@ -5,6 +5,7 @@
 import logging
 import time
 from copy import copy
+from numbers import Number
 from typing import Callable, Optional, Tuple, TypeVar, Union
 
 import numpy as np
@@ -491,6 +492,14 @@ def compute_estimator(
     if isinstance(estimator, TransformersEstimator):
         del fit_kwargs["metric"], fit_kwargs["X_val"], fit_kwargs["y_val"]
 
+    # Custom metrics and aggregation functions can return a scalar array or tensor instead of a number.
+    if (
+        not isinstance(val_loss, Number)
+        and getattr(val_loss, "shape", None) == ()
+        and hasattr(val_loss, "item")
+        and not np.ma.is_masked(val_loss)
+    ):
+        val_loss = val_loss.item()
     return estimator, val_loss, metric_for_logging, train_time, pred_time
 
 
