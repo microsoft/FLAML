@@ -1276,6 +1276,22 @@ def test_forecast_score_of_classes_is_accuracy(labels):
     assert automl.score(X[70:], y[70:]) == pytest.approx(accuracy_score(y[70:], automl.predict(X[70:])))
 
 
+def test_overlapping_forecast_scores_keep_their_own_metric():
+    from flaml.automl.time_series.ts_model import TimeSeriesEstimator
+
+    class Model(TimeSeriesEstimator):
+        scoring = False
+
+        def predict(self, X, **kwargs):
+            if not self.scoring:  # another call of score starts before this one is done
+                self.scoring = True
+                self.score(X, y)
+            return y + 2
+
+    y = pd.Series([1.0, 2.0, 4.0])
+    assert Model(task="ts_forecast").score(pd.DataFrame(index=y.index), y, metric="mae") == 2
+
+
 def test_holt_winters_uses_the_seasonal_period_it_searches():
     from statsmodels.tsa.holtwinters import ExponentialSmoothing
 
