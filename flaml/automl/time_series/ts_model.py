@@ -218,6 +218,12 @@ class TimeSeriesEstimator(SKLearnEstimator):
         self.user_regressors = self.X_train.regressors
 
     def score(self, X_val: DataFrame, y_val: Series, **kwargs):
+        """Evaluate the forecast.
+
+        Returns:
+            Without `metric`: the accuracy for classes, else the R² score. Higher is better.
+            With `metric`: the loss of that metric, for example 1 - accuracy for "accuracy". Lower is better.
+        """
         from sklearn.metrics import accuracy_score, r2_score
 
         from ..ml import metric_loss_score
