@@ -49,6 +49,7 @@ except ImportError:
     SKLEARN_TAGS_AVAILABLE = False
 
 from flaml import tune
+from flaml.automl._blas_threads import blas_thread_limited
 from flaml.automl._lightgbm_compat import patch_lightgbm_sklearn_validation
 from flaml.automl.data import group_counts
 from flaml.automl.spark import ERROR as SPARK_ERROR
@@ -579,6 +580,7 @@ class BaseEstimator(sklearn.base.ClassifierMixin, sklearn.base.BaseEstimator):
             else:
                 self.params.pop(key, None)
 
+    @blas_thread_limited
     def _fit(self, X_train, y_train, **kwargs):
         current_time = time.time()
         if "groups" in kwargs:
@@ -680,6 +682,7 @@ class BaseEstimator(sklearn.base.ClassifierMixin, sklearn.base.BaseEstimator):
         """
         return self._preprocess(X)
 
+    @blas_thread_limited
     def predict(self, X, **kwargs):
         """Predict label from features.
 
@@ -697,6 +700,7 @@ class BaseEstimator(sklearn.base.ClassifierMixin, sklearn.base.BaseEstimator):
             logger.warning("Estimator is not fit yet. Please run fit() before predict().")
             return np.ones(X.shape[0])
 
+    @blas_thread_limited
     def predict_proba(self, X, **kwargs):
         """Predict the probability of each class from features.
 
@@ -2959,6 +2963,7 @@ class SGDEstimator(SKLearnEstimator):
             raise ValueError("SGD only supports classification and regression tasks")
         self.normalizer = Normalizer()
 
+    @blas_thread_limited
     def _fit(self, X_train, y_train, **kwargs):
         current_time = time.time()
         if "groups" in kwargs:
@@ -2981,6 +2986,7 @@ class SGDEstimator(SKLearnEstimator):
         self._model = model
         return train_time
 
+    @blas_thread_limited
     def predict_proba(self, X, **kwargs):
         """Predict the probability of each class from features.
 
@@ -3082,6 +3088,7 @@ class LassoLarsEstimator(SKLearnEstimator):
         assert self._task.is_regression(), "LassoLars for regression task only"
         self.estimator_class = LassoLars
 
+    @blas_thread_limited
     def predict(self, X, **kwargs):
         X = self._preprocess(X)
         return self._model.predict(X, **kwargs)
