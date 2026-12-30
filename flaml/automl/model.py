@@ -1407,6 +1407,7 @@ class TransformersEstimator(BaseEstimator):
         from datasets import Dataset
 
         # X and y are matched by position, but the code below joins them on their index
+        X_index, y_index = X.index, getattr(y, "index", None)
         X = X.reset_index(drop=True)
         if isinstance(y, Series):
             y = y.reset_index(drop=True)
@@ -1415,6 +1416,11 @@ class TransformersEstimator(BaseEstimator):
         processed_y = processed_y_df.iloc[:, 0]
 
         processed_dataset = Dataset.from_pandas(processed_X.join(processed_y_df))
+
+        # a custom metric can look up its own data by the index of the rows
+        processed_X = processed_X.set_axis(X_index)
+        if isinstance(y, Series):
+            processed_y = processed_y.set_axis(y_index)
 
         return processed_dataset, processed_X, processed_y
 
