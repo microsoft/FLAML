@@ -1,6 +1,9 @@
 import json
 import pickle
+import sys
 import threading
+from decimal import Decimal
+from fractions import Fraction
 
 import numpy as np
 import pytest
@@ -53,6 +56,18 @@ def test_training_log_checkpoint_matches_replay_on_ties(tmp_path):
         writer.checkpoint()
     best, _ = _select_training_log_record(filename, -1, np.inf, True)
     assert json.loads(filename.read_text().splitlines()[-1])["curr_best_record_id"] == best.record_id == 3
+
+
+def test_training_log_accepts_numbers_of_any_real_type(tmp_path):
+    # a custom metric can return and log them, but JSON only has floats
+    filename = tmp_path / "numbers.log"
+    metrics = {"decimal": Decimal("0.25"), "fractions": [Fraction(1, 2)]}
+    with training_log_writer(filename) as writer:
+        writer.append(1, metrics, 0.1, 0.1, 10**400, {}, "fixed", 100)
+    with training_log_reader(filename) as reader:
+        (record,) = reader.records()
+    assert record.logged_metric == {"decimal": 0.25, "fractions": [0.5]}
+    assert record.validation_loss == sys.float_info.max
 
 
 def test_training_log_rejects_lossy_extension_dtype(tmp_path):

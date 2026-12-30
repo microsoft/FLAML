@@ -1,5 +1,9 @@
 """Search-thread state and configuration contracts."""
 
+from decimal import Decimal
+from fractions import Fraction
+
+import numpy as np
 import pytest
 
 from flaml.tune.searcher.search_thread import _recursive_dict_update
@@ -451,6 +455,106 @@ def test_lexicographic_analysis_honors_the_explicit_infinity_filter_override():
     result = ExperimentAnalysis(trials, metric="loss", mode="min", lexico_objectives=objectives)
     assert result.best_trial is trials[1]
     assert result.get_best_trial(filter_nan_and_inf=False) is trials[0]
+
+
+@pytest.mark.parametrize("mode, best", [("min", 1), ("max", 3)])
+@pytest.mark.parametrize("tolerance", [0.01, "5%", Decimal("0.01")])
+@pytest.mark.parametrize("huge", [10**400, -(10**400)], ids=["huge", "negative_huge"])
+def test_lexicographic_analysis_of_scores_that_do_not_mix_with_floats(mode, best, tolerance, huge):
+    # a Decimal doesn't mix with a float tolerance, and an int beyond the float range is no valid score
+    from flaml.tune.trial_runner import SimpleTrial
+    from flaml.tune.tune import ExperimentAnalysis
+
+    trials = []
+    for index, score in enumerate([huge, Decimal("1.0"), Decimal("1.5"), Decimal("2.0")]):
+        trial = SimpleTrial({"x": index})
+        trial.update_last_result({"score": score, "cost": Decimal(1)})
+        trial.set_status("TERMINATED")
+        trials.append(trial)
+    objectives = {
+        "metrics": ["score", "cost"],
+        "modes": [mode, "min"],
+        "tolerances": {"score": tolerance, "cost": 0.0},
+        "targets": {"score": -float("inf") if mode == "min" else float("inf"), "cost": -float("inf")},
+    }
+    result = ExperimentAnalysis(trials, metric="score", mode=mode, lexico_objectives=objectives)
+    assert result.best_trial is trials[best]
+    assert result.best_result["score"] is trials[best].last_result["score"]
+    assert result.best_config == {"x": best}
+    assert result.get_best_trial(filter_nan_and_inf=False) is trials[best]
+
+
+@pytest.mark.parametrize("mode", ["min", "max"])
+@pytest.mark.parametrize(
+    "worse, better",
+    [(2**53 + 1, 2**53), (Decimal("1.0000000000000000001"), 1), (Fraction(10**20 + 1, 10**20), np.int32(1))],
+)
+def test_lexicographic_search_is_exact(mode, worse, better):
+    # as floats, the scores are equal, and the worse one costs less
+    if mode == "max":
+        worse, better = better, worse
+    from flaml import tune
+    from flaml.tune._objectives import _lexico_best_index, _with_lexico_defaults
+    from flaml.tune.searcher.flow2 import FLOW2
+
+    objectives = {"metrics": ["score", "cost"], "modes": [mode, "min"]}
+    results = [{"score": worse, "cost": 0}, {"score": better, "cost": 1}]
+    searcher = FLOW2({"x": 0.5}, space={"x": tune.uniform(0, 1)}, lexico_objectives=objectives)
+    for index, result in enumerate(results):
+        config = searcher.suggest(str(index))
+        searcher.on_trial_complete(str(index), dict(result))
+    # the search prefers the same result as the selection
+    assert searcher.best_config == config
+    assert _lexico_best_index(results, _with_lexico_defaults(objectives)) == 1
+
+
+@pytest.mark.skipif(
+    np.finfo(np.longdouble).nmant <= np.finfo(float).nmant, reason="np.longdouble is as precise as a float"
+)
+def test_best_trial_keeps_the_digits_of_longdouble():
+    from flaml.tune.trial_runner import SimpleTrial
+    from flaml.tune.tune import ExperimentAnalysis
+
+    one = np.longdouble(1)
+    huge = np.finfo(np.longdouble).max / 4
+    # as floats, the first pair is equal and the second one infinite
+    for smaller, larger in ((one, one + np.longdouble(2) ** -60), (huge, huge * 2)):
+        trials = []
+        for score in (smaller, larger, smaller):
+            trial = SimpleTrial({})
+            trial.update_last_result({"score": score})
+            trial.set_status("TERMINATED")
+            trials.append(trial)
+        for scope in ("last", "all", "avg"):
+            analysis = ExperimentAnalysis(trials[1:], metric="score", mode="min")
+            assert analysis.get_best_trial(scope=scope) is trials[2]
+            analysis = ExperimentAnalysis(trials[:2], metric="score", mode="max")
+            assert analysis.get_best_trial(scope=scope) is trials[1]
+
+
+@pytest.mark.parametrize("bound", [float, Decimal])
+def test_lexicographic_search_with_decimals_matches_floats(bound):
+    from flaml import tune
+
+    def run(number, bound):
+        result = tune.run(
+            lambda config: {"loss": number(str(abs(config["x"] - 0.3))), "gain": number(str(config["x"]))},
+            config={"x": tune.uniform(0, 1)},
+            low_cost_partial_config={"x": 0.1},
+            lexico_objectives={
+                "metrics": ["loss", "gain"],
+                "modes": ["min", "max"],
+                "tolerances": {"loss": "5%", "gain": bound("0.01")},
+                "targets": {"loss": bound("0"), "gain": bound("1")},
+            },
+            num_samples=10,
+            mlflow_logging=False,
+            verbose=0,
+        )
+        assert isinstance(result.best_result["loss"], number)
+        return [trial.config for trial in result.trials], result.best_config
+
+    assert run(Decimal, bound) == run(float, float)
 
 
 def test_blendsearch_rejects_an_invalid_global_candidate_after_seeding():
