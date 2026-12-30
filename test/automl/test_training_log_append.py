@@ -312,3 +312,89 @@ def test_autofe_fit_append_preserves_records_without_resuming_previous_search(tm
     assert all(record.validation_loss == pytest.approx(0.9) for record in combined[len(first) :])
     checkpoint = json.loads(filename.read_text().splitlines()[-1])["curr_best_record_id"]
     assert checkpoint >= len(first)
+
+
+@pytest.mark.parametrize("log_type", ["all", "better"])
+@pytest.mark.parametrize("threshold", [None, 5, 1000])
+def test_retrain_from_log_respects_metric_constraints(tmp_path, log_type, threshold):
+    from sklearn.datasets import make_classification
+
+    def metric(X_val, y_val, estimator, *args):
+        n_trees = estimator.params["n_estimators"]
+        return float(n_trees), {"n_trees": n_trees}
+
+    X, y = make_classification(n_samples=200, n_features=5, random_state=0)
+    filename = tmp_path / "constraints.log"
+    fit = AutoML()
+    fit.fit(
+        X,
+        y,
+        task="classification",
+        metric=metric,
+        estimator_list=["lgbm"],
+        eval_method="holdout",
+        n_jobs=1,
+        seed=1,
+        max_iter=4,
+        metric_constraints=[] if threshold is None else [("n_trees", ">=", threshold)],
+        starting_points={"lgbm": [{"n_estimators": 4}, {"n_estimators": 8}]},
+        log_file_name=str(filename),
+        log_type=log_type,
+        verbose=0,
+        featurization="off",
+    )
+    with training_log_reader(filename) as reader:
+        records = list(reader.records())
+    assert records[0].config["n_estimators"] == 4
+    if threshold is not None:
+        assert [r.metric_constraints_satisfied for r in records] == [
+            r.logged_metric["n_trees"] >= threshold for r in records
+        ]
+    else:
+        assert all("metric_constraints_satisfied" not in vars(r) for r in records)
+    if threshold == 5:
+        assert fit.best_config["n_estimators"] >= threshold
+        assert max(record.validation_loss for record in records) > records[0].validation_loss
+
+    retrained = AutoML()
+    retrained.retrain_from_log(str(filename), X, y, task="classification", train_full=True, n_jobs=1)
+    assert retrained.model.params["n_estimators"] == fit.best_config["n_estimators"]
+    checkpoint = json.loads(filename.read_text().splitlines()[-1])["curr_best_record_id"]
+    assert records[checkpoint].config["n_estimators"] == fit.best_config["n_estimators"]
+
+    # Explicit record and last-trial selection must not impose feasibility ranking.
+    retrained.retrain_from_log(str(filename), X, y, task="classification", train_full=True, n_jobs=1, record_id=0)
+    assert retrained.model.params["n_estimators"] == 4
+    retrained.retrain_from_log(str(filename), X, y, task="classification", train_full=True, n_jobs=1, train_best=False)
+    assert retrained.model.params["n_estimators"] == records[-1].config["n_estimators"]
+
+
+def test_constrained_checkpoint_and_time_budget(tmp_path):
+    from flaml.automl.automl import _select_training_log_record
+
+    filename = tmp_path / "ranked.log"
+    with training_log_writer(filename) as writer:
+        for i, (loss, feasible, rows) in enumerate(
+            [
+                (0.1, False, 100),
+                (np.inf, True, 200),
+                (0.3, True, 100),
+                (0.01, False, 300),
+                (0.3, True, 200),
+                (0.2, True, 100),
+            ]
+        ):
+            writer.append(i, {}, 0.1, i, loss, {}, "rf", rows, metric_constraints_satisfied=feasible)
+        writer.checkpoint()
+    for cutoff, expected in [(1, 0), (3, 2), (4, 4), (5, 5)]:
+        best, _ = _select_training_log_record(filename, -1, cutoff, True)
+        assert best.record_id == expected
+    assert json.loads(filename.read_text().splitlines()[-1])["curr_best_record_id"] == 5
+    with training_log_reader(filename) as reader:
+        assert reader.get_record(3).metric_constraints_satisfied is False
+    # A legacy unconstrained record remains eligible without a new JSON field.
+    with training_log_writer(filename, append=True) as writer:
+        writer.append(0, {}, 0.1, 6, 0.15, {}, "rf", 100)
+    best, _ = _select_training_log_record(filename, -1, 6, True)
+    assert best.record_id == 6
+    assert "metric_constraints_satisfied" not in vars(best)
