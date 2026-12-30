@@ -267,6 +267,15 @@ def _satisfies_metric_constraints(result, metric_constraints) -> bool:
     return all(violation is not None and violation <= 0 for violation in violations)
 
 
+def _warn_if_infeasible(analysis, metric_constraints):
+    """Warn once per run if the best trial can't satisfy the constraints, as no trial does."""
+    if not metric_constraints:
+        return
+    results = [t.last_result for t in analysis.trials if t.last_result and getattr(t, "status", None) != Trial.ERROR]
+    if results and not any(_satisfies_metric_constraints(result, metric_constraints) for result in results):
+        logger.warning("No trial satisfied metric_constraints; the best trial is chosen among all the trials.")
+
+
 def _constrained_best_trial(trials, metric_constraints, select):
     """Select the best trial with ``select``, preferring trials that satisfy the metric constraints.
 
@@ -626,7 +635,7 @@ def run(
     num_samples: Optional[int] = 1,
     resources_per_trial: Optional[dict] = None,
     config_constraints: Optional[List[Tuple[Callable[[dict], float], str, float]]] = None,
-    metric_constraints: Optional[List[Tuple[str, str, float]]] = None,
+    metric_constraints: Optional[List[Union[Tuple[str, str, float], Tuple[str, str, float, str]]]] = None,
     max_failure: Optional[int] = 100,
     use_ray: Optional[bool] = False,
     use_spark: Optional[bool] = False,
@@ -793,7 +802,9 @@ def run(
             A nested metric is named by its keys joined with "/", e.g., "val/precision".
             A trial that reports NaN for a constrained metric, or no numeric value for it,
             doesn't satisfy the constraint, so a metric that is never reported makes every
-            trial infeasible. The best trial is chosen among the trials that satisfy all
+            trial infeasible. With "skip" as the fourth item, e.g.,
+            `("gpu_memory", "<=", 8, "skip")`, the constraint isn't checked for a trial without
+            a value or with NaN. The best trial is chosen among the trials that satisfy all
             the constraints, or among all trials if none does or none of them has a valid
             objective value. If `search_alg` is a CFO or BlendSearch, these must be the same
             constraints as its own metric_constraints, in any order, or None to use those.
@@ -1261,6 +1272,8 @@ def run(
                 analysis = _RayExperimentAnalysis.__new__(_RayExperimentAnalysis)
                 analysis.__dict__.update(native.__dict__)
                 analysis.metric_constraints = metric_constraints
+            if not automl_info:
+                _warn_if_infeasible(analysis, metric_constraints)
             if log_file_name:
                 with open(log_file_name, "w") as f:
                     for trial in analysis.trials:
@@ -1464,6 +1477,8 @@ def run(
                         metric_constraints=metric_constraints,
                     )
                     analysis.search_space = config
+                    if not automl_info:
+                        _warn_if_infeasible(analysis, metric_constraints)
 
                     if _internal_mlflow:
                         mlflow_integration.log_tune(analysis, metric)
@@ -1579,6 +1594,8 @@ def run(
             metric_constraints=metric_constraints,
         )
         analysis.search_space = config
+        if not automl_info:
+            _warn_if_infeasible(analysis, metric_constraints)
         if _internal_mlflow:
             mlflow_integration.log_tune(analysis, metric)
             mlflow_finalized = True

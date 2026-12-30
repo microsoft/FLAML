@@ -799,13 +799,20 @@ def default_cv_score_agg_func(val_loss_folds, log_metrics_folds):
         if metrics_to_log is None:
             metrics_to_log = single_fold
         elif isinstance(metrics_to_log, dict):
-            metrics_to_log = {k: metrics_to_log[k] + v for k, v in single_fold.items()}
+            # a metric without a value in one of the folds has no average
+            metrics_to_log = {
+                k: metrics_to_log[k] + v
+                for k, v in single_fold.items()
+                if v is not None and metrics_to_log.get(k) is not None
+            }
         else:
             metrics_to_log += single_fold
     if metrics_to_log:
         n = len(val_loss_folds)
         metrics_to_log = (
-            {k: v / n for k, v in metrics_to_log.items()} if isinstance(metrics_to_log, dict) else metrics_to_log / n
+            {k: v / n for k, v in metrics_to_log.items() if v is not None}
+            if isinstance(metrics_to_log, dict)
+            else metrics_to_log / n
         )
     return metric_to_minimize, metrics_to_log
 

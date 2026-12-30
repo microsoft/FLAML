@@ -264,6 +264,13 @@ class TestDefaultCvScoreAggFunc:
         assert loss == pytest.approx(0.3)
         assert metrics == pytest.approx(0.7)
 
+    @pytest.mark.parametrize("folds", [[{}, {"m": 1.0}], [{"m": 1.0}, {}], [{"m": None}, {"m": None}], [{"m": None}]])
+    def test_metric_without_a_value_in_a_fold(self, folds):
+        """Such a metric has no average, but the other ones do."""
+        folds = [{"acc": 0.5, **fold} for fold in folds]
+        _, metrics = default_cv_score_agg_func([0.5] * len(folds), folds)
+        assert metrics == {"acc": 0.5}
+
     def test_none_metrics(self):
         """Lines 604-605: first fold initializes."""
         val_losses = [0.5]

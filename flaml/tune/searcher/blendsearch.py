@@ -74,7 +74,7 @@ class BlendSearch(Searcher):
         reduction_factor: Optional[float] = None,
         global_search_alg: Optional[Searcher] = None,
         config_constraints: Optional[List[Tuple[Callable[[dict], float], str, float]]] = None,
-        metric_constraints: Optional[List[Tuple[str, str, float]]] = None,
+        metric_constraints: Optional[List[Union[Tuple[str, str, float], Tuple[str, str, float, str]]]] = None,
         seed: Optional[int] = 20,
         cost_attr: Optional[str] = "auto",
         cost_budget: Optional[float] = None,
@@ -132,7 +132,8 @@ class BlendSearch(Searcher):
                 E.g., `[("precision", ">=", 0.9)]`. The sign can be ">=" or "<=".
                 A nested metric is named by its keys joined with "/", e.g., "val/precision".
                 A trial that reports NaN for a constrained metric, or no numeric value for it,
-                is treated as violating the constraint.
+                is treated as violating the constraint. With "skip" as the fourth item, e.g.,
+                `("gpu_memory", "<=", 8, "skip")`, the constraint isn't checked for such a trial.
             seed: An integer of the random seed.
             cost_attr: None or str to specify the attribute to evaluate the cost of different trials.
                 Default is "auto", which means that we will automatically choose the cost attribute to use (depending
@@ -600,7 +601,11 @@ class BlendSearch(Searcher):
         # feasible one when its objective is far better; _metric_target prefers the feasible one
         cap = self.penalty**2
         reported = {key: value for key, value in result.items() if not isinstance(value, _PlaceholderCost)}
-        for i, violation in enumerate(_metric_constraint_violations(reported, self._metric_constraints)):
+        constraints = self._metric_constraints
+        if reward_only:
+            # the other metrics are unknown here, not missing, so "skip" doesn't apply
+            constraints = [constraint[:3] for constraint in constraints]
+        for i, violation in enumerate(_metric_constraint_violations(reported, constraints)):
             if violation is None:
                 if reward_only:
                     # the result can still start a local search

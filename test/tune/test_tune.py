@@ -466,6 +466,58 @@ def test_unknown_constraint_value_is_infeasible(margin):
     assert analysis.best_config["x"] == 0.5
 
 
+@pytest.mark.parametrize("search_alg", [None, "CFO"])
+@pytest.mark.parametrize("skip, best", [((), 0.5), (("skip",), -3.0)])
+def test_skipped_constraint_passes_only_without_a_value(search_alg, skip, best):
+    from flaml import tune
+
+    def evaluate(config):
+        # -4.5 violates the constraint, and -3 has no value for it
+        margins = {-4.5: {"margin": -1}, -3.0: {}, 0.5: {"margin": 1}}
+        return {"loss": config["x"], **margins[config["x"]]}
+
+    analysis = tune.run(
+        evaluate,
+        config={"x": tune.uniform(-5, 5)},
+        metric="loss",
+        mode="min",
+        search_alg=search_alg,
+        points_to_evaluate=[{"x": -4.5}, {"x": -3.0}, {"x": 0.5}],
+        num_samples=3,
+        metric_constraints=[("margin", ">=", 0, *skip)],
+    )
+    assert analysis.best_config["x"] == best
+
+
+@pytest.mark.parametrize("threshold, warned", [(0, 0), (10, 1)])
+def test_run_without_a_feasible_trial_warns_once(monkeypatch, threshold, warned):
+    import importlib
+
+    from flaml import tune
+
+    warnings = []
+    monkeypatch.setattr(importlib.import_module("flaml.tune.tune").logger, "warning", warnings.append)
+
+    def evaluate(config):
+        if config["x"] == 20:
+            # the report of a failed trial doesn't count
+            tune.report(loss=0, margin=20)
+            return {}
+        return {"loss": config["x"], "margin": config["x"]}
+
+    analysis = tune.run(
+        evaluate,
+        config={"x": tune.uniform(1, 25)},
+        metric="loss",
+        mode="min",
+        points_to_evaluate=[{"x": 20}, {"x": 2}, {"x": 3}],
+        num_samples=3,
+        metric_constraints=[("margin", ">=", threshold)],
+    )
+    assert analysis.best_config == {"x": 2}
+    assert sum("No trial satisfied metric_constraints" in message for message in warnings) == warned
+
+
 def test_best_result_respects_searcher_and_lexico_metric_constraints():
     from flaml import tune
 
@@ -604,6 +656,8 @@ def test_evaluated_reward_can_prove_the_metric_constraint(mode, reward, worse, b
         (0.1, [("time_total_s", "<=", 10)]),
         (0.1, [("time_total_s", ">=", 10)]),
         (0.1, [("time_total_s", "<=", 10), ("time_total_s", ">=", 10)]),
+        # the metric is unknown for a reward, not missing
+        (0.1, [("precision", ">=", 0.5, "skip")]),
     ],
 )
 def test_evaluated_reward_that_does_not_prove_the_metric_constraints(reward, constraints):
@@ -646,6 +700,7 @@ def test_evaluated_reward_that_does_not_prove_the_metric_constraints(reward, con
         ("max", [0.9, 0.6, 0.8], [("loss", "<=", 0.5)], 1),
         # the rewards don't show whether a constraint on another metric holds
         ("min", [0.8, 0.1], [("precision", ">=", 0.5)], 1),
+        ("min", [0.8, 0.1], [("precision", ">=", 0.5, "skip")], 1),
         ("min", [0.8, 0.1, 0.6], [("loss", ">=", 0.5), ("precision", ">=", 0.5)], 2),
         ("min", [0.8, 0.1], None, 1),
         # the reward of a failed trial satisfies the constraint, but its point is no start point
@@ -674,7 +729,7 @@ def test_search_starts_from_the_best_feasible_reward(searcher, mode, rewards, co
     assert [result["config"] for result in search._result.values()] == [points[start]]
     holds = all(
         name == "loss" and (rewards[start] <= threshold if sign == "<=" else rewards[start] >= threshold)
-        for name, sign, threshold in constraints or []
+        for name, sign, threshold, *_ in constraints or []
     )
     assert search._metric_constraint_satisfied == holds
     violated = constraints is not None and not holds and len(constraints) == 1 and constraints[0][0] == "loss"
@@ -1098,8 +1153,10 @@ def test_metric_constraints_must_match_search_alg():
         # equal in NumPy 2, but 0.1000000005 satisfies only the first one
         ([("m", "<=", np.float32(0.1))], [("m", "<=", 0.1)], False),
         ([("m", "<=", 2**53)], [("m", "<=", np.int64(2**53 + 1))], False),
+        ([("m", "<=", 1, "skip")], [("m", "<=", 1.0, "skip")], True),
+        ([("m", "<=", 1, "skip")], [("m", "<=", 1)], False),
     ],
-    ids=["mixed_types", "infinite", "beyond_float", "float32", "large_int"],
+    ids=["mixed_types", "infinite", "beyond_float", "float32", "large_int", "skip", "skip_differs"],
 )
 def test_constraints_of_searcher_and_run_are_compared_exactly(constraints, others, same):
     from flaml import CFO, tune
@@ -1129,6 +1186,9 @@ def test_constraints_of_searcher_and_run_are_compared_exactly(constraints, other
         # Decimal.is_nan() recognizes a signaling NaN without converting it; float() of it would raise
         (("loss", "<=", Decimal("sNaN")), "must be a number other than NaN"),
         (("loss", "<=", "1"), "must be a number other than NaN"),
+        (("loss", "<=", 1, "ignore"), "must be 'skip'"),
+        (("loss", "<=", 1, None), "must be 'skip'"),
+        (("loss", "<=", 1, "skip", "skip"), r"must be a \(metric, sign, threshold\) tuple"),
     ],
 )
 def test_metric_constraint_sign_is_checked(constraint, message):

@@ -206,13 +206,21 @@ def _real_kind(value):
     return "nan" if nan else "number"
 
 
+def _is_missing(value):
+    """Whether there is no value, for one read with ``_scalar``."""
+    return value is None or np.ma.is_masked(value) and np.size(value) == 1
+
+
 def _check_metric_constraints(metric_constraints):
     """Raise ValueError for a ``(metric, sign, threshold)`` constraint whose sign isn't "<=" or ">="
     or whose threshold isn't a number (``inf`` and ``-inf`` are allowed, NaN isn't; a 0-d array
-    is read with ``.item()``)."""
+    is read with ``.item()``). An optional fourth item must be "skip"."""
     for constraint in metric_constraints or ():
-        if len(constraint) != 3:
-            raise ValueError(f"Metric constraint {constraint!r} must be a (metric, sign, threshold) tuple.")
+        if len(constraint) not in (3, 4):
+            raise ValueError(
+                f"Metric constraint {constraint!r} must be a (metric, sign, threshold) tuple, "
+                "optionally with 'skip' as the fourth item."
+            )
         if constraint[1] not in ("<=", ">="):
             raise ValueError(f"The sign of metric constraint {tuple(constraint)} must be '<=' or '>='.")
         if _real_kind(_scalar(constraint[2])) != "number":
@@ -220,6 +228,13 @@ def _check_metric_constraints(metric_constraints):
                 f"The threshold of metric constraint {tuple(constraint)} must be a number other than NaN, "
                 f"got {type(constraint[2]).__name__}."
             )
+        if not _is_skip(constraint[3:]):
+            raise ValueError(f"The fourth item of metric constraint {tuple(constraint)} must be 'skip'.")
+
+
+def _is_skip(options):
+    """Whether the items after the threshold of a constraint are valid: none, or "skip"."""
+    return len(options) == 0 or isinstance(options[0], str) and options[0] == "skip"
 
 
 _SMALLEST_POSITIVE = math.ulp(0.0)
@@ -230,10 +245,11 @@ def _same_metric_constraints(constraints, others):
     the trials are checked against them: np.float32(0.1) isn't 0.1, but Fraction(1, 2) is 0.5."""
 
     def key(constraint):
-        name, sign, threshold = constraint
+        name, sign, threshold, *skip = constraint
         threshold = _scalar(threshold)
         exact = _as_fraction(threshold)
-        return name, sign, float(threshold) if exact is None else exact  # None for an infinite one
+        # the exact value is None for an infinite threshold
+        return name, sign, float(threshold) if exact is None else exact, bool(skip)
 
     return Counter(map(key, constraints or ())) == Counter(map(key, others or ()))
 
@@ -261,14 +277,15 @@ def _metric_constraint_violations(result, metric_constraints):
     metric function, except for ``pred_time``, which it reports in the result itself. NaN
     can't satisfy a constraint, so its violation is ``inf``. The entry is None when the
     result has no numeric value for the metric: it is absent, None, masked or an array holding
-    None. A 0-d or one-element array is read as the number it holds.
+    None. A 0-d or one-element array is read as the number it holds. A constraint with "skip" as
+    its fourth item holds for NaN and for a missing value, but not for another one, e.g., a string.
     """
     from .trial import flatten_dict  # trial.py imports this module
 
     _check_metric_constraints(metric_constraints)
     result = flatten_dict(result or {})
     violations = []
-    for name, sign, threshold in metric_constraints:
+    for name, sign, threshold, *skip in metric_constraints:
         threshold = _scalar(threshold)
         # a custom metric can log the validation loss, and return another "val_loss" to minimize
         names = [f"metric_for_logging/{name}", name]
@@ -276,7 +293,9 @@ def _metric_constraint_violations(result, metric_constraints):
             names.reverse()
         value = _scalar(result.get(names[0], result.get(names[1])))
         kind = _real_kind(value)
-        if kind is None:
+        if skip and (kind == "nan" or _is_missing(value)):
+            violations.append(0)
+        elif kind is None:
             violations.append(None)
         elif kind == "nan":
             violations.append(math.inf)

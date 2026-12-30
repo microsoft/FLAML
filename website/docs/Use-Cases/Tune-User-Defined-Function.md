@@ -432,6 +432,7 @@ analysis = tune.run(
 You can also specify a list of metric constraints to be satisfied via the argument `metric_constraints`. Each element in the `metric_constraints` list is a tuple that consists of (1) a string specifying the name of the metric (the metric name must be defined and returned in the user-defined `evaluation_function`); (2) an operation chosen from "\<=" or ">="; (3) a numerical threshold.
 A nested metric is named by its keys joined with "/", e.g., `"val/precision"` for a result `{"val": {"precision": 0.9}}`.
 A trial that reports NaN for a constrained metric, or no numeric value for it, is treated as violating the constraint, so a metric that is never reported makes every trial infeasible.
+Add `"skip"` as the fourth element, e.g., `("gpu_memory", "<=", 8, "skip")`, if a trial without a value should pass. A constraint on a metric that no trial reports is then never checked.
 The best trial of the returned analysis is chosen among the trials that satisfy all the constraints, or among all the trials if none does or none of them has a valid objective value.
 If `search_alg` is a CFO or BlendSearch instance, `metric_constraints` must be the same constraints as its own, in any order, or be left out to use those; the searcher penalizes only its own constraints.
 

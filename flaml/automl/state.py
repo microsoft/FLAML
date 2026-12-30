@@ -22,7 +22,7 @@ def satisfies_metric_constraints(result, metric_constraints) -> bool:
     """Whether a trial result satisfies every ``(metric, sign, threshold)`` constraint.
 
     The rule is the one of the search, see ``_metric_constraint_violations``. A missing or
-    NaN value doesn't satisfy the constraint.
+    NaN value doesn't satisfy the constraint, unless "skip" is its fourth item.
     """
     violations = _metric_constraint_violations(result, metric_constraints or ())
     return all(violation is not None and violation <= 0 for violation in violations)
