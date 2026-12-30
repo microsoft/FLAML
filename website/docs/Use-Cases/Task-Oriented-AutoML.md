@@ -528,12 +528,23 @@ automl.fit(
 
 ### Ensemble
 
-To use stacked ensemble after the model search, set `ensemble=True` or a dict. When `ensemble=True`, the final estimator and `passthrough` in the stacker will be automatically chosen. You can specify customized final estimator or passthrough option:
+By default, `AutoML.fit()` returns the best individual model found during the search. For tabular classification and regression, you can also combine several models.
 
-- "final_estimator": an instance of the final estimator in the stacker.
-- "passthrough": True (default) or False, whether to pass the original features to the stacker.
+| `ensemble`        | How FLAML predicts                                                                                                                     |
+| ----------------- | -------------------------------------------------------------------------------------------------------------------------------------- |
+| `False` (default) | Use the individual trial with the best validation result.                                                                              |
+| `True`            | Fit a stacker that learns how to use the predictions of different learners.                                                            |
+| `"caruana"`       | Learn weights from validation predictions and average the selected models. Multiple configurations of the same learner can contribute. |
 
-**Important Note:** The hyperparameters of a custom `final_estimator` are **NOT automatically tuned**. If you provide an estimator instance (e.g., `CatBoostClassifier()`), it will use the parameters you specified or their defaults. To use specific hyperparameters, you must set them when creating the estimator instance. If `final_estimator` is not provided, the best model found during the search will be used as the final estimator (recommended for best performance).
+#### Stacking
+
+Set `ensemble=True` or pass a dictionary of stacking options. With at least two eligible learners, FLAML builds a stack from their tuned configurations. You can customize the stacker with the following options.
+
+- `final_estimator` specifies the model that combines the base predictions.
+- `passthrough` controls whether the stacker also receives the original features. It defaults to `True`.
+- `n_jobs` controls parallelism in the stacker.
+
+**Important Note:** A custom `final_estimator` uses the hyperparameters you supply when creating the estimator instance and its defaults for the remaining parameters. If you omit it, FLAML passes the currently retained estimator to the stacker. When the search deferred training the winner to the final refit, this can be `None` and scikit-learn uses its default final estimator.
 
 For example,
 
@@ -566,6 +577,62 @@ automl.fit(
     },
 )
 ```
+
+#### Caruana weighted voting
+
+Use `ensemble="caruana"` to try a weighted average when different configurations make complementary errors. For classification, FLAML averages the class probabilities and predicts the class with the highest combined probability. For regression, it averages the numerical predictions.
+
+```python
+from sklearn.datasets import load_iris
+from sklearn.metrics import log_loss
+from sklearn.model_selection import train_test_split
+
+from flaml import AutoML
+
+X, y = load_iris(return_X_y=True, as_frame=True)
+X_train, X_test, y_train, y_test = train_test_split(
+    X, y, test_size=0.2, stratify=y, random_state=42
+)
+automl = AutoML()
+automl.fit(
+    X_train,
+    y_train,
+    task="classification",
+    metric="log_loss",
+    estimator_list=["rf", "extra_tree", "lgbm"],
+    max_iter=15,
+    ensemble="caruana",
+    eval_method="cv",
+    n_splits=3,
+    n_jobs=1,
+    seed=42,
+)
+
+print("Best individual validation loss", automl.best_loss)
+print("Vote validation loss", automl.model.validation_loss_)
+for name, weight in zip(automl.model.named_estimators_, automl.model.weights):
+    print(name, weight)
+probabilities = automl.predict_proba(X_test)
+print("Test log loss", log_loss(y_test, probabilities, labels=automl.classes_))
+```
+
+For regression, use `task="regression"` with a metric such as `"rmse"` and call `automl.predict(X_test)`. To adjust the two limits, pass `ensemble={"method": "caruana", "max_candidates": 20, "iterations": 10}`. Both values must be positive integers.
+
+FLAML uses [ensemble selection with replacement](https://doi.org/10.1145/1015330.1015432) with an initial group of high-scoring trials.
+
+1. During search, keep validation predictions for up to `max_candidates` valid trials (default 50), ranked by validation loss. Each prediction comes from a model trained with that row held out. With cross-validation, FLAML scores each fold separately and averages the fold losses.
+1. Start with up to five candidates within 5% of the best individual score. The initial group uses at most half the selection steps, rounded down, with a minimum of one.
+1. At each step, try adding each candidate and keep the addition that gives the best combined score. A candidate can be picked repeatedly. The initial group counts toward `iterations` (default 15), capped at `max_iter`. These steps reuse stored predictions and cost no additional search trials.
+1. Keep the earliest group with the best combined score. If a candidate appears three times in a group of ten, it receives a weight of 0.3. FLAML refits each distinct selected configuration once on the training data. A separately supplied validation set stays outside these fits.
+
+`automl.best_estimator`, `best_config` and `best_loss` describe the individual search winner. The fitted vote supplies predictions, even if its validation loss exceeds the winner's. A vote can also contain a single model. Classification requires `predict_proba` for voting. If a search finds an individual winner but no valid candidates for voting, FLAML logs a warning and returns the winner. Use a separate test set to estimate performance on new data.
+
+**Resources.** A larger candidate limit keeps more predictions in memory. For classification, storage grows with the number of validation rows, candidates and classes. The search time budget excludes final selection and refitting. Each selected member adds prediction work at inference time.
+
+**Supported settings.** Use local sequential trials, `retrain_full=True`, a built-in split strategy and the default fold aggregation. Voting uses the full training partition for each trial, disables automatic rare-class augmentation and keeps internal training and validation rows disjoint. As with stacking, automatic feature engineering is disabled. Pass a common `sample_weight` for all learners. Custom metrics, metric constraints, `pred_time_limit`, resampling with `resampler`, Ray and Spark are unsupported.
+
+- Classification supports `accuracy`, `micro_f1`, `macro_f1` and `log_loss`. Binary tasks also support `f1`, `ap`, `roc_auc` and `roc_auc_weighted`. For multiclass AUC, use `roc_auc_ovr`, `roc_auc_ovo` or their weighted variants.
+- Regression supports `r2`, `mse`, `rmse`, `mae` and `mape`.
 
 ### Resampling strategy
 

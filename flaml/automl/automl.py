@@ -18,6 +18,7 @@ from typing import Callable, List, Optional, Union
 import numpy as np
 
 from flaml import tune
+from flaml.automl.ensemble import CaruanaSelection, caruana_options
 from flaml.automl.gpu import with_gpu_request
 from flaml.automl.logger import logger, logger_formatter
 from flaml.automl.ml import (
@@ -418,16 +419,18 @@ class AutoML(BaseEstimator):
             max_iter: An integer of the maximal number of iterations.
             sample: A boolean of whether to sample the training data during
                 search.
-            ensemble: boolean or dict | default=False. Whether to perform
-                ensemble after search. Can be a dict with keys 'passthrough'
-                and 'final_estimator' to specify the passthrough and
-                final_estimator in the stacker. The dict can also contain
-                'n_jobs' as the key to specify the number of jobs for the stacker.
-                Note: The hyperparameters of a custom 'final_estimator' are NOT
-                automatically tuned. If you provide an estimator instance (e.g.,
-                CatBoostClassifier()), it will use the parameters you specified
-                or their defaults. If 'final_estimator' is not provided, the best
-                model found during the search will be used as the final estimator.
+            ensemble: bool, "caruana" or dict | default=False. False returns the
+                best individual model. True builds a stack when at least two
+                learners are available. A stacking dict accepts 'passthrough',
+                'final_estimator' and 'n_jobs'. A custom final estimator uses
+                the supplied hyperparameters without further tuning.
+                "caruana" learns voting weights from held-out predictions of
+                local tabular classification or regression trials. Use
+                `{"method": "caruana", "max_candidates": 50, "iterations": 15}`
+                to change the candidate limit and selection count. Requires
+                sequential trials, a supported built-in metric, and retrain_full=True.
+                Selection and final fits can take additional time after search.
+                See the [ensemble guide](/docs/Use-Cases/Task-Oriented-AutoML#ensemble).
             eval_method: A string of resampling strategy, one of
                 ['auto', 'cv', 'holdout'].
             split_ratio: A float of the valiation data percentage for holdout.
@@ -2455,16 +2458,18 @@ class AutoML(BaseEstimator):
                 only one model will be trained per estimator.
             sample: A boolean of whether to sample the training data during
                 search.
-            ensemble: boolean or dict | default=False. Whether to perform
-                ensemble after search. Can be a dict with keys 'passthrough'
-                and 'final_estimator' to specify the passthrough and
-                final_estimator in the stacker. The dict can also contain
-                'n_jobs' as the key to specify the number of jobs for the stacker.
-                Note: The hyperparameters of a custom 'final_estimator' are NOT
-                automatically tuned. If you provide an estimator instance (e.g.,
-                CatBoostClassifier()), it will use the parameters you specified
-                or their defaults. If 'final_estimator' is not provided, the best
-                model found during the search will be used as the final estimator.
+            ensemble: bool, "caruana" or dict | default=False. False returns the
+                best individual model. True builds a stack when at least two
+                learners are available. A stacking dict accepts 'passthrough',
+                'final_estimator' and 'n_jobs'. A custom final estimator uses
+                the supplied hyperparameters without further tuning.
+                "caruana" learns voting weights from held-out predictions of
+                local tabular classification or regression trials. Use
+                `{"method": "caruana", "max_candidates": 50, "iterations": 15}`
+                to change the candidate limit and selection count. Requires
+                sequential trials, a supported built-in metric, and retrain_full=True.
+                Selection and final fits can take additional time after search.
+                See the [ensemble guide](/docs/Use-Cases/Task-Oriented-AutoML#ensemble).
             eval_method: A string of resampling strategy, one of
                 ['auto', 'cv', 'holdout'].
             split_ratio: A float of the valiation data percentage for holdout.
@@ -2853,6 +2858,26 @@ class AutoML(BaseEstimator):
         min_sample_size = self._settings.get("min_sample_size") if min_sample_size is None else min_sample_size
         use_ray = self._settings.get("use_ray") if use_ray is None else use_ray
         use_spark = self._settings.get("use_spark") if use_spark is None else use_spark
+        voting = caruana_options(ensemble)
+        if voting is not None:
+            if task.name not in ("classification", "binary", "multiclass", "regression"):
+                raise ValueError("Caruana voting supports tabular classification and regression.")
+            if (
+                use_ray is not False
+                or use_spark
+                or n_concurrent_trials != 1
+                or isinstance(X_train, psDataFrame)
+                or isinstance(dataframe, psDataFrame)
+            ):
+                raise ValueError("Caruana voting requires local sequential trials.")
+            if retrain_full is not True:
+                raise ValueError("Caruana voting requires retrain_full=True to refit the selected trials.")
+            if self._metric_constraints:
+                raise ValueError("Caruana voting does not support metric_constraints or pred_time_limit.")
+            if not isinstance(split_type, str) or cv_score_agg_func or self._settings.get("cv_score_agg_func"):
+                raise ValueError("Caruana voting requires a built-in split_type and the default CV aggregation.")
+            # Keep validation rows disjoint and comparable across the whole trial library.
+            sample = auto_augment = allow_label_overlap = False
         if use_spark and use_ray is not False:
             raise ValueError("use_spark and use_ray cannot be both True.")
         elif use_spark:
@@ -3081,6 +3106,8 @@ class AutoML(BaseEstimator):
         self._explicit_validation = X_val is not None
         self._n_splits = n_splits
         self._prepare_data(eval_method, split_ratio, n_splits)
+        if voting is not None and self._state.estimator_weights:
+            raise ValueError("Caruana voting requires common sample_weight across learners.")
 
         # infer the signature of the input/output data
         if self.mlflow_integration is not None:
@@ -3273,6 +3300,11 @@ class AutoML(BaseEstimator):
                 self._sample = False
         self._active_estimators = estimator_list.copy()
         self._ensemble = ensemble
+        if voting is not None:
+            if max_iter < 2:
+                raise ValueError("Caruana voting requires max_iter >= 2 for validation.")
+            voting["iterations"] = min(voting["iterations"], max_iter)
+        self._caruana_options = voting
         self._max_iter = max_iter
         self._mem_thres = mem_thres
         self._pred_time_limit = pred_time_limit
@@ -3714,7 +3746,7 @@ class AutoML(BaseEstimator):
                 **({"training_info": training_info} if training_info is not None else {}),
             )
 
-    def _search_sequential(self):
+    def _search_sequential(self, caruana=None):
         try:
             from ray import __version__ as ray_version
 
@@ -3861,6 +3893,9 @@ class AutoML(BaseEstimator):
                         mode=None,
                         metric_target=self._state.best_loss,
                     )
+            if caruana is not None:
+                # A failed or cancelled trial may have evaluated only some folds.
+                caruana.pending.clear()
             start_run_time = time.time()
             analysis = tune.run(
                 search_state.training_function,
@@ -3888,6 +3923,8 @@ class AutoML(BaseEstimator):
             ):
                 result = analysis.trials[-1].last_result
                 self._update_search_state(search_state, result, time_used)
+                if caruana is not None:
+                    caruana.add_trial(estimator, AutoMLState.sanitize(search_state.config), search_state.val_loss)
                 if self._estimator_index is None:
                     # update init eci estimate
                     eci_base = search_state.init_eci
@@ -4032,6 +4069,9 @@ class AutoML(BaseEstimator):
         return True
 
     def _search(self):
+        caruana = None
+        if self._caruana_options is not None:
+            caruana = CaruanaSelection(self._state, **self._caruana_options)
         # initialize the search_states
         self._eci = []
         self._state.best_loss = float("+inf")
@@ -4085,6 +4125,12 @@ class AutoML(BaseEstimator):
                     search_state=state,
                     estimator=estimator,
                 )
+        elif caruana is not None:
+            self._state.metric = caruana
+            try:
+                self._search_sequential(caruana)
+            finally:
+                self._state.metric = caruana.metric
         elif self._use_ray is False and self._use_spark is False:
             self._search_sequential()
         else:
@@ -4107,11 +4153,7 @@ class AutoML(BaseEstimator):
             if self._trained_estimator:
                 logger.info(f"selected model: {self._trained_estimator.model}")
             estimators = []
-            if self._ensemble and self._state.task in (
-                "binary",
-                "multiclass",
-                "regression",
-            ):
+            if self._ensemble and caruana is None and self._state.task in ("binary", "multiclass", "regression"):
                 search_states = list(x for x in self._search_states.items() if x[1].best_config)
                 search_states.sort(key=lambda x: _loss_order(x[1].best_feasible, x[1].best_loss))
                 estimators = [
@@ -4138,7 +4180,11 @@ class AutoML(BaseEstimator):
                     if _to_exact(x[1].best_loss) < 4 * _to_exact(self._selected.best_loss)
                 ]
                 logger.info([(estimator[0], estimator[1].params) for estimator in estimators])
-            if len(estimators) > 1:
+            if caruana is not None and not caruana.candidates:
+                logger.warning("No valid predictions for Caruana voting. Using the best individual model.")
+            if caruana is not None and caruana.candidates:
+                self._trained_estimator = caruana.fit(self._state)
+            elif len(estimators) > 1:
                 if self._state.task.is_classification():
                     from sklearn.ensemble import StackingClassifier as Stacker
                 else:

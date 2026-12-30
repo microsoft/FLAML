@@ -1,0 +1,261 @@
+"""Tests for weighted voting over FLAML validation predictions."""
+
+import pickle
+
+import numpy as np
+import pytest
+from sklearn.datasets import load_diabetes, load_iris, make_classification
+from sklearn.metrics import accuracy_score, log_loss, mean_squared_error, roc_auc_score
+from sklearn.model_selection import train_test_split
+
+from flaml import AutoML
+from flaml.automl.ensemble import CaruanaSelection, _select
+from flaml.automl.model import RandomForestEstimator
+from flaml.automl.state import AutoMLState
+from flaml.automl.task.factory import task_factory
+
+
+def test_replacement_and_earliest_best_prefix():
+    # The first perfect prediction occurs at 1, -2, 1. Later multiples of three tie.
+    predictions = [np.array([value], dtype=float) for value in (1, -2, -2)]
+    weights, score = _select(predictions, lambda p: -abs(p[0]), 8)
+    assert score == 0
+    assert weights == {0: 2 / 3, 1: 1 / 3}
+    np.testing.assert_array_equal(predictions[0], [1])
+
+
+def test_initial_group_respects_margin_and_limit():
+    predictions = [np.array([value]) for value in (1, 0.96, 0.96, 0.96, 0.96, 0.96, 0.94)]
+    weights, _ = _select(predictions, lambda p: p[0], 15)
+    assert list(weights) == list(range(5))
+    assert _select(predictions, lambda p: p[0], 1) == ({0: 1.0}, 1.0)
+
+
+def test_mean_of_weighted_fold_losses_and_invalid_trials():
+    state = AutoMLState()
+    state.task = task_factory("regression", None, None)
+    state.log_training_metric = False
+    state.metric = "rmse"
+    state.kf = None
+    library = CaruanaSelection(state, iterations=4, max_candidates=1)
+    library.n_folds = 2
+    library.folds = [(np.array([0, 0]), np.array([3, 1])), (np.array([0, 0]), None)]
+    library.pending = [np.zeros(2), None]
+    library.add_trial("rf", {}, np.inf)
+    assert library.candidates == []
+    library.pending = [np.array([0, 2]), np.array([3, 3])]
+    library.add_trial("rf", {}, 2)
+    # Fold RMSEs are 1 and 3. Pooling all rows would give a different result.
+    assert library._score(library.candidates[0].predictions) == pytest.approx(-2)
+
+
+def test_failed_trial_does_not_contribute_stale_folds(monkeypatch):
+    from flaml import tune
+
+    original = tune.run
+    calls = 0
+
+    def fail_first(*args, **kwargs):
+        nonlocal calls
+        analysis = original(*args, **kwargs)
+        calls += 1
+        if calls == 1:
+            analysis.trials[-1].status = "ERROR"
+        return analysis
+
+    monkeypatch.setattr(tune, "run", fail_first)
+    X, y = load_diabetes(return_X_y=True)
+    model = AutoML()
+    model.fit(
+        X,
+        y,
+        task="regression",
+        eval_method="cv",
+        n_splits=3,
+        estimator_list=["rf", "extra_tree"],
+        max_iter=5,
+        n_jobs=1,
+        verbose=0,
+        ensemble="caruana",
+    )
+    assert model.modelcount == 4
+    assert np.isfinite(model.model.validation_loss_)
+
+
+def test_label_only_learner_falls_back_to_search_winner(monkeypatch):
+    def unavailable(self, X):
+        raise NotImplementedError
+
+    monkeypatch.setattr(RandomForestEstimator, "predict_proba", unavailable)
+    X, y = load_iris(return_X_y=True)
+    model = AutoML()
+    model.fit(
+        X,
+        y,
+        task="classification",
+        metric="accuracy",
+        max_iter=3,
+        ensemble="caruana",
+        estimator_list=["rf"],
+        eval_method="holdout",
+        n_jobs=1,
+        verbose=0,
+    )
+    assert isinstance(model.model, RandomForestEstimator)
+    assert model.predict(X).shape == y.shape
+
+
+def test_reversed_probability_columns(monkeypatch):
+    original = RandomForestEstimator.predict_proba
+    monkeypatch.setattr(RandomForestEstimator, "classes_", property(lambda self: self.model.classes_[::-1]))
+    monkeypatch.setattr(RandomForestEstimator, "predict_proba", lambda self, X: original(self, X)[:, ::-1])
+    X, y = load_iris(return_X_y=True)
+    y = np.array(["c", "a", "b"])[y]
+    model = AutoML()
+    model.fit(
+        X,
+        y,
+        task="classification",
+        metric="log_loss",
+        max_iter=4,
+        ensemble="caruana",
+        estimator_list=["rf"],
+        n_jobs=1,
+        skip_transform=True,
+        verbose=0,
+    )
+    expected = np.average([original(m, X) for m in model.model.estimators_], axis=0, weights=model.model.weights)
+    np.testing.assert_allclose(model.predict_proba(X), expected)
+    np.testing.assert_array_equal(model.predict(X), np.unique(y)[expected.argmax(axis=1)])
+
+
+@pytest.mark.parametrize("eval_method", ["holdout", "cv"])
+@pytest.mark.parametrize("metric", ["roc_auc", "log_loss", "accuracy"])
+def test_classifier_vote_and_export(eval_method, metric):
+    if metric == "roc_auc":
+        X, y = make_classification(n_samples=180, n_features=6, random_state=17)
+    else:
+        X, y = load_iris(return_X_y=True, as_frame=True)
+    y = np.array(["zebra", "ant", "fox"])[y]
+    automl = AutoML(ensemble="caruana")
+    automl.fit(
+        X,
+        y,
+        task="classification",
+        metric=metric,
+        estimator_list=["rf", "extra_tree"],
+        max_iter=7,
+        n_jobs=1,
+        eval_method=eval_method,
+        n_splits=3,
+        seed=42,
+        verbose=0,
+        sample_weight=np.linspace(1, 2, len(y)),
+        log_training_metric=True,
+    )
+    vote = automl.model
+    assert sum(vote.weights) == pytest.approx(1)
+    assert len(vote.estimators_) == len(vote.weights)
+    assert automl._state.metric == metric
+    assert automl.modelcount == 7
+    expected = np.average(
+        [model.predict_proba(automl.preprocess(X)) for model in vote.estimators_], axis=0, weights=vote.weights
+    )
+    np.testing.assert_allclose(automl.predict_proba(X), expected)
+    np.testing.assert_allclose(expected.sum(axis=1), 1)
+    np.testing.assert_array_equal(automl.predict(X), np.unique(y)[expected.argmax(axis=1)])
+    assert automl.score(X, y) == pytest.approx(accuracy_score(y, automl.predict(X)))
+    if metric == "log_loss":
+        assert automl.score(X, y, metric=metric) == pytest.approx(log_loss(y, expected))
+    if metric == "roc_auc":
+        assert automl.score(X, y, metric=metric) == pytest.approx(roc_auc_score(y, expected[:, 1]))
+    restored = pickle.loads(pickle.dumps(automl))
+    np.testing.assert_allclose(restored.predict_proba(X), expected)
+    assert not hasattr(restored.model, "candidates")
+
+
+@pytest.mark.parametrize("metric", ["rmse", "r2"])
+def test_regression_reuses_validation_rows_and_refits_selected_trials(monkeypatch, metric):
+    X, y = load_diabetes(return_X_y=True)
+    X_train, X_val, y_train, y_val = train_test_split(X, y, random_state=42)
+    fits = []
+    original = AutoMLState._train_with_config
+
+    def record(state, name, config, sample_size, is_retrain):
+        assert is_retrain and sample_size == len(X_train)
+        fits.append((name, config))
+        return original(state, name, config, sample_size, is_retrain)
+
+    monkeypatch.setattr(AutoMLState, "_train_with_config", record)
+    options = {"method": "caruana", "iterations": 6, "max_candidates": 3}
+    automl = AutoML()
+    automl.fit(
+        X_train,
+        y_train,
+        X_val=X_val,
+        y_val=y_val,
+        ensemble=options,
+        task="regression",
+        metric=metric,
+        estimator_list=["extra_tree"],
+        n_jobs=1,
+        eval_method="holdout",
+        max_iter=10,
+        verbose=0,
+        seed=42,
+    )
+    vote = automl.model
+    assert 1 <= len(fits) <= len(vote.estimators_) <= 3
+    assert all(learner == "extra_tree" for learner, _ in fits)
+    assert options == {"method": "caruana", "iterations": 6, "max_candidates": 3}
+    predictions = [model.predict(automl.preprocess(X_val)) for model in vote.estimators_]
+    expected = np.average(predictions, weights=vote.weights, axis=0)
+    np.testing.assert_allclose(automl.predict(X_val), expected)
+    assert automl.score(X_val, y_val, metric="mse") == pytest.approx(mean_squared_error(y_val, expected))
+    assert np.isfinite(vote.validation_loss_)
+
+
+def test_same_search_with_one_candidate_and_repeated_fit():
+    X, y = load_diabetes(return_X_y=True)
+    settings = dict(
+        task="regression",
+        estimator_list=["rf", "extra_tree"],
+        learner_selector="roundrobin",
+        eval_method="holdout",
+        max_iter=8,
+        seed=42,
+        n_jobs=1,
+        verbose=0,
+    )
+    automl = AutoML()
+    automl.fit(X, y, **settings, ensemble={"method": "caruana", "max_candidates": 1})
+    assert automl.model.weights == [1.0]
+    assert automl.model.validation_loss_ == pytest.approx(automl.best_loss)
+    result = automl.predict(X)
+    automl.fit(X, y, **settings)
+    np.testing.assert_allclose(automl.predict(X), result)
+    assert not hasattr(automl.model, "weights")
+    automl.fit(X, y, **settings, ensemble={"passthrough": False, "n_jobs": 1})
+    assert automl.model.passthrough is False
+
+
+@pytest.mark.parametrize(
+    "options, message",
+    [
+        ({"ensemble": "unknown"}, "ensemble"),
+        ({"ensemble": {"method": "caruana", "passthrough": True}}, "passthrough"),
+        ({"ensemble": {"method": "caruana", "max_candidates": 0}}, "max_candidates"),
+        ({"ensemble": {"method": "caruana", "iterations": True}}, "iterations"),
+        ({"max_iter": 1}, "max_iter"),
+        ({"retrain_full": False}, "retrain_full"),
+        ({"n_concurrent_trials": 2}, "sequential"),
+        ({"metric": lambda *args: 0}, "built-in metric"),
+        ({"cv_score_agg_func": np.mean}, "aggregation"),
+        ({"pred_time_limit": 0.1}, "pred_time_limit"),
+        ({"fit_kwargs_by_estimator": {"rf": {"sample_weight": np.ones(150)}}}, "sample_weight"),
+    ],
+)
+def test_incompatible_settings(options, message):
+    X, y = load_iris(return_X_y=True)
+    with pytest.raises(ValueError, match=message):
+        AutoML(ensemble="caruana", max_iter=5, estimator_list=["rf"], verbose=0).fit(X, y, **options)
