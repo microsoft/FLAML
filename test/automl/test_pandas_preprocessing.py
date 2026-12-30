@@ -134,6 +134,15 @@ def test_timedelta_features_are_used_in_seconds(missing):
     pd.testing.assert_frame_equal(X, original)
 
 
+def test_categorical_timedelta_feature_is_still_a_category_in_prediction():
+    wait = pd.to_timedelta([1, 2, 1, 2], unit="h")
+    X = pd.DataFrame({"wait": pd.Categorical(wait), "size": [4.0, 3.0, 2.0, 1.0]})
+    transformer = DataTransformer()
+    transformer.fit_transform(X, pd.Series([0, 1, 0, 1]), task_factory("classification"))
+    X_test = transformer.transform(X.assign(wait=wait))
+    assert X_test["wait"].tolist() == wait.tolist()
+
+
 def test_automl_with_timedelta_feature():
     rng = np.random.RandomState(0)
     hours = rng.randint(1, 100, 100)
