@@ -1,3 +1,5 @@
+import numpy as np
+
 try:
     import pandas as pd
     from pandas import DataFrame, Series, to_datetime
@@ -150,7 +152,11 @@ class SklearnWrapper:
         from flaml.automl.ml import _align_class_probabilities
 
         # the models of later steps are trained on fewer rows, which can lack one of the classes
-        return _align_class_probabilities(model.predict_proba(features), model, self.classes_)[0]
+        probabilities = _align_class_probabilities(model.predict_proba(features), model, self.classes_)[0]
+        if len(self.classes_) == 1 and len(probabilities) == 2:
+            # LightGBM returns two columns even if there is only one class
+            probabilities = np.where(np.isfinite(probabilities).all(), [1.0], [np.nan])
+        return probabilities
 
     def predict(self, X, X_train=None, y_train=None):
         predictions = self._forecast(X, X_train, y_train, probability=False)
