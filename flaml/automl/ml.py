@@ -344,7 +344,11 @@ def sklearn_metric_loss_score(
 
 
 def get_y_pred(estimator, X, eval_metric, task: Task):
-    if eval_metric in ["roc_auc", "ap", "roc_auc_weighted"] and task.is_binary():
+    # the forecasting task for classes has one name for two and for more classes
+    binary = task.is_binary() or (
+        task.is_ts_forecast() and task.is_classification() and len(getattr(estimator, "classes_", ())) == 2
+    )
+    if eval_metric in ["roc_auc", "ap", "roc_auc_weighted"] and binary:
         y_pred_classes = estimator.predict_proba(X)
         if isinstance(y_pred_classes, (psSeries, psDataFrame)):
             y_pred = y_pred_classes
@@ -455,6 +459,8 @@ def compute_estimator(
             labels = training_labels
             if labels is None:
                 _, labels = len_labels(y_train if y_train_all is None else y_train_all, return_labels=True)
+        elif labels is None and task.is_classification() and isinstance(X_train, TimeSeriesDataset):
+            labels = np.unique(X_train.y_all)  # the few rows of the forecast horizon can lack a class
         val_loss, metric_for_logging, train_time, pred_time = get_val_loss(
             config_dic,
             estimator,
