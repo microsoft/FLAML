@@ -209,7 +209,9 @@ class TimeSeriesTask(Task):
         self._preprocess_for_autofe = (
             getattr(automl, "_featurization", "off") != "off" and not self.is_ts_forecastpanel()
         )
-        automl._transformer = DataTransformerTS(self.time_col, label, time_idx=pre_data.time_idx)
+        automl._transformer = DataTransformerTS(
+            self.time_col, label, time_idx=pre_data.time_idx, classification=self.is_classification()
+        )
         if self._preprocess_for_autofe:
             # The fitted trial preprocessor owns both feature statistics and target encoding.
             data = pre_data

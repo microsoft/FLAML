@@ -549,10 +549,13 @@ def fourier_series(feature: pd.Series, name: str):
 class DataTransformerTS:
     """Transform input time series training data."""
 
-    def __init__(self, time_col: str, label: Union[str, List[str]], time_idx: str = "time_idx"):
+    def __init__(
+        self, time_col: str, label: Union[str, List[str]], time_idx: str = "time_idx", classification: bool = False
+    ):
         self.time_col = time_col
         self.time_idx = time_idx
         self.label = label
+        self.classification = classification
         self.cat_columns = []
         self.num_columns = []
         self.datetime_columns = []
@@ -668,7 +671,11 @@ class DataTransformerTS:
         else:
             raise ValueError("y must be either a pd.Series or a pd.DataFrame at this stage")
 
-        if not pd.api.types.is_numeric_dtype(ycol):
+        encode = not pd.api.types.is_numeric_dtype(ycol)
+        if self.classification and not encode and not ycol.isna().any():
+            # XGBoost only accepts the classes 0 to n - 1, and the lags of boolean labels have the dtype object
+            encode = pd.api.types.is_bool_dtype(ycol) or set(ycol) != set(range(ycol.nunique()))
+        if encode:
             self.label_transformer = LabelEncoder()
             self.label_transformer.fit(ycol)
         else:

@@ -129,7 +129,9 @@ class _TaskPreprocessor(TransformerMixin, BaseEstimator):
                 if self.preserve_features and task.is_classification():
                     self._target_classes = set(np.unique(labels.iloc[:, 0]))
             features[task.time_col] = pd.to_datetime(features[task.time_col])
-            self.transformer_ = DataTransformerTS(task.time_col, task.target_names, time_idx=time_idx)
+            self.transformer_ = DataTransformerTS(
+                task.time_col, task.target_names, time_idx=time_idx, classification=task.is_classification()
+            )
             transformed = self.transformer_.fit_transform(
                 features,
                 labels,
@@ -251,6 +253,10 @@ class AutoMLPipeline(Pipeline):
                 X.train_data[target] = label_transformer.fit_transform(X.y_train)
                 if target in X.test_data and len(X.test_data):
                     X.test_data[target] = label_transformer.transform(X.test_data[target])
+            elif y is None and isinstance(X, pd.DataFrame) and isinstance(self.steps[0][1], _TaskPreprocessor):
+                # a forecast model can be fitted on a dataframe that has the target
+                target = self.steps[0][1].task.target_names[0]
+                X = X.assign(**{target: label_transformer.fit_transform(X[target])})
             else:
                 encoded = label_transformer.fit_transform(np.asarray(y).reshape(-1))
                 if isinstance(y, pd.Series):
@@ -372,7 +378,10 @@ class AutoMLPipeline(Pipeline):
                 raise ValueError("Classifier predictions must be finite integral class indices.") from exc
             if not np.array_equal(codes, indices):
                 raise ValueError("Classifier predictions must be finite integral class indices.")
-            prediction = transformer.inverse_transform(indices)
+            labels = transformer.inverse_transform(indices)
+            if isinstance(prediction, pd.Series):  # a forecast
+                labels = pd.Series(labels, index=prediction.index, name=prediction.name)
+            prediction = labels
         return prediction
 
     @available_if(lambda self: hasattr(self._final_estimator, "predict_proba"))

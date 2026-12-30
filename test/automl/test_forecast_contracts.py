@@ -1299,3 +1299,46 @@ def test_log_replay_skips_rejected_trials_and_breaks_ties_by_training_size(tmp_p
     assert restored.automl_pipeline is not None
     with pytest.raises(ValueError, match="finite"):
         restored.retrain_from_log(str(log), X_train=X, y_train=y, time_budget=1.5)
+
+
+@pytest.mark.parametrize("featurization", ["off", "auto"])
+@pytest.mark.parametrize("estimator", ["lgbm", "xgboost"])
+@pytest.mark.parametrize("labels", [(-1, 1), (1, 2), (False, True), ("down", "up")])
+def test_forecasting_classification_does_not_depend_on_the_label_values(labels, estimator, featurization):
+    promo = np.random.default_rng(0).permutation(np.arange(200) % 2)
+    X = pd.DataFrame({"date": pd.date_range("2026-01-01", periods=200), "promo": promo})
+
+    def forecast(labels):
+        y = pd.Series(np.array(labels)[promo], name="direction")
+        automl = AutoML(max_iter=2, n_jobs=1, verbose=0, mlflow_logging=False, featurization=featurization)
+        settings = {"estimator_list": [estimator], "eval_method": "holdout", "metric": "accuracy"}
+        automl.fit(X[:190], y[:190], task="ts_forecast_classification", period=10, **settings)
+        models = [automl] if featurization == "off" else [automl, automl.automl_pipeline]
+        return [model.predict(X[190:]) for model in models]
+
+    expected = np.asarray(forecast((0, 1))[0])
+    assert set(expected) == {0, 1}
+    for predictions in forecast(labels):
+        # a Series with the index of the request, like for the labels 0 and 1
+        assert predictions.index.equals(X.index[190:])
+        assert predictions.name == "direction"
+        assert predictions.dtype == pd.Series(np.array(labels)).dtype
+        np.testing.assert_array_equal(predictions, np.array(labels)[expected])
+
+
+@pytest.mark.parametrize("labels", [(0, 1), (-1, 1), (1, 2), ("down", "up")])
+def test_forecasting_classification_pipeline_can_be_refitted_on_a_dataframe_with_the_target(labels):
+    promo = np.random.default_rng(0).permutation(np.arange(120) % 2)
+    frame = pd.DataFrame({"date": pd.date_range("2026-01-01", periods=120), "promo": promo})
+    frame["direction"] = np.array(labels)[promo]
+    automl = AutoML(max_iter=1, n_jobs=1, verbose=0, mlflow_logging=False, featurization="auto")
+    settings = {"estimator_list": ["rf"], "eval_method": "holdout", "metric": "accuracy"}
+    X, y = frame.drop(columns="direction"), frame["direction"]
+    automl.fit(X[:110], y[:110], task="ts_forecast_classification", period=5, **settings)
+    original = frame.copy()
+    pipeline = automl.automl_pipeline
+    expected = pipeline.fit(X[:110], y[:110], estimator__period=5).predict(X[110:115])
+    assert set(expected) == set(labels)
+    actual = pipeline.fit(frame[:110], estimator__period=5).predict(X[110:115])
+    pd.testing.assert_series_equal(actual, expected)
+    pd.testing.assert_frame_equal(frame, original)
