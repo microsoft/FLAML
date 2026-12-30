@@ -147,6 +147,11 @@ def test_texts_and_targets_are_matched_by_position(tmp_path, task, index):
     dataset, processed_X, processed_y = Estimator()._preprocess_data(X.set_axis(index), y_reindexed)
     assert dataset.to_list() == expected
     assert processed_X.index.to_list() == processed_y.index.to_list() == index
+
+    if task == "seq-classification":  # AutoML encodes the labels, so the targets are an array without an index
+        dataset, processed_X, processed_y = Estimator()._preprocess_data(X.set_axis(index), y.to_numpy())
+        assert dataset.to_list() == expected
+        assert processed_X.index.to_list() == processed_y.index.to_list() == index
     assert y_reindexed.index.to_list() == index
 
 
