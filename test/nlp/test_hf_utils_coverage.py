@@ -149,6 +149,26 @@ class TestTokenizeText:
         assert X_tok is not None
         assert Y_tok is not None
 
+    @pytest.mark.parametrize(
+        "task,texts,labels",
+        [
+            (SEQCLASSIFICATION, ["Hello world.", "Another sentence."], pd.Series([0, 1])),
+            (SUMMARIZATION, ["Hello world.", "Another sentence."], pd.Series(["Summary one.", "Two."])),
+            (SUMMARIZATION, ["Hello world.", "Another sentence."], np.array(["Summary one.", "Two."])),
+            (TOKENCLASSIFICATION, [["John", "lives"], ["Hello"]], pd.Series([[1, 0], [0]])),
+        ],
+    )
+    def test_data_without_column_names(self, tokenizer, task, texts, labels):
+        """Without names, the text column is called 0, and so is the label column."""
+        from flaml.automl.nlp.huggingface.utils import tokenize_text
+
+        kwargs = {"task": task, "hf_args": _make_hf_args(), "tokenizer": tokenizer}
+        X = pd.Series(texts).to_frame()
+        X_tok, Y_tok = tokenize_text(X, labels, **kwargs)
+        X_expected, Y_expected = tokenize_text(X.set_axis(["text"], axis=1), pd.Series(labels, name="label"), **kwargs)
+        pd.testing.assert_frame_equal(X_tok, X_expected)
+        pd.testing.assert_frame_equal(Y_tok, Y_expected)
+
 
 class TestTokenizeSeq2Seq:
     """Cover lines 55, 62-64, 71, 75-76."""
