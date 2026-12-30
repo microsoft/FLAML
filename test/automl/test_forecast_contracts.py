@@ -1324,3 +1324,21 @@ def test_forecasting_classification_does_not_depend_on_the_label_values(labels, 
         assert predictions.name == "direction"
         assert predictions.dtype == pd.Series(np.array(labels)).dtype
         np.testing.assert_array_equal(predictions, np.array(labels)[expected])
+
+
+@pytest.mark.parametrize("labels", [(0, 1), (-1, 1), (1, 2), ("down", "up")])
+def test_forecasting_classification_pipeline_can_be_refitted_on_a_dataframe_with_the_target(labels):
+    promo = np.random.default_rng(0).permutation(np.arange(120) % 2)
+    frame = pd.DataFrame({"date": pd.date_range("2026-01-01", periods=120), "promo": promo})
+    frame["direction"] = np.array(labels)[promo]
+    automl = AutoML(max_iter=1, n_jobs=1, verbose=0, mlflow_logging=False, featurization="auto")
+    settings = {"estimator_list": ["rf"], "eval_method": "holdout", "metric": "accuracy"}
+    X, y = frame.drop(columns="direction"), frame["direction"]
+    automl.fit(X[:110], y[:110], task="ts_forecast_classification", period=5, **settings)
+    original = frame.copy()
+    pipeline = automl.automl_pipeline
+    expected = pipeline.fit(X[:110], y[:110], estimator__period=5).predict(X[110:115])
+    assert set(expected) == set(labels)
+    actual = pipeline.fit(frame[:110], estimator__period=5).predict(X[110:115])
+    pd.testing.assert_series_equal(actual, expected)
+    pd.testing.assert_frame_equal(frame, original)
