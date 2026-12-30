@@ -2773,7 +2773,9 @@ class SVCEstimator(SKLearnEstimator):
         params["tol"] = params.get("tol", 0.0001)
         if params.get("penalty", "l2") == "l1":
             params["dual"] = False
-            params["loss"] = "squared_hinge"
+            # keep an equal value as it is, because sklearn's clone compares parameters by identity
+            if params.get("loss") != "squared_hinge":
+                params["loss"] = "squared_hinge"
         else:
             params["dual"] = False
             params["loss"] = params.get("loss", "squared_hinge")
@@ -3037,11 +3039,9 @@ class ElasticNetEstimator(SKLearnEstimator):
 
     def __init__(self, task="regression", **config):
         super().__init__(task, **config)
-        self.params.update(
-            {
-                "random_state": config.get("random_seed", 10242048),
-            }
-        )
+        random_seed = self.params.pop("random_seed", config.get("random_seed", 10242048))
+        if "random_state" not in self.params:
+            self.params["random_state"] = random_seed
         assert self._task.is_regression(), "ElasticNet for regression task only"
         self.estimator_class = ElasticNet
 
