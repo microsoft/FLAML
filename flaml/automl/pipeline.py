@@ -253,6 +253,10 @@ class AutoMLPipeline(Pipeline):
                 X.train_data[target] = label_transformer.fit_transform(X.y_train)
                 if target in X.test_data and len(X.test_data):
                     X.test_data[target] = label_transformer.transform(X.test_data[target])
+            elif y is None and isinstance(X, pd.DataFrame) and isinstance(self.steps[0][1], _TaskPreprocessor):
+                # a forecast model can be fitted on a dataframe that has the target
+                target = self.steps[0][1].task.target_names[0]
+                X = X.assign(**{target: label_transformer.fit_transform(X[target])})
             else:
                 encoded = label_transformer.fit_transform(np.asarray(y).reshape(-1))
                 if isinstance(y, pd.Series):
