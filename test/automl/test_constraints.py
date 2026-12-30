@@ -987,7 +987,14 @@ def test_automl_constraint_that_only_one_learner_reports(skip, best, eval_method
 
     constraints = [("gpu_memory", "<=", 8, *skip)]
     automl = _fit_with_metric(
-        metric, constraints, ["rf", "extra_tree"], max_iter=4, time_budget=-1, learner_selector="roundrobin"
+        metric,
+        constraints,
+        ["rf", "extra_tree"],
+        eval_method=eval_method,
+        n_splits=3,
+        max_iter=4,
+        time_budget=-1,
+        learner_selector="roundrobin",
     )
     assert automl.best_estimator == best
     assert automl.metric_constraints == constraints
