@@ -4,6 +4,7 @@
 #  * project root for license information.
 from __future__ import annotations
 
+import copy
 import inspect
 import logging
 import os
@@ -842,7 +843,8 @@ class AutoML(BaseEstimator):
     @property
     def best_iteration(self):
         """An integer of the iteration number where the best
-        config is found."""
+        config is found. None after `retrain_from_log`, because the log
+        does not record it."""
         return self._best_iteration
 
     @property
@@ -1004,7 +1006,7 @@ class AutoML(BaseEstimator):
     @property
     def best_config_train_time(self):
         """A float of the seconds taken by training the best config."""
-        return getattr(self._search_states[self._best_estimator], "best_config_train_time", None)
+        return getattr(self._search_states.get(self._best_estimator), "best_config_train_time", None)
 
     def save_best_config(self, filename):
         best = {
@@ -1535,6 +1537,7 @@ class AutoML(BaseEstimator):
         resampler = self._settings.get("resampler") if resampler is None else resampler
         if resampler is not None:
             auto_augment = False
+        previous_task = getattr(self._state, "task", None)
         self._state.task = task
         self._estimator_type = "classifier" if task.is_classification() else "regressor"
 
@@ -1559,6 +1562,9 @@ class AutoML(BaseEstimator):
 
         if best is None:
             logger.warning(f"No estimator found within time_budget={time_budget}")
+            self._search_states = getattr(self, "_search_states", {})
+            self._best_estimator = self._best_iteration = None
+            self._state.best_loss = float("+inf")
             from .model import BaseEstimator as Estimator
 
             self._trained_estimator = Estimator()
@@ -1659,14 +1665,53 @@ class AutoML(BaseEstimator):
             if self._state.n_jobs < 0
             else {"cpu": self._state.n_jobs, "gpu": fit_kwargs.get("gpu_per_trial", 0)}
         )
-        self._trained_estimator = self._state._train_with_config(
+        self._trained_estimator, train_time = self._state._train_with_config(
             best_estimator,
             best_config,
             sample_size=sample_size,
-        )[0]
+        )
         self._classes = self._state.native_classes
+        self._set_best_from_log_record(best, train_time, previous_task)
         logger.info("retrain from log succeeded")
         return training_duration
+
+    def _set_best_from_log_record(self, record, train_time, previous_task):
+        estimator = record.learner
+        learner_class = self._state.learner_classes[estimator]
+        # Keep the search space and costs when replaying a learner from this search.
+        state = getattr(self, "_search_states", {}).get(estimator)
+        if state is None or state.learner_class is not learner_class or previous_task != self._state.task:
+            state = SearchState(
+                learner_class=learner_class,
+                data=self._state.X_train,
+                task=self._state.task,
+                budget=self._state.time_budget,
+                skip_search_space=True,
+            )
+            self.estimator_list = [estimator]
+            self._search_states = {estimator: state}
+        if getattr(self._state, "model_history", self._settings.get("model_history")):
+            state.trained_estimator = self._trained_estimator
+        elif state.trained_estimator is not None:
+            # Callers may still be using the previous model. Only clear the copy kept for refitting.
+            state.trained_estimator = copy.copy(state.trained_estimator)
+            state.trained_estimator._model = None
+            state.trained_estimator.params = self._trained_estimator.params.copy()
+        state.best_config = record.config
+        state.best_loss = record.validation_loss
+        state.best_config_train_time = train_time
+        state.best_config_sample_size = record.sample_size
+        state.best_result = {
+            "config": record.config,
+            "val_loss": record.validation_loss,
+            "metric_for_logging": record.logged_metric,
+            "time_total_s": record.trial_time,
+            "wall_clock_time": record.wall_clock_time,
+        }
+        self._selected = state
+        self._best_estimator = estimator
+        self._best_iteration = None  # the log does not record the global iteration number
+        self._state.best_loss = record.validation_loss
 
     def _decide_eval_method(self, eval_method, time_budget):
         if not isinstance(self._split_type, str):
@@ -1860,7 +1905,7 @@ class AutoML(BaseEstimator):
             for est_name in getattr(self, "estimator_list", []) or []:
                 ss = getattr(self, "_search_states", {}).get(est_name)
                 te = ss and getattr(ss, "trained_estimator", None)
-                if te is not None:
+                if te is not None and te is not trained:
                     yield f"_search_states.{est_name}.trained_estimator", te
 
         def _scrub_pyspark_refs(root_obj):
@@ -2131,7 +2176,7 @@ class AutoML(BaseEstimator):
                 yield trained
             for ss in getattr(automl, "_search_states", {}).values():
                 te = ss and getattr(ss, "trained_estimator", None)
-                if te is not None:
+                if te is not None and te is not trained:
                     yield te
 
         for est in _iter_trained_estimators_loaded():

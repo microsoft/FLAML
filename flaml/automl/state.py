@@ -178,6 +178,7 @@ class SearchState:
         featurization="off",
         estimator_name=None,
         preserve_fixed_points=False,
+        skip_search_space=False,
     ):
         self.init_eci = learner_class.cost_relative2lgbm() if budget >= 0 else 1
         self._search_space_domain = {}
@@ -189,16 +190,17 @@ class SearchState:
         self.learner_class = learner_class
         self._budget = budget
 
-        if task.is_ts_forecast():
-            data_size = data.train_data.shape
+        self.data_size = data.train_data.shape if task.is_ts_forecast() else data.shape
+        if skip_search_space:
+            # Replaying a logged configuration does not require a new search.
+            search_space = {}
+        elif task.is_ts_forecast():
             search_space = learner_class.search_space(data=data, task=task, pred_horizon=period)
         else:
-            data_size = data.shape
-            search_space = learner_class.search_space(data_size=data_size, task=task)
+            search_space = learner_class.search_space(data_size=self.data_size, task=task)
 
-        self.data_size = data_size
         feature_space = {}
-        if parse_autofe_config is not None:
+        if not skip_search_space and parse_autofe_config is not None:
             feature_space = parse_autofe_config(featurization, data, task, learner_class, estimator_name=estimator_name)
             search_space.update(feature_space)
         elif featurization != "off":
