@@ -50,6 +50,48 @@ def test_strict_holdout_augments_only_training_rows(as_frame, split_type):
     assert set(map(tuple, fitted._fit_X)) == train
 
 
+@pytest.mark.parametrize("as_frame", [False, True])
+def test_sampled_strict_holdout_preserves_rare_class(as_frame):
+    X = np.random.default_rng(42).normal(size=(1000, 4))
+    y = np.array([0] * 995 + [1] * 5)
+    if as_frame:
+        X, y = pd.DataFrame(X), pd.Series(y)
+
+    automl = AutoML()
+    automl.fit(
+        X,
+        y,
+        task="classification",
+        estimator_list=["kneighbor"],
+        metric="roc_auc",
+        eval_method="holdout",
+        split_type="stratified",
+        split_ratio=0.2,
+        allow_label_overlap=False,
+        auto_augment=True,
+        sample=True,
+        min_sample_size=50,
+        keep_search_state=True,
+        retrain_full=False,
+        max_iter=2,
+        n_jobs=1,
+        verbose=0,
+    )
+    state = automl._state
+    train = dict(zip(map(tuple, np.asarray(state.X_train)), state.y_train))
+    val = set(map(tuple, np.asarray(state.X_val)))
+    assert val.isdisjoint(train)
+    assert automl.model is not None
+
+    # Even the shortest prefixes must include each class before augmentation.
+    for size in (1, 2, 50):
+        X_sample, y_sample, _, _ = state.task.prepare_sample_train_data(state, size)
+        rows = list(map(tuple, np.asarray(X_sample)))
+        assert len(set(rows)) == len(rows) == max(size, 2)
+        assert set(y_sample) == {0, 1}
+        np.testing.assert_array_equal(y_sample, [train[row] for row in rows])
+
+
 @pytest.mark.parametrize("minority_count", [1, 2])
 def test_strict_holdout_small_classes(minority_count):
     # A one-row holdout cannot be stratified before augmentation.
