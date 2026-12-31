@@ -87,6 +87,20 @@ class TestConcat:
             assert issparse(result)
             np.testing.assert_array_equal(result.toarray(), np.vstack([first.toarray(), second.toarray()]))
 
+    def test_concat_mixed_sparse_formats_can_be_indexed(self):
+        a = csr_matrix([[1, 2], [3, 4]])
+        b = csr_matrix([[5, 6]]).tocsc()
+        for first, second in [(a, b), (b, a)]:
+            np.testing.assert_array_equal(concat(first, second)[:1].toarray(), first.toarray()[:1])
+
+    def test_concat_array_and_frame_keeps_categories(self):
+        frame = pd.DataFrame({"c": pd.Categorical(["a"])})
+        array = np.array([["b"]], dtype=object)
+        for first, second, expected in [(frame, array, ["a", "b"]), (array, frame, ["b", "a"])]:
+            result = concat(first, second)
+            assert isinstance(result["c"].dtype, pd.CategoricalDtype)
+            assert result["c"].tolist() == expected
+
     def test_concat_series(self):
         """Cover lines 219-226: concat two Series."""
         a = pd.Series([1, 2, 3], name="val")

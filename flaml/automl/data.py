@@ -249,7 +249,8 @@ def get_output_from_log(filename, time_budget):
 def concat(X1, X2):
     """Stack rows, matching plain NumPy columns to DataFrame columns by position."""
     if issparse is not None and issparse(X1) and issparse(X2):
-        return vstack((X1, X2))
+        # Mixed formats default to COO, which does not support row slicing.
+        return vstack((X1, X2), format=None if X1.format == X2.format else "csr")
 
     if type(X1) != type(X2):
         if isinstance(X2, (psDataFrame, psSeries)):
@@ -258,6 +259,8 @@ def concat(X1, X2):
             X2 = ps.from_pandas(pd.DataFrame(X2))
         elif isinstance(X1, np.ndarray) and isinstance(X2, DataFrame) and X1.dtype.names is None:
             X1 = pd.DataFrame(X1, columns=X2.columns)
+            for column in X2.select_dtypes(include="category").columns:
+                X1[column] = X1[column].astype("category")
         elif isinstance(X2, np.ndarray) and isinstance(X1, DataFrame) and X2.dtype.names is None:
             X2 = pd.DataFrame(X2, columns=X1.columns)
         else:
