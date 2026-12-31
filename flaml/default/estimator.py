@@ -12,8 +12,18 @@ from .suggest import preprocess_and_suggest_hyperparams
 DEFAULT_LOCATION = "default_location"
 
 
+class _EstimatorSnapshot:
+    """The params of a nested estimator, which can be edited in place through the reference kept to it."""
+
+    def __init__(self, estimator):
+        self.estimator = estimator
+        self.params = _snapshot(estimator.get_params(deep=False))
+
+
 def _snapshot(value):
     """Copy the containers in a param value, so that editing them in place can be noticed."""
+    if hasattr(value, "get_params") and not isinstance(value, type):
+        return _EstimatorSnapshot(value)
     if type(value) in (list, tuple):
         return type(value)(_snapshot(v) for v in value)
     if type(value) is dict:
@@ -23,6 +33,8 @@ def _snapshot(value):
 
 def _is_same(a, b):
     """Check whether two param values are the same, nan included."""
+    if isinstance(b, _EstimatorSnapshot):
+        return a is b.estimator and _is_same(a.get_params(deep=False), b.params)
     if a is b:
         return True
     if type(a) is not type(b):

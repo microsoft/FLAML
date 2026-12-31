@@ -328,6 +328,12 @@ def test_flamlized_clone_keeps_nested_changes_made_after_fit():
     assert cloned.estimator.max_depth == 2
     assert cloned.fit(X, y).estimator.max_depth == 2
 
+    # the same change made on the nested estimator itself
+    estimator = WithSuggestedTree(n_estimators=2).fit(X, y)
+    estimator.estimator.set_params(max_depth=2)
+    assert clone(estimator).estimator.max_depth == 2
+    assert estimator.fit(X, y).estimator.max_depth == 2
+
 
 @flamlized_classifiers
 def test_flamlized_refit_drops_earlier_suggestions(estimator_name):
