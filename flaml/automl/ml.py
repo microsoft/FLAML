@@ -166,16 +166,16 @@ def metric_loss_score(
 
                     metric = _load_metric(datasets_metric_name, trust_remote_code=True)
 
+            # evaluate uses [0] to inspect inputs, which is a label lookup on a pandas Series.
             if metric_name.startswith("seqeval"):
                 y_processed_true = [[labels[tr] for tr in each_list] for each_list in y_processed_true]
             else:
-                # evaluate uses [0] to inspect inputs, which is a label lookup on a pandas Series.
                 if isinstance(y_processed_true, Series):
                     y_processed_true = y_processed_true.to_list()
                 elif metric_name in ("pearsonr", "spearmanr"):
                     y_processed_true = list(y_processed_true)
-                if isinstance(y_processed_predict, Series):
-                    y_processed_predict = y_processed_predict.to_list()
+            if isinstance(y_processed_predict, Series):
+                y_processed_predict = y_processed_predict.to_list()
             score_dict = metric.compute(predictions=y_processed_predict, references=y_processed_true)
             if not isinstance(score_dict, dict):
                 # e.g. wer and cer return the score itself
