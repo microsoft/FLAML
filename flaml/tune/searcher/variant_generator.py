@@ -229,8 +229,12 @@ def _grid_search_generator(unresolved_spec: Dict, grid_vars: List) -> Generator[
         yield unresolved_spec
         return
 
+    template = copy.deepcopy(unresolved_spec)
+    for path, _ in grid_vars:
+        assign_value(template, path, None)
+
     while value_indices[-1] < len(grid_vars[-1][1]):
-        spec = copy.deepcopy(unresolved_spec)
+        spec = copy.deepcopy(template)
         for i, (path, values) in enumerate(grid_vars):
             assign_value(spec, path, values[value_indices[i]])
         yield spec
