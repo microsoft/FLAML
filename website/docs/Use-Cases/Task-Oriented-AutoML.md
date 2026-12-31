@@ -531,12 +531,15 @@ automl.fit(
 
 ### Ensemble
 
-To use stacked ensemble after the model search, set `ensemble=True` or a dict. When `ensemble=True`, the final estimator and `passthrough` in the stacker will be automatically chosen. You can specify customized final estimator or passthrough option:
+Set `ensemble=True` to build a stacking ensemble after the model search. To choose the final estimator or control whether the stacker receives the original features, pass a dictionary with the following keys.
 
-- "final_estimator": an instance of the final estimator in the stacker.
-- "passthrough": True (default) or False, whether to pass the original features to the stacker.
+- `final_estimator` specifies the estimator instance. FLAML does not tune its hyperparameters. Set them when you create the instance.
+- `passthrough` controls whether to include the original features alongside the base models' predictions. It defaults to `True`.
 
-**Important Note:** The hyperparameters of a custom `final_estimator` are **NOT automatically tuned**. If you provide an estimator instance (e.g., `CatBoostClassifier()`), it will use the parameters you specified or their defaults. To use specific hyperparameters, you must set them when creating the estimator instance. If `final_estimator` is not provided, the best model found during the search will be used as the final estimator (recommended for best performance).
+If you omit `final_estimator`, the choice depends on whether FLAML retains the fitted search winner. For example, in a sequential search with an internal holdout, the two settings of `retrain_full` give different results.
+
+- With `retrain_full=True` (the default), scikit-learn uses `LogisticRegression` for classification or `RidgeCV` for regression.
+- With `retrain_full=False`, FLAML passes the fitted search winner to the stacker, which clones it and fits it on the stacking features.
 
 For example,
 

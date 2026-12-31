@@ -424,11 +424,13 @@ class AutoML(BaseEstimator):
                 and 'final_estimator' to specify the passthrough and
                 final_estimator in the stacker. The dict can also contain
                 'n_jobs' as the key to specify the number of jobs for the stacker.
-                Note: The hyperparameters of a custom 'final_estimator' are NOT
-                automatically tuned. If you provide an estimator instance (e.g.,
-                CatBoostClassifier()), it will use the parameters you specified
-                or their defaults. If 'final_estimator' is not provided, the best
-                model found during the search will be used as the final estimator.
+                If you omit 'final_estimator', the default depends on whether
+                FLAML retains the fitted search winner. For example, with an
+                internal holdout and sequential search, retrain_full=False
+                passes the fitted winner to the stacker. With retrain_full=True,
+                scikit-learn uses LogisticRegression for classification or
+                RidgeCV for regression. FLAML does not tune a custom
+                'final_estimator'.
             eval_method: A string of resampling strategy, one of
                 ['auto', 'cv', 'holdout'].
             split_ratio: A float of the valiation data percentage for holdout.
@@ -2464,11 +2466,13 @@ class AutoML(BaseEstimator):
                 and 'final_estimator' to specify the passthrough and
                 final_estimator in the stacker. The dict can also contain
                 'n_jobs' as the key to specify the number of jobs for the stacker.
-                Note: The hyperparameters of a custom 'final_estimator' are NOT
-                automatically tuned. If you provide an estimator instance (e.g.,
-                CatBoostClassifier()), it will use the parameters you specified
-                or their defaults. If 'final_estimator' is not provided, the best
-                model found during the search will be used as the final estimator.
+                If you omit 'final_estimator', the default depends on whether
+                FLAML retains the fitted search winner. For example, with an
+                internal holdout and sequential search, retrain_full=False
+                passes the fitted winner to the stacker. With retrain_full=True,
+                scikit-learn uses LogisticRegression for classification or
+                RidgeCV for regression. FLAML does not tune a custom
+                'final_estimator'.
             eval_method: A string of resampling strategy, one of
                 ['auto', 'cv', 'holdout'].
             split_ratio: A float of the valiation data percentage for holdout.
@@ -4169,10 +4173,8 @@ class AutoML(BaseEstimator):
                     # the total degree of parallelization = parallelization degree per estimator * parallelization degree of ensemble
                 )
                 if isinstance(self._ensemble, dict):
-                    # Note: If a custom final_estimator is provided, it is used as-is without
-                    # hyperparameter tuning. The user is responsible for setting appropriate
-                    # parameters or using defaults. If not provided, the best model found
-                    # during the search (self._trained_estimator) is used.
+                    # Use the fitted winner if retained. After full retraining, None selects
+                    # scikit-learn's LogisticRegression for classification or RidgeCV for regression.
                     final_estimator = self._ensemble.get("final_estimator", self._trained_estimator)
                     passthrough = self._ensemble.get("passthrough", True)
                     ensemble_n_jobs = self._ensemble.get("n_jobs", ensemble_n_jobs)
