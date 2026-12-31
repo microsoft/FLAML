@@ -143,6 +143,55 @@ def test_low_cost_points_shared_with_points_to_evaluate(searcher, set_space_late
         assert points_to_evaluate == [{"model": [{"n": 1}, {"m": 2}, 1]}]
 
 
+@pytest.mark.parametrize("set_space_later", [False, True])
+@pytest.mark.parametrize("define_by_run", [False, True])
+def test_custom_global_search_with_read_only_space(define_by_run, set_space_later):
+    from functools import partial
+
+    from flaml.tune.searcher.suggestion import Searcher
+    from flaml.tune.space import define_by_run_func
+
+    class GlobalSearch(Searcher):
+        def __init__(self, space):
+            super().__init__(metric="loss", mode="min")
+            self._input_space = space
+            self._space = partial(define_by_run_func, space=space) if define_by_run else space
+
+        @property
+        def space(self):
+            return self._input_space
+
+        def suggest(self, trial_id):
+            if define_by_run:
+                return {"x": 0.51, "rank_choice_": 0, "fixed": 7}
+            return {"x": 0.51, "rank": 3}
+
+        def on_trial_complete(self, trial_id, result=None, error=False):
+            pass
+
+    space = {"x": tune.uniform(0, 1), "rank": tune.choice([4, 1, 3]), "fixed": 7}
+    global_search = GlobalSearch(space)
+    alg = BlendSearch(
+        metric="loss",
+        mode="min",
+        space=None if set_space_later else space,
+        global_search_alg=global_search,
+        low_cost_partial_config={"x": 0.5, "rank": 3},
+        cat_hp_cost={"rank": [2, 3, 1]},
+    )
+    if set_space_later:
+        alg.set_search_properties(metric="loss", mode="min", config=space)
+
+    # Request a global suggestion while the initial point is still running.
+    assert alg.suggest("initial") == {"x": 0.5, "rank": 3, "fixed": 7}
+    assert alg.suggest("global") == {"x": 0.51, "rank": 3, "fixed": 7}
+    assert alg._ls.space["rank"].categories == [3, 4, 1]
+    if define_by_run:
+        assert global_search._space.keywords["space"] is alg._ls.space
+    assert global_search.space is space
+    assert space["rank"].categories == [4, 1, 3]
+
+
 @pytest.mark.parametrize("copied", [False, True])
 @pytest.mark.parametrize("define_by_run", [False, True])
 def test_custom_global_search_uses_the_same_order(define_by_run, copied):

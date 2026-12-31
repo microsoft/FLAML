@@ -59,6 +59,8 @@ class SearchThread:
         search_alg: Optional[Searcher] = None,
         cost_attr: Optional[str] = TIME_TOTAL_S,
         eps: Optional[float] = 1.0,
+        *,
+        _prepared_space: Optional[tuple[Dict, Dict]] = None,
     ):
         """When search_alg is omitted, use local search FLOW2."""
         self._search_alg = search_alg
@@ -78,7 +80,10 @@ class SearchThread:
         self._init_config = True
         self.running = 0  # the number of running trials from the thread
         self.cost_attr = cost_attr
-        if search_alg:
+        if _prepared_space is not None:
+            self.space, self._const = _prepared_space
+            self._space = self.space
+        elif search_alg:
             self.space = self._space = search_alg.space  # unflattened space
             if self.space and not isinstance(search_alg, FLOW2) and isinstance(search_alg._space, dict):
                 # remember const config
