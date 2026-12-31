@@ -417,3 +417,22 @@ def test_user_flamlized_estimator_can_be_pickled():
 
 if __name__ == "__main__":
     test_build_portfolio("flaml/default")
+
+
+@pytest.mark.parametrize("labels", [["no", "yes"], [1, 2], [False, True], ["a", "b", "c"]])
+def test_xgboost_classes_are_the_original_labels(labels):
+    from flaml.default import XGBClassifier
+
+    rng = np.random.RandomState(0)
+    X = pd.DataFrame(rng.rand(90, 2), columns=["x0", "x1"])
+    y = pd.Series(np.array(labels)[(X["x0"] * len(labels)).astype(int)])
+    classifier = XGBClassifier(n_estimators=5)
+    # a second fit must not check the encoded labels against the classes of the first one
+    first_labels = ["p", "q", "r"][: len(labels)]
+    classifier.fit(X, pd.Series(np.array(first_labels)[(X["x1"] * len(labels)).astype(int)]))
+    assert classifier.classes_.tolist() == first_labels
+    classifier.fit(X, y)
+    for fitted in (classifier, pickle.loads(pickle.dumps(classifier))):
+        assert fitted.classes_.tolist() == labels
+        most_likely = fitted.classes_[fitted.predict_proba(X).argmax(axis=1)]
+        np.testing.assert_array_equal(most_likely, fitted.predict(X))

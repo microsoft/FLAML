@@ -48,6 +48,15 @@ def flamlize_estimator(super_class, name: str, task: str, alternatives=None):
             self._params = params
             super().__init__(**params)
 
+        if isinstance(getattr(super_class, "classes_", None), property):
+            _original_classes = None
+
+            @property
+            def classes_(self):
+                """The class labels given to fit, in the order of the columns of predict_proba."""
+                # xgboost is fitted with encoded labels, and reads its own classes_ to check them
+                return super().classes_ if self._original_classes is None else self._original_classes
+
         # @classmethod
         # @wraps(super_class._get_param_names)
         # def _get_param_names(cls):
@@ -103,6 +112,7 @@ def flamlize_estimator(super_class, name: str, task: str, alternatives=None):
         def fit(self, X, y, *args, **params):
             hyperparams, estimator_name, X, y_transformed = self.suggest_hyperparams(X, y)
             self.set_params(**hyperparams)
+            self._original_classes = None
 
             # Transform eval_set if present
             if "eval_set" in params and params["eval_set"] is not None:
@@ -139,9 +149,10 @@ def flamlize_estimator(super_class, name: str, task: str, alternatives=None):
                 try:
                     self.classes_ = self._label_transformer.classes_
                 except AttributeError:
-                    # xgboost 2: AttributeError: can't set attribute
+                    # xgboost 2: classes_ is a read-only property
                     if "xgb" not in estimator_name:
                         raise
+                    self._original_classes = self._label_transformer.classes_
                 if "xgb" not in estimator_name:
                     # rf and et would do inverse transform automatically; xgb doesn't
                     self._label_transformer = None
