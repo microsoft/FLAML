@@ -51,7 +51,7 @@ def test_strict_holdout_augments_only_training_rows(as_frame, split_type):
 
 
 @pytest.mark.parametrize("as_frame", [False, True])
-def test_sampled_strict_holdout_preserves_rare_class(as_frame):
+def test_sampled_strict_holdout_with_rare_class(as_frame):
     X = np.random.default_rng(42).normal(size=(1000, 4))
     y = np.array([0] * 995 + [1] * 5)
     if as_frame:
@@ -78,18 +78,56 @@ def test_sampled_strict_holdout_preserves_rare_class(as_frame):
         verbose=0,
     )
     state = automl._state
-    train = dict(zip(map(tuple, np.asarray(state.X_train)), state.y_train))
+    train = set(map(tuple, np.asarray(state.X_train)))
     val = set(map(tuple, np.asarray(state.X_val)))
     assert val.isdisjoint(train)
     assert automl.model is not None
 
-    # Even the shortest prefixes must include each class before augmentation.
-    for size in (1, 2, 50):
-        X_sample, y_sample, _, _ = state.task.prepare_sample_train_data(state, size)
-        rows = list(map(tuple, np.asarray(X_sample)))
-        assert len(set(rows)) == len(rows) == max(size, 2)
-        assert set(y_sample) == {0, 1}
-        np.testing.assert_array_equal(y_sample, [train[row] for row in rows])
+
+def test_strict_holdout_pipeline_accepts_weights():
+    from flaml.automl.pipeline import make_automl_pipeline
+
+    X = np.random.default_rng(0).normal(size=(200, 3))
+    y = np.array([0] * 194 + [1] * 6)
+    automl = AutoML()
+    automl.fit(
+        X,
+        y,
+        task="classification",
+        estimator_list=["rf"],
+        eval_method="holdout",
+        allow_label_overlap=False,
+        max_iter=2,
+        n_jobs=1,
+        verbose=0,
+    )
+    pipeline = make_automl_pipeline(automl, automl.model)
+    pipeline.fit(X, y, estimator__sample_weight=np.ones(len(y)))
+
+
+def test_strict_holdout_shuffles_augmented_rows():
+    X = np.random.default_rng(0).normal(size=(200, 3))
+    y = np.array([0] * 198 + [1] * 2)
+    automl = AutoML()
+    automl.fit(
+        X,
+        y,
+        task="classification",
+        estimator_list=["kneighbor"],
+        eval_method="holdout",
+        split_type="stratified",
+        split_ratio=0.5,
+        allow_label_overlap=False,
+        retrain_full=False,
+        max_iter=2,
+        n_jobs=1,
+        verbose=0,
+    )
+    # Inspect the order seen by the learner without requiring CatBoost.
+    # CatBoost uses the final 10% for early stopping on small datasets.
+    labels = automl.model.estimator._y
+    assert np.sum(labels == 1) >= 20
+    assert np.any(labels[int(0.9 * len(labels)) :] == 0)
 
 
 @pytest.mark.parametrize("minority_count", [1, 2])

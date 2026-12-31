@@ -1121,11 +1121,18 @@ class GenericTask(Task):
                     state, X_train_all, y_train_all, split_ratio=split_ratio
                 )
         self._autofe_classes = set(np.unique(y_train_all)) if disjoint_autofe else None
-        self._holdout_class_indices = None
         if augment_training_only:
-            self._resampler = _TrainingPartitionAugmenter()
-            # Save one representative per class from the training partition only.
-            _, self._holdout_class_indices = np.unique(y_train, return_index=True)
+            # Keep validation untouched. Shuffle the copies so sampled trials and
+            # early-stopping splits do not get a block of rare rows at the end.
+            X_train, y_train = shuffle(*_augment_rare_classes(X_train, y_train, data_is_df), random_state=RANDOM_SEED)
+            # Augment the separate full dataset for final retraining.
+            X_train_all, y_train_all = shuffle(
+                *_augment_rare_classes(X_train_all, y_train_all, data_is_df), random_state=RANDOM_SEED
+            )
+            if data_is_df:
+                X_train, X_train_all = X_train.reset_index(drop=True), X_train_all.reset_index(drop=True)
+            if isinstance(y_train, pd.Series):
+                y_train, y_train_all = y_train.reset_index(drop=True), y_train_all.reset_index(drop=True)
         self._resampler_classes = None
         if self.is_classification() and getattr(self, "_resampler", None) is not None:
             if self._autofe_classes is not None:
@@ -1497,27 +1504,6 @@ class GenericTask(Task):
 
     @staticmethod
     def prepare_sample_train_data(automlstate, sample_size):
-        first = getattr(automlstate.task, "_holdout_class_indices", None)
-        if first is not None and sample_size < automlstate.data_size[0] and np.any(first >= sample_size):
-            # Keep the earliest rows that fit after reserving one per class.
-            # A sample smaller than the class count needs at least that many rows.
-            available = np.ones(sample_size, dtype=bool)
-            available[first[first < sample_size]] = False
-            extra = np.flatnonzero(available)[: max(0, sample_size - len(first))]
-            indices = np.sort(np.concatenate((first, extra)))
-
-            def take(rows):
-                if rows is None:
-                    return None
-                return rows.iloc[indices] if isinstance(rows, (pd.DataFrame, pd.Series)) else rows[indices]
-
-            return (
-                take(automlstate.X_train),
-                take(automlstate.y_train),
-                take(automlstate.fit_kwargs.get("sample_weight")),
-                take(automlstate.groups),
-            )
-
         sampled = automlstate.prepare_sample_train_data(sample_size)
         expected_classes = getattr(automlstate.task, "_autofe_classes", None)
         if expected_classes is not None and sample_size < automlstate.data_size[0]:
