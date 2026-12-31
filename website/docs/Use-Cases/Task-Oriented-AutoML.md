@@ -538,29 +538,69 @@ By default, `AutoML.fit()` returns the best individual model found during the se
 
 #### Stacking
 
-Set `ensemble=True` or pass a dictionary of stacking options. With at least two eligible learners, FLAML builds a stack from their tuned configurations. You can customize the stacker with the following options.
+Set `ensemble=True` or pass a dictionary of stacking options. With at least two eligible learners, FLAML selects a tuned configuration from each learner it includes. It then fits a **final estimator**, a second model that learns how to use their predictions.
 
-- `final_estimator` specifies the model that combines the base predictions.
-- `passthrough` controls whether the stacker also receives the original features. It defaults to `True`.
+During training, scikit-learn generates the inputs for the final estimator using cross-validation. Each base learner predicts a fold using a copy trained on the other folds. For classification, base learners with `predict_proba` supply class probabilities. The final estimator learns from those predictions and the known outcomes. When you call `predict_proba` on new rows, the fitted base learners provide the inputs for the fitted final estimator.
+
+- `final_estimator` lets you choose the model that combines the predictions. FLAML uses the parameters you specify on that estimator and its defaults for the remaining parameters.
+- `passthrough` controls whether the final estimator also uses the original features after FLAML prepares them. It defaults to `True`. If fitting with those columns raises a `ValueError`, FLAML retries with only the base learners' outputs. For example, a categorical feature can cause the first fit to fail.
 - `n_jobs` controls parallelism in the stacker.
 
-**Important Note:** A custom `final_estimator` uses the hyperparameters you supply when creating the estimator instance and its defaults for the remaining parameters. If you omit it, FLAML passes the currently retained estimator to the stacker. When the search deferred training the winner to the final refit, this can be `None` and scikit-learn uses its default final estimator.
+If you omit `final_estimator`, FLAML passes the individual estimator retained after the search to scikit-learn. In a local sequential holdout fit with an internal validation split and `retrain_full=True`, FLAML can defer fitting the individual winner and pass `None` instead. In that case, scikit-learn supplies its default final estimator, `LogisticRegression` for classification or `RidgeCV` for regression. With `retrain_full=False` in the same setup, FLAML can pass the retained winner. To see the actual final estimator on a fitted stack, inspect `automl.model.final_estimator_`. To choose one directly, pass it in the dictionary.
 
-For example,
+##### Standardizing the inputs of a classification stack
+
+Use the existing `ensemble['final_estimator']` option to standardize a classification stack. Pass a scikit-learn pipeline with a scaler and a classifier. The first step below, `StandardScaler`, learns the mean and standard deviation of each input column from the rows used to fit the final estimator. It subtracts the mean and divides by the standard deviation for columns with nonzero variance. The same fitted transformation is applied to new rows. The second step, logistic regression, learns to predict class probabilities from those transformed inputs.
+
+For example, the final estimator might see candidate probabilities between 0 and 1 and an annual spending column in thousands of dollars when `passthrough=True`. Bringing them onto comparable numerical scales can help the logistic regression solver fit its coefficients. It also changes how the penalty on large coefficients applies in the original units. The scaler is part of the final estimator, so the base learners still train on the inputs FLAML normally gives them. With `passthrough=False`, the scaler sees only the base learners' outputs.
+
+The example compares two explicit final estimators on the same held-out rows. The second fit changes two settings. It adds the scaler and gives the logistic regression solver up to 2,000 iterations to converge. The bare `LogisticRegression()` uses the scikit-learn default limit of 100. A solver iteration is an update while fitting the final estimator. It is separate from an AutoML search trial, which evaluates a candidate model configuration.
 
 ```python
-automl.fit(
-    X_train,
-    y_train,
-    task="classification",
-    ensemble={
-        "final_estimator": LogisticRegression(),  # Uses default LogisticRegression parameters
-        "passthrough": False,
-    },
+from sklearn.datasets import load_wine
+from sklearn.linear_model import LogisticRegression
+from sklearn.metrics import log_loss
+from sklearn.model_selection import train_test_split
+from sklearn.pipeline import make_pipeline
+from sklearn.preprocessing import StandardScaler
+
+from flaml import AutoML
+
+X, y = load_wine(return_X_y=True, as_frame=True)
+X_train, X_test, y_train, y_test = train_test_split(
+    X, y, test_size=0.25, stratify=y, random_state=42
 )
+for name, final_estimator in (
+    ("Logistic regression", LogisticRegression()),
+    (
+        "Standardized logistic regression",
+        make_pipeline(StandardScaler(), LogisticRegression(max_iter=2000)),
+    ),
+):
+    automl = AutoML()
+    automl.fit(
+        X_train,
+        y_train,
+        task="classification",
+        metric="log_loss",
+        estimator_list=["rf", "extra_tree", "lgbm"],
+        learner_selector="roundrobin",
+        eval_method="holdout",
+        retrain_full=True,
+        max_iter=15,
+        n_jobs=1,
+        seed=42,
+        ensemble={"final_estimator": final_estimator, "passthrough": True, "n_jobs": 1},
+    )
+    probabilities = automl.predict_proba(X_test)
+    print(name, log_loss(y_test, probabilities, labels=automl.classes_))
+    print("Final estimator", automl.model.final_estimator_)
+    print("Uses original features", automl.model.passthrough)
 ```
 
-Or with custom parameters:
+A convergence warning means the solver did not reach its stopping criterion. Use the same held-out rows and metric to compare the resulting probabilities, even when both fits finish without warnings.
+
+The final estimator can also be another type of classifier. This example uses a CatBoost classifier with explicit parameters.
 
 ```python
 from catboost import CatBoostClassifier
@@ -580,7 +620,9 @@ automl.fit(
 
 #### Caruana weighted voting
 
-Use `ensemble="caruana"` to try a weighted average when different configurations make complementary errors. For classification, FLAML averages the class probabilities and predicts the class with the highest combined probability. For regression, it averages the numerical predictions.
+Use `ensemble="caruana"` to combine models whose predictions are useful on different examples. Suppose two LightGBM configurations estimate whether a subscriber will cancel. One gives 40% to someone who cancels and 20% to someone who stays. The other gives 90% and 60%, respectively. With a 50% decision threshold, each model gets one of the two decisions wrong, on a different row. Their equal-weight average gives 65% and 40%, enough to get both decisions right in this example. FLAML uses validation data to decide which candidates to include and what weight each receives.
+
+For classification, the fitted vote averages the class probabilities and predicts the class with the highest combined probability. For regression, it averages the numerical predictions.
 
 ```python
 from sklearn.datasets import load_iris
