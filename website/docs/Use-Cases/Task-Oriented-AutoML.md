@@ -530,11 +530,15 @@ automl.fit(
 
 By default, `AutoML.fit()` returns the best individual model found during the search. For tabular classification and regression, you can also combine several models.
 
-| `ensemble`        | How FLAML predicts                                                                                                                     |
-| ----------------- | -------------------------------------------------------------------------------------------------------------------------------------- |
-| `False` (default) | Use the individual trial with the best validation result.                                                                              |
-| `True`            | Fit a stacker that learns how to use the predictions of different learners.                                                            |
-| `"caruana"`       | Learn weights from validation predictions and average the selected models. Multiple configurations of the same learner can contribute. |
+| Argument passed to `fit()` | How FLAML predicts |
+| --- | --- |
+| `ensemble=False` (default) | Use the individual trial with the best validation result. |
+| `ensemble=True` | Fit a stacker that learns how to use the predictions of eligible learners. |
+| `ensemble="caruana"` | Learn weights from validation predictions and average the selected models. Multiple configurations of the same learner can contribute. |
+
+`False` and `True` are Python booleans. Write them without quotes. Caruana is a named method. Write its name as the lowercase Python string `"caruana"` or `'caruana'`. Both quote styles represent the same value. The equivalent dictionary form, `ensemble={"method": "caruana"}`, lets you add voting options such as `max_candidates` or `iterations`. A dictionary with stacking options such as `final_estimator` uses the existing stacking interface.
+
+Each `fit()` produces one predictor. To compare stacking and voting, create two `AutoML` instances and fit them on the same training rows using the same metric and search budget. Set `ensemble=True` on one and `ensemble="caruana"` on the other. Each fit runs its own search. Compare predictions from the two fitted objects on the same held-out rows. If you use those scores to pick an ensemble, reserve a separate test set to estimate the selected ensemble's performance.
 
 #### Stacking
 

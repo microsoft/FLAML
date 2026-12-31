@@ -419,13 +419,14 @@ class AutoML(BaseEstimator):
             max_iter: An integer of the maximal number of iterations.
             sample: A boolean of whether to sample the training data during
                 search.
-            ensemble: bool, "caruana" or dict | default=False. False returns the
-                best individual model. True builds a stack when at least two
-                learners are available. A stacking dict accepts 'passthrough',
-                'final_estimator' and 'n_jobs'. A custom final estimator uses
-                the supplied hyperparameters without further tuning.
-                "caruana" learns voting weights from held-out predictions of
-                local tabular classification or regression trials. Use
+            ensemble: bool, str or dict | default=False. The boolean `False`
+                returns the individual search winner. The boolean `True` builds
+                a stack when at least two learners are available. A stacking
+                dict accepts 'passthrough', 'final_estimator' and 'n_jobs'.
+                A custom final estimator uses its supplied hyperparameters.
+                The lowercase string `"caruana"` learns voting weights from
+                held-out predictions of local tabular classification or
+                regression trials. The equivalent dict is `{"method": "caruana"}`. Use
                 `{"method": "caruana", "max_candidates": 50, "iterations": 15}`
                 to change the candidate limit and selection count. Requires
                 sequential trials, a supported built-in metric, and retrain_full=True.
@@ -2458,13 +2459,14 @@ class AutoML(BaseEstimator):
                 only one model will be trained per estimator.
             sample: A boolean of whether to sample the training data during
                 search.
-            ensemble: bool, "caruana" or dict | default=False. False returns the
-                best individual model. True builds a stack when at least two
-                learners are available. A stacking dict accepts 'passthrough',
-                'final_estimator' and 'n_jobs'. A custom final estimator uses
-                the supplied hyperparameters without further tuning.
-                "caruana" learns voting weights from held-out predictions of
-                local tabular classification or regression trials. Use
+            ensemble: bool, str or dict | default=False. The boolean `False`
+                returns the individual search winner. The boolean `True` builds
+                a stack when at least two learners are available. A stacking
+                dict accepts 'passthrough', 'final_estimator' and 'n_jobs'.
+                A custom final estimator uses its supplied hyperparameters.
+                The lowercase string `"caruana"` learns voting weights from
+                held-out predictions of local tabular classification or
+                regression trials. The equivalent dict is `{"method": "caruana"}`. Use
                 `{"method": "caruana", "max_candidates": 50, "iterations": 15}`
                 to change the candidate limit and selection count. Requires
                 sequential trials, a supported built-in metric, and retrain_full=True.
