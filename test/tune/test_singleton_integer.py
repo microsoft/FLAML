@@ -80,3 +80,36 @@ def test_multi_integer_normalization_endpoints(sampler):
         assert normalized["width"] == pytest.approx(expected)
         actual = denormalize(normalized, space, {}, {}, np.random.RandomState(20))
         assert actual == {"width": endpoint}
+
+
+@pytest.mark.parametrize(
+    "sampler, args",
+    [
+        ("qrandint", (7, 7, 1)),
+        ("qrandint", (8, 8, 2)),
+        ("qlograndint", (7, 7, 1)),
+        ("qlograndint", (8, 8, 2)),
+        ("uniform", (7, 7)),
+        ("loguniform", (7, 7)),
+        ("quniform", (7, 7, 1)),
+        ("qloguniform", (7, 7, 1)),
+    ],
+)
+def test_equal_bounds_do_not_block_search(sampler, args):
+    width = args[0]
+    space = {"width": getattr(tune, sampler)(*args), "rate": tune.uniform(0.0, 1.0)}
+    start = {"width": width, "rate": 0.5}
+    evaluated = []
+
+    def objective(config):
+        evaluated.append(config.copy())
+        return {"loss": (config["rate"] - 0.3) ** 2}
+
+    with np.errstate(divide="raise", invalid="raise"):
+        assert normalize(start, space, {}, {}) == {"width": 0.5, "rate": 0.5}
+        searcher = FLOW2(init_config=start, metric="loss", mode="min", space=space)
+        assert searcher.step_lower_bound == pytest.approx(FLOW2.STEP_LOWER_BOUND)
+        tune.run(objective, config=space, metric="loss", mode="min", num_samples=6, use_ray=False, verbose=0)
+    assert len(evaluated) == 6
+    assert all(config["width"] == pytest.approx(width) for config in evaluated)
+    assert len({config["rate"] for config in evaluated}) > 1

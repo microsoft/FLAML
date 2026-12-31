@@ -409,16 +409,16 @@ def normalize(
             sampler = sampler.get_sampler()
         else:
             quantize = None
-        if isinstance(domain, sample.Integer) and quantize is None and domain.upper - 1 == domain.lower:
-            # Exclusive integer bounds can describe a single legal value.
-            config_norm[key] = 0.5
-            continue
-        if str(sampler) == "LogUniform":
+        if str(sampler) in ("LogUniform", "Uniform"):
+            # The upper bound of integers is exclusive unless they are quantized.
             upper = domain.upper - (isinstance(domain, sample.Integer) & (quantize is None))
-            config_norm[key] = np.log(value / domain.lower) / np.log(upper / domain.lower)
-        elif str(sampler) == "Uniform":
-            upper = domain.upper - (isinstance(domain, sample.Integer) & (quantize is None))
-            config_norm[key] = (value - domain.lower) / (upper - domain.lower)
+            if upper == domain.lower:
+                # The bounds leave a single legal value.
+                config_norm[key] = 0.5
+            elif str(sampler) == "LogUniform":
+                config_norm[key] = np.log(value / domain.lower) / np.log(upper / domain.lower)
+            else:
+                config_norm[key] = (value - domain.lower) / (upper - domain.lower)
         elif str(sampler) == "Normal":
             # N(mean, sd) -> N(0,1)
             config_norm[key] = (value - sampler.mean) / sampler.sd

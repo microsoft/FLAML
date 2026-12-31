@@ -174,7 +174,7 @@ class FLOW2(Searcher):
                 if isinstance(sampler, sample.Quantized):
                     q = sampler.q
                     sampler = sampler.get_sampler()
-                    if str(sampler) == "Uniform":
+                    if str(sampler) == "Uniform" and domain.upper > domain.lower:
                         self._step_lb = min(self._step_lb, q / (domain.upper - domain.lower + 1))
                 elif isinstance(domain, sample.Integer) and str(sampler) == "Uniform":
                     if domain.upper - domain.lower > 1:
@@ -249,7 +249,7 @@ class FLOW2(Searcher):
             if isinstance(sampler, sample.Quantized):
                 q = sampler.q
                 sampler_inner = sampler.get_sampler()
-                if str(sampler_inner) == "LogUniform":
+                if str(sampler_inner) == "LogUniform" and domain.upper > domain.lower:
                     step_lb = min(
                         step_lb,
                         np.log(1.0 + q / self.best_config[key]) / np.log(domain.upper / domain.lower),
