@@ -25,7 +25,7 @@ from sklearn.dummy import DummyClassifier, DummyRegressor
 from sklearn.ensemble import ExtraTreesClassifier, ExtraTreesRegressor, RandomForestClassifier, RandomForestRegressor
 from sklearn.exceptions import ConvergenceWarning
 from sklearn.linear_model import ElasticNet, LassoLars, LogisticRegression, SGDClassifier, SGDRegressor
-from sklearn.preprocessing import Normalizer
+from sklearn.preprocessing import StandardScaler
 from sklearn.svm import LinearSVC
 
 from flaml.automl.gpu import (
@@ -761,15 +761,15 @@ class BaseEstimator(sklearn.base.ClassifierMixin, sklearn.base.BaseEstimator):
                     sample_weight = kwargs.pop("sample_weight", None)
                     y_pred = _restrict_to_sole_class(self.predict(X_val, **kwargs), self, kwargs)
                     return 1.0 - metric_loss_score(metric or "accuracy", y_pred, y_val, sample_weight=sample_weight)
-                X_val = self._preprocess(X_val)
                 if metric:
+                    # predict() preprocesses the data
                     y_pred = self.predict(X_val, **kwargs)
                     if is_min_metric(metric):
                         return metric_loss_score(metric, y_pred, y_val)
                     else:
                         return 1.0 - metric_loss_score(metric, y_pred, y_val)
                 else:
-                    return self._model.score(X_val, y_val, **kwargs)
+                    return self._model.score(self._preprocess(X_val), y_val, **kwargs)
         else:
             logger.warning("Estimator is not fit yet. Please run fit() before predict().")
             return 0.0
@@ -2957,7 +2957,7 @@ class SGDEstimator(SKLearnEstimator):
             self.estimator_class = SGDRegressor
         else:
             raise ValueError("SGD only supports classification and regression tasks")
-        self.normalizer = Normalizer()
+        self.scaler = None
 
     def _fit(self, X_train, y_train, **kwargs):
         current_time = time.time()
@@ -2999,9 +2999,22 @@ class SGDEstimator(SKLearnEstimator):
         X = self._preprocess(X)
         return self._model.predict_proba(X)
 
+    def _fit_preprocess(self, X):
+        # SGD needs features of a similar scale. The scale is learned from the training data only.
+        self.scaler = None
+        X = super()._fit_preprocess(X)
+        self.scaler = StandardScaler(with_mean=not issparse(X))
+        return self.scaler.fit_transform(X)
+
     def _preprocess(self, X):
         X = super()._preprocess(X)
-        X = self.normalizer.fit_transform(X)
+        # Models saved by earlier versions have a row normalizer instead of a scaler.
+        scaler = self.__dict__.get("scaler", self.__dict__.get("normalizer"))
+        if scaler is not None:
+            if issparse(X) and getattr(scaler, "with_mean", False):
+                # The model was trained on dense data. Centering makes the data dense anyway.
+                X = X.toarray()
+            X = scaler.transform(X)
         return X
 
 
