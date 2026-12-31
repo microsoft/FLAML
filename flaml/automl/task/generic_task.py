@@ -307,6 +307,10 @@ class GenericTask(Task):
         else:
             state.X_val = state.y_val = None
 
+        if isinstance(groups, (list, tuple)):
+            # the splits below index groups by position
+            groups = np.asarray(groups)
+
         if groups is not None and len(groups) != automl._nrow:
             # groups is given as group counts
             state.groups = np.concatenate([[i] * c for i, c in enumerate(groups)])
@@ -1020,8 +1024,10 @@ class GenericTask(Task):
                     else:
                         X_train, X_val = X_train_all[train_idx], X_train_all[val_idx]
                     y_train, y_val = y_train_all[train_idx], y_train_all[val_idx]
-                    state.groups = state.groups_all[train_idx]
-                    state.groups_val = state.groups_all[val_idx]
+                    # a pandas Series would otherwise be indexed by label
+                    groups_indexer = getattr(state.groups_all, "iloc", state.groups_all)
+                    state.groups = groups_indexer[train_idx]
+                    state.groups_val = groups_indexer[val_idx]
                     if "sample_weight" in state.fit_kwargs:
                         # NOTE: _prepare_data is before kwargs is updated to fit_kwargs_by_estimator
                         weight = state.fit_kwargs["sample_weight"]

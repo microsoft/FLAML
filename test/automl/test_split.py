@@ -348,6 +348,34 @@ def test_groups_with_sample_weights():
     assert automl.model is not None
 
 
+@pytest.mark.parametrize("eval_method", ["holdout", "cv"])
+@pytest.mark.parametrize(
+    "container",
+    [list, tuple, lambda g: pd.Series(g, index=np.arange(len(g))[::-1] + 1000)],
+    ids=["list", "tuple", "series_with_other_index"],
+)
+def test_groups_are_used_by_position(eval_method, container):
+    X = np.random.RandomState(0).rand(200, 3)
+    y = (X[:, 0] + X[:, 1] > 1).astype(int)
+    groups = np.arange(200) % 10
+    settings = {
+        "task": "classification",
+        "estimator_list": ["rf"],
+        "max_iter": 2,
+        "split_type": "group",
+        "eval_method": eval_method,
+        "n_splits": 3,
+    }
+
+    expected = AutoML()
+    expected.fit(X, y, groups=groups, **settings)
+    automl = AutoML()
+    automl.fit(X, y, groups=container(groups), **settings)
+
+    assert automl.best_loss == expected.best_loss
+    np.testing.assert_array_equal(automl.predict(X), expected.predict(X))
+
+
 def test_stratified_groupkfold():
     import numpy as np
     import pandas as pd
