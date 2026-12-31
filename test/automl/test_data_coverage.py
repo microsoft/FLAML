@@ -1058,6 +1058,14 @@ class TestAutoConvertDtypesPandas:
 
 
 class TestGetRandomDataframe:
+    def test_seed_reproduces_uuids(self):
+        first = get_random_dataframe(n_rows=8, ratio_none=0.0, seed=123)
+        second = get_random_dataframe(n_rows=8, ratio_none=0.0, seed=123)
+        pd.testing.assert_frame_equal(first, second)
+        assert first["uuid"].is_unique
+        other = get_random_dataframe(n_rows=8, ratio_none=0.0, seed=124)
+        assert not first["uuid"].equals(other["uuid"])
+
     def test_default(self):
         df = get_random_dataframe()
         assert df.shape == (200, 14)
