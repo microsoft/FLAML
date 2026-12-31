@@ -1,7 +1,9 @@
 import numpy as np
+import pytest
 
-from flaml import tune
+from flaml import CFO, BlendSearch, tune
 from flaml.tune import INCUMBENT_RESULT
+from flaml.tune.searcher.suggestion import ConcurrencyLimiter
 
 
 def rosenbrock_function(config: dict):
@@ -79,6 +81,40 @@ def test_record_incumbent(method="BlendSearch"):
         time_budget_s=time_budget_s,
         search_alg=algo,
     )
+
+
+@pytest.mark.parametrize("limited", [False, True])
+@pytest.mark.parametrize("searcher", [CFO, BlendSearch])
+@pytest.mark.parametrize(
+    "searcher_setting, run_setting, expected",
+    [(False, True, True), (True, False, False), (True, None, True), (False, None, False)],
+)
+def test_incumbent_setting_with_given_searcher(searcher, limited, searcher_setting, run_setting, expected):
+    space = {"x": tune.uniform(-5, 5)}
+    algo = searcher(metric="loss", mode="min", space=space, use_incumbent_result_in_evaluation=searcher_setting)
+    if limited:
+        algo = ConcurrencyLimiter(algo, max_concurrent=1)
+    received = []
+
+    def evaluate(config):
+        received.append(config.get(INCUMBENT_RESULT))
+        return {"loss": (config["x"] - 1) ** 2}
+
+    tune.run(
+        evaluate,
+        config=space,
+        metric="loss",
+        mode="min",
+        num_samples=30,
+        search_alg=algo,
+        use_incumbent_result_in_evaluation=run_setting,
+        verbose=0,
+    )
+    assert len(received) == 30
+    # a trial without an incumbent gets None or no key
+    incumbents = [result for result in received if result is not None]
+    assert bool(incumbents) == expected
+    assert all("loss" in result for result in incumbents)
 
 
 if __name__ == "__main__":

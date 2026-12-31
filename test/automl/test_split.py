@@ -55,6 +55,67 @@ def test_time():
     _test(split_type="time")
 
 
+@pytest.mark.parametrize("split_type, weight_type", [("time", list), ("uniform", tuple)])
+def test_cv_keeps_sequence_weights_aligned_with_rows(split_type, weight_type):
+    X = np.arange(90, dtype=float).reshape(-1, 1)
+    y = np.sin(X[:, 0])
+    weights = weight_type(range(1, len(X) + 1))
+
+    def check_weights(X_val, y_val, estimator, labels, X_train, y_train, weight_val, weight_train, *args):
+        np.testing.assert_array_equal(weight_train, np.asarray(X_train)[:, 0] + 1)
+        np.testing.assert_array_equal(weight_val, np.asarray(X_val)[:, 0] + 1)
+        return np.average((y_val - estimator.predict(X_val)) ** 2, weights=weight_val), {}
+
+    automl = AutoML()
+    automl.fit(
+        X,
+        y,
+        task="regression",
+        sample_weight=weights,
+        eval_method="cv",
+        split_type=split_type,
+        n_splits=3,
+        metric=check_weights,
+        estimator_list=["rf"],
+        max_iter=2,
+        n_jobs=1,
+        verbose=0,
+    )
+    assert np.isfinite(automl.best_loss)
+
+
+@pytest.mark.parametrize("allow_label_overlap", [True, False])
+@pytest.mark.parametrize("weight_type", [list, tuple])
+def test_holdout_keeps_sequence_weights_aligned_with_rare_classes(allow_label_overlap, weight_type):
+    X = np.arange(120, dtype=float).reshape(-1, 1)
+    y = np.where(X[:, 0] < 3, 2, X[:, 0] % 2)
+    weights = weight_type(range(1, len(X) + 1))
+    checked = []
+
+    def check_weights(X_val, y_val, estimator, labels, X_train, y_train, weight_val, weight_train, *args):
+        np.testing.assert_array_equal(weight_train, np.asarray(X_train)[:, 0] + 1)
+        np.testing.assert_array_equal(weight_val, np.asarray(X_val)[:, 0] + 1)
+        assert set(y_train) == set(y_val) == {0, 1, 2}
+        checked.append(len(X_train))
+        return 0, {}
+
+    AutoML().fit(
+        X,
+        y,
+        task="classification",
+        sample_weight=weights,
+        eval_method="holdout",
+        allow_label_overlap=allow_label_overlap,
+        metric=check_weights,
+        estimator_list=["rf"],
+        max_iter=2,
+        n_jobs=1,
+        verbose=0,
+    )
+    assert checked
+    assert weights == weight_type(range(1, len(X) + 1))
+
+
 def test_time_split_with_sample_weight():
     """Regression for #887 and #1553: split_type='time' + sample_weight + holdout."""
     from sklearn.datasets import make_classification

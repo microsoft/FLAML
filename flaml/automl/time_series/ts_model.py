@@ -2,6 +2,7 @@ import logging
 import math
 import os
 import time
+import warnings
 from datetime import datetime
 from typing import List, Optional, Union
 
@@ -38,14 +39,34 @@ from flaml.automl.model import (
 from flaml.automl.task import Task
 from flaml.automl.time_series.ts_data import (
     TimeSeriesDataset,
+    _legacy_generated_columns,
     create_forward_frame,
     enrich_dataframe,
     enrich_dataset,
+    next_forecast_timestamp,
     normalize_ts_data,
 )
 
 
+def _ignore_expected_statsmodels_warnings():
+    """Hide the statsmodels warnings that are expected while many configurations are tried.
+
+    The filters stay active for the rest of the process, so they only match these messages. Call this after
+    importing the statsmodels model, because that import puts its own "always" filters in front.
+    """
+    for message in (
+        "No frequency information was provided",
+        "(Maximum Likelihood o|O)ptimization failed to converge",
+        "Too few observations to estimate starting parameters",
+    ):
+        warnings.filterwarnings("ignore", message=message)
+
+
 class TimeSeriesEstimator(SKLearnEstimator):
+    # whether an earlier version enriched the training data before the base fit recorded it, so that its
+    # regressors include the calendar features (Prophet and TCN)
+    _legacy_regressors_enriched = False
+
     def __init__(self, task="ts_forecast", n_jobs=1, **params):
         super().__init__(task, **params)
         self.time_col: Optional[str] = None
@@ -66,21 +87,69 @@ class TimeSeriesEstimator(SKLearnEstimator):
             X = create_forward_frame(self.frequency, X, self.end_date, self.time_col)
 
         fourier_degree = self.params.get("monthly_fourier_degree", 4)
-
-        if isinstance(X, TimeSeriesDataset):
-            return enrich_dataset(
-                X,
-                fourier_degree,
-                remove_constants=remove_constants,
-                fourier_time=self.params.get("fourier_time_features"),
-            )
-
-        return enrich_dataframe(
-            X,
-            fourier_degree,
+        # a model saved before the non-Fourier calendar features were raw values still gets the features
+        # it was trained on
+        enrich_kwargs = dict(
             remove_constants=remove_constants,
             fourier_time=self.params.get("fourier_time_features"),
+            input_columns=self._training_input_columns(X),
+            required_columns=self._trained_feature_columns(),
         )
+
+        if isinstance(X, TimeSeriesDataset):
+            return enrich_dataset(X, fourier_degree, **enrich_kwargs)
+
+        return enrich_dataframe(X, fourier_degree, **enrich_kwargs)
+
+    def _training_input_columns(self, X):
+        # the columns given for training, None before that
+        input_columns = getattr(self, "_input_columns", None)
+        if input_columns is not None or getattr(self, "time_col", None) is None:
+            return input_columns
+        regressors = self._legacy_regressors()
+        if regressors is None or self._legacy_regressors_enriched:
+            # these also include the calendar features enrichment added then, which must be generated again.
+            # An input can't have had such a name, because enrichment raised an error for it. It never
+            # generated raw calendar names such as date_month, so a regressor of that name was an input
+            trained = self._trained_feature_columns() if regressors is None else regressors
+            data = X.train_data if isinstance(X, TimeSeriesDataset) else pd.DataFrame(X)
+            fourier_degree = self.params.get("monthly_fourier_degree", 4)
+            generated = set()
+            for column in data.columns:
+                # a date column that the model wasn't trained on had no calendar features
+                known = column == self.time_col or column in trained
+                if known and pd.api.types.is_datetime64_any_dtype(data[column]):
+                    generated |= _legacy_generated_columns(column, fourier_degree)
+            regressors = [c for c in trained if c not in generated]
+        return [self.time_col, *self._target_columns(), *regressors]
+
+    def _legacy_regressors(self):
+        # the regressors that a model saved before the input columns were recorded has, or else those of its
+        # training data. None if it has neither
+        regressors = getattr(self, "user_regressors", None)
+        if regressors is None:
+            regressors = getattr(getattr(self, "X_train", None), "regressors", None)
+        return regressors
+
+    def _target_columns(self):
+        targets = getattr(self, "target_names", None)
+        if targets is None:
+            return []
+        return [targets] if isinstance(targets, str) else list(targets)
+
+    def _training_regressors(self, X):
+        # the regressors given for training, without the calendar features that enrichment adds
+        others = {self.time_col, *self._target_columns()}
+        return [column for column in self._training_input_columns(X) or () if column not in others]
+
+    def _trained_feature_columns(self):
+        # the feature columns the fitted model takes, which enrichment must produce
+        return [*(getattr(self, "regressors", None) or ()), *(getattr(self, "feature_cols", None) or ())]
+
+    def _remember_input_columns(self, X):
+        # the columns given for training, before calendar features are added
+        data = X.train_data if isinstance(X, TimeSeriesDataset) else X
+        self._input_columns = list(getattr(data, "columns", ()))
 
     @classmethod
     def search_space(cls, data: TimeSeriesDataset, task: Task, pred_horizon: int):
@@ -141,6 +210,8 @@ class TimeSeriesEstimator(SKLearnEstimator):
         self.time_col = X_train.time_col
         self.target_names = X_train.target_names
         self.X_train = X_train
+        self.regressors = None
+        self._remember_input_columns(X_train)
         self.frequency = self.X_train.frequency
         self.end_date = self.X_train.end_date
         self.train_end_date = self.X_train.train_data.iloc[-1][self.time_col]
@@ -242,6 +313,8 @@ class Orbit(TimeSeriesEstimator):
 class Prophet(TimeSeriesEstimator):
     """The class for tuning Prophet."""
 
+    _legacy_regressors_enriched = True
+
     @classmethod
     def _search_space(cls, **params):
         space = {
@@ -268,8 +341,10 @@ class Prophet(TimeSeriesEstimator):
     def fit(self, X_train, y_train=None, budget=None, **kwargs):
         from prophet import Prophet
 
-        X_train = self.enrich(X_train)
+        self._model = None  # its regressors must not carry over to this fit
+        # the base fit records the input columns, so it sees them before calendar features are added
         super().fit(X_train, y_train, budget=budget, **kwargs)
+        X_train = self.enrich(X_train)
 
         current_time = time.time()
 
@@ -299,6 +374,11 @@ class Prophet(TimeSeriesEstimator):
         train_time = time.time() - current_time
         self._model = model
         return train_time
+
+    def _trained_feature_columns(self):
+        # Prophet keeps its regressors in the fitted model, also in a model saved by an earlier version
+        model = getattr(self, "_model", None)
+        return [*super()._trained_feature_columns(), *(getattr(model, "extra_regressors", None) or ())]
 
     def predict(self, X, **kwargs):
         X = self.enrich(X)
@@ -333,6 +413,9 @@ class Prophet(TimeSeriesEstimator):
 
 
 class StatsModelsEstimator(TimeSeriesEstimator):
+    # whether fit drops the calendar features that are constant in the training data
+    _drops_constant_features = False
+
     def _target_name(self) -> str:
         # ``self.target_names`` is set either as a string (e.g., ARIMA.fit
         # at line 447) or as a list (the TimeSeriesEstimator default), so
@@ -350,6 +433,27 @@ class StatsModelsEstimator(TimeSeriesEstimator):
             if isinstance(model_frequency, pd.DateOffset)
             else pd.tseries.frequencies.to_offset(self.frequency)
         )
+
+    def _legacy_regressors(self):
+        regressors = super()._legacy_regressors()
+        exog = getattr(getattr(getattr(self._model, "model", None), "data", None), "orig_exog", None)
+        if regressors is None and self.regressors and exog is not None:
+            # A name doesn't tell whether a regressor was given: ARIMA drops constant calendar features, so an
+            # input can have the name of one. But the fitted model keeps the training values of its regressors,
+            # and those of a calendar feature follow from the dates. Raw calendar names such as date_month weren't
+            # generated then, so a regressor of that name was given, also if its values are the calendar months.
+            # So was one with the name of a feature that ARIMA dropped, however close its values are
+            fourier_degree = self.params.get("monthly_fourier_degree", 4)
+            calendar = enrich_dataframe(
+                pd.DataFrame({self.time_col: exog.index}),
+                fourier_degree,
+                remove_constants=self._drops_constant_features,
+                fourier_time=self.params.get("fourier_time_features"),
+                required_columns=self.regressors,
+            )
+            generated = _legacy_generated_columns(self.time_col, fourier_degree).intersection(calendar)
+            regressors = [c for c in self.regressors if c not in generated or not np.allclose(calendar[c], exog[c])]
+        return regressors
 
     def predict(self, X, **kwargs) -> pd.Series:
         if self._model is None or self._model is False:
@@ -400,7 +504,7 @@ class StatsModelsEstimator(TimeSeriesEstimator):
             if train_end_date is not None and start > train_end_date:
                 # A regular CV training fold can have a different calendar from the full dataset.
                 frequency = self._forecast_frequency()
-                first_forecast_date = train_end_date + frequency
+                first_forecast_date = next_forecast_timestamp(train_end_date, frequency)
                 forecast_dates = pd.date_range(start=first_forecast_date, end=end, freq=frequency)
                 positions = forecast_dates.get_indexer(requested_dates)
                 if (positions < 0).any() or (positions[1:] <= positions[:-1]).any():
@@ -408,7 +512,7 @@ class StatsModelsEstimator(TimeSeriesEstimator):
                         "Prediction timestamps must be unique, increasing, and aligned with the training frequency."
                     )
                 if exog is not None and len(forecast_dates) != len(requested_dates):
-                    if self.user_regressors:
+                    if self._training_regressors(X):
                         raise ValueError(
                             "Exogenous values are required for every period between the training data and requested predictions."
                         )
@@ -422,13 +526,31 @@ class StatsModelsEstimator(TimeSeriesEstimator):
                 ):
                     # statsmodels 0.15 requires an explicit index when training dates were irregular.
                     forecast_kwargs.setdefault("index", forecast_dates)
-                if exog is not None:
+                positional_forecast = False
+                if (
+                    isinstance(self, (HoltWinters, Naive, SeasonalNaive))
+                    and not isinstance(self._model, SeasonalRandomWalk)
+                    and isinstance(frequency, pd.offsets.Day)
+                    and pd.Timestamp(train_end_date).tz is not None
+                ):
+                    from statsmodels.tsa.holtwinters.results import HoltWintersResults, HoltWintersResultsWrapper
+
+                    positional_forecast = isinstance(self._model, (HoltWintersResults, HoltWintersResultsWrapper))
+                if positional_forecast:
+                    # Holt-Winters can resolve date labels using elapsed hours rather than local calendar days.
+                    # Forecast by observation position so both the values and their labels stay aligned.
+                    n = len(self._model.fittedvalues)
+                    forecast = self._model.predict(start=n, end=n + len(forecast_dates) - 1, **forecast_kwargs)
+                elif exog is not None:
                     forecast = self._model.forecast(steps=len(forecast_dates), exog=exog, **forecast_kwargs)
                 else:
                     forecast = self._model.forecast(steps=len(forecast_dates), **forecast_kwargs)
                 if len(forecast) != len(forecast_dates):
                     raise ValueError("Forecast output length does not match the requested time grid.")
-                if "index" not in kwargs and not isinstance(forecast.index, pd.DatetimeIndex):
+                if "index" not in kwargs and (
+                    not isinstance(forecast.index, pd.DatetimeIndex)
+                    or (positional_forecast and not forecast.index.equals(forecast_dates))
+                ):
                     forecast = forecast.copy()
                     forecast.index = forecast_dates.rename(self.time_col)
                 if len(forecast_dates) != len(requested_dates):
@@ -485,6 +607,8 @@ class StatsModelsEstimator(TimeSeriesEstimator):
 class ARIMA(StatsModelsEstimator):
     """The class for tuning ARIMA."""
 
+    _drops_constant_features = True
+
     def __init__(self, **kwargs):
         super().__init__(**kwargs)
         if not all([p in self.params for p in ["p", "d", "q"]]):
@@ -527,14 +651,12 @@ class ARIMA(StatsModelsEstimator):
         return train_df
 
     def fit(self, X_train, y_train=None, budget=None, **kwargs):
-        import warnings
-
         super().fit(X_train, y_train, budget=budget, **kwargs)
-        X_train = self.enrich(X_train, remove_constants=True)
+        X_train = self.enrich(X_train, remove_constants=self._drops_constant_features)
 
-        warnings.filterwarnings("ignore")
         from statsmodels.tsa.arima.model import ARIMA as ARIMA_estimator
 
+        _ignore_expected_statsmodels_warnings()
         current_time = time.time()
 
         if isinstance(X_train, TimeSeriesDataset):
@@ -627,14 +749,12 @@ class SARIMAX(StatsModelsEstimator):
         return space
 
     def fit(self, X_train, y_train=None, budget=None, **kwargs):
-        import warnings
-
         super().fit(X_train, y_train, budget=budget, **kwargs)
         X_train = self.enrich(X_train)
 
-        warnings.filterwarnings("ignore")
         from statsmodels.tsa.statespace.sarimax import SARIMAX as SARIMAX_estimator
 
+        _ignore_expected_statsmodels_warnings()
         current_time = time.time()
 
         if isinstance(X_train, TimeSeriesDataset):
@@ -654,9 +774,22 @@ class SARIMAX(StatsModelsEstimator):
         # regressors = list(train_df)
         # regressors.remove(target_col)
         if self.regressors:
+            # With fourier_time_features off, the calendar features once included cosines of whole
+            # turns, constant 1, that gave an undifferenced model its intercept; the raw calendar
+            # values don't, so ask for the constant when no regressor provides one.
+            exog = train_df[self.regressors]
+            trend = (
+                "c"
+                if not self.params.get("fourier_time_features")
+                and self.params["d"] == 0
+                and self.params["D"] == 0
+                and not ((exog.nunique(dropna=False) == 1) & exog.iloc[0].ne(0)).any()
+                else None
+            )
             model = SARIMAX_estimator(
                 train_df[[target_col]],
-                exog=train_df[self.regressors],
+                exog=exog,
+                trend=trend,
                 order=(self.params["p"], self.params["d"], self.params["q"]),
                 seasonal_order=(
                     self.params["P"],
@@ -710,13 +843,11 @@ class HoltWinters(StatsModelsEstimator):
         return space
 
     def fit(self, X_train, y_train, budget=None, free_mem_ratio=0, **kwargs):
-        import warnings
-
-        warnings.filterwarnings("ignore")
         from statsmodels.tsa.holtwinters import (
             ExponentialSmoothing as HWExponentialSmoothing,
         )
 
+        _ignore_expected_statsmodels_warnings()
         current_time = time.time()
         super().fit(X_train, y_train, budget=budget, **kwargs)
         X_train = self.enrich(X_train)
@@ -745,12 +876,12 @@ class HoltWinters(StatsModelsEstimator):
             train_df.shape[0] < 2 * self.params["seasonal_periods"]
         ):  # this would prevent heuristic initialization to work properly
             self.params["seasonal"] = None
-        if (
-            self.params["seasonal"] == "mul" and (train_df[target_col] == 0).sum() > 0
-        ):  # cannot have multiplicative seasonality in this case
-            self.params["seasonal"] = "add"
-        if self.params["trend"] == "mul" and (train_df[target_col] == 0).sum() > 0:
-            self.params["trend"] = "add"
+        # Statsmodels requires strictly positive observations for multiplicative components.
+        if "mul" in (self.params["seasonal"], self.params["trend"]) and (train_df[target_col] <= 0).any():
+            if self.params["seasonal"] == "mul":
+                self.params["seasonal"] = "add"
+            if self.params["trend"] == "mul":
+                self.params["trend"] = "add"
         if not self.params["seasonal"] or self.params["trend"] not in ["mul", "add"]:
             self.params["damped_trend"] = False
         model = HWExponentialSmoothing(
@@ -806,11 +937,9 @@ class SimpleForecaster(StatsModelsEstimator):
         return train_df, target_col
 
     def fit(self, X_train, y_train=None, budget=None, **kwargs):
-        import warnings
-
-        warnings.filterwarnings("ignore")
         from statsmodels.tsa.holtwinters import SimpleExpSmoothing
 
+        _ignore_expected_statsmodels_warnings()
         self.season = self.params.get("season", 1)
         current_time = time.time()
         train_df, target_col = self.joint_preprocess(X_train, y_train)
@@ -840,7 +969,7 @@ class SeasonalRandomWalk:
         self.fittedvalues.iloc[:season] = y.iloc[0]
 
     def forecast(self, steps: int, **kwargs) -> pd.Series:
-        start = self.last_date + pd.tseries.frequencies.to_offset(self.frequency)
+        start = next_forecast_timestamp(self.last_date, pd.tseries.frequencies.to_offset(self.frequency))
         index = pd.date_range(start=start, periods=steps, freq=self.frequency)
         return pd.Series(np.resize(self.last_cycle, steps), index=index)
 
@@ -918,6 +1047,7 @@ class TS_SKLearn(TimeSeriesEstimator):
     """The class for tuning SKLearn Regressors for time-series forecasting"""
 
     base_class = SKLearnEstimator
+    GPU_PER_TRIAL_PASSTHROUGH = True  # handed on to the regressors inside, which do the GPU handling
 
     @classmethod
     def _search_space(cls, data: TimeSeriesDataset, task: Task, pred_horizon: int, **params):
@@ -975,6 +1105,10 @@ class TS_SKLearn(TimeSeriesEstimator):
         horizon = kwargs.pop("period")
         lags = est_params.pop("lags")
         est_params["task"] = self._task
+        if kwargs.get("gpu_per_trial"):
+            est_params["gpu_per_trial"] = kwargs["gpu_per_trial"]
+            # what the caller really supplied, so that FLAML's defaults stay replaceable by GPU settings
+            est_params["_explicit_params"] = self._explicit_params
         self._model = SklearnWrapper(
             self.base_class,
             horizon=horizon,
@@ -1001,10 +1135,22 @@ class TS_SKLearn(TimeSeriesEstimator):
                 X = data.train_data
 
         if self._model is not None:
+            # The horizon models consume regressors in chronological order, including recursive forecasts.
+            dates = X.get(self.time_col)
+            order = None
+            if not self._task.is_ts_forecastpanel() and dates is not None and not dates.is_monotonic_increasing:
+                order = dates.array.argsort(kind="stable")
+                request_index = X.index
+                X = X.iloc[order]
+
             X = X[self.regressors]
             # X = self.transform_X(X)
             X = self._preprocess(X)
             forecast = self._model.predict(X)
+            if order is not None:
+                # Restore request positions even when the caller's index has duplicate labels.
+                forecast = forecast.iloc[order.argsort()]
+                forecast.index = request_index
             if isinstance(forecast, Series):
                 forecast.name = self.target_names[0]
 

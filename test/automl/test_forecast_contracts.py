@@ -6,8 +6,10 @@ import numpy as np
 import pandas as pd
 import pytest
 from sklearn.dummy import DummyRegressor
+from sklearn.ensemble import RandomForestRegressor
 
 from flaml import AutoML
+from flaml.automl.model import RandomForestEstimator
 from flaml.automl.time_series.ts_data import TimeSeriesDataset
 from flaml.automl.time_series.ts_model import HoltWinters, TimeSeriesEstimator
 
@@ -607,6 +609,37 @@ def test_forecast_explicit_validation_normalizes_timestamp_strings(featurization
     np.testing.assert_allclose(predictions[0], predictions[1])
 
 
+def test_sklearn_forecast_preserves_request_order_across_horizons():
+    dates = pd.date_range("2026-01-01", periods=65)
+    train = pd.DataFrame({"date": dates[:60], "feature": np.arange(60.0), "target": np.arange(60.0)})
+    future = pd.DataFrame(
+        {"date": dates[60:], "feature": [2.0, 30.0, 10.0, 20.0, 50.0]},
+        index=pd.Index([8, 3, 8, 2, 1], name="date"),
+    )
+    automl = AutoML(estimator_list=["rf"], max_iter=1, n_jobs=1, verbose=0, mlflow_logging=False)
+    automl.fit(dataframe=train, label="target", task="ts_forecast", period=3)
+
+    ordered = automl.predict(future)
+    assert ordered.nunique() > 1
+    order = [4, 0, 3, 1, 2]
+    pd.testing.assert_series_equal(automl.predict(future.iloc[order]), ordered.iloc[order])
+
+    # The dates are shuffled but the request index is a regular daily range.
+    dated = future.iloc[order].set_axis(pd.date_range("2024-01-01", periods=5))
+    assert automl.predict(dated).index.freq == dated.index.freq
+
+
+def test_default_metric_for_forecasting_classes_is_accuracy():
+    rng = np.random.default_rng(0)
+    promo = rng.integers(0, 2, 80)
+    X = pd.DataFrame({"date": pd.date_range("2026-01-01", periods=80), "promo": promo})
+    y = pd.Series(np.where(rng.random(80) < 0.2, 1 - promo, promo), name="high_sales")
+    automl = AutoML(max_iter=2, verbose=0, mlflow_logging=False)
+    automl.fit(X, y, task="ts_forecast_classification", period=10, estimator_list=["rf"], eval_method="holdout")
+    assert automl._state.metric == "accuracy"
+    assert 0 <= automl.best_loss <= 1
+
+
 @pytest.mark.parametrize("period", [0, -1])
 def test_nonpositive_forecast_period_is_rejected_before_splitting(period):
     frame = pd.DataFrame({"date": pd.date_range("2026-01-01", periods=12), "target": np.arange(12.0)})
@@ -1167,6 +1200,67 @@ def test_legacy_regular_statsmodels_forecasts_use_the_fitted_index_boundary():
     pd.testing.assert_series_equal(estimator.predict(3), expected)
     future = pd.DataFrame({"date": expected.index})
     pd.testing.assert_series_equal(estimator.predict(future), expected)
+
+
+@pytest.mark.parametrize("retrain", [False, True])
+@pytest.mark.parametrize("forecast_first", [False, True])
+def test_one_automl_object_can_switch_between_forecast_and_regression(forecast_first, retrain, tmp_path):
+    # both tasks have a learner named "rf", with different classes
+    X = np.random.RandomState(0).rand(80, 2)
+    dates = pd.date_range("2024-01-01", periods=83)
+    frame = pd.DataFrame({"date": dates[:80], "target": np.sin(np.arange(80.0)) + 3})
+    regression = {"X_train": X, "y_train": X[:, 0], "task": "regression"}
+    forecast = {"dataframe": frame, "label": "target", "task": "ts_forecast", "period": 3}
+    first, second = (forecast, regression) if forecast_first else (regression, forecast)
+    test_data = X if forecast_first else pd.DataFrame({"date": dates[80:]})
+    search = {"estimator_list": ["rf"], "max_iter": 2, "verbose": 0, "log_file_name": str(tmp_path / "automl.log")}
+
+    new = AutoML()
+    new.fit(**second, **search, n_jobs=1)
+    reused = AutoML()
+    reused.fit(**first, **{**search, "log_file_name": ""}, n_jobs=1)
+    if retrain:
+        reused.retrain_from_log(search["log_file_name"], **second, n_jobs=1)
+    else:
+        reused.fit(**second, **search, n_jobs=1)
+    np.testing.assert_allclose(reused.predict(test_data), new.predict(test_data))
+
+
+def test_get_estimator_from_log_uses_the_given_task(tmp_path):
+    X = np.random.RandomState(0).rand(80, 2)
+    log_file = str(tmp_path / "automl.log")
+    search = {"estimator_list": ["rf"], "max_iter": 2, "n_jobs": 1, "verbose": 0}
+    AutoML().fit(X, X[:, 0], task="regression", log_file_name=log_file, **search)
+    automl = AutoML()
+    frame = pd.DataFrame({"date": pd.date_range("2024-01-01", periods=80), "target": X[:, 0]})
+    automl.fit(dataframe=frame, label="target", task="ts_forecast", period=3, **search)
+    assert isinstance(automl.get_estimator_from_log(log_file, 0, "regression"), RandomForestRegressor)
+
+
+def test_retrain_from_log_keeps_the_costs_of_the_other_learners(tmp_path):
+    X = np.random.RandomState(0).rand(80, 2)
+    log_file = str(tmp_path / "automl.log")
+    automl = AutoML(task="regression", estimator_list=["rf", "extra_tree"], max_iter=4, n_jobs=1, verbose=0)
+    automl.fit(X, X[:, 0], log_file_name=log_file)
+    costs = automl.low_cost_partial_config, automl.cat_hp_cost
+    automl.retrain_from_log(log_file, X, X[:, 0], task="regression", n_jobs=1)
+    assert (automl.low_cost_partial_config, automl.cat_hp_cost) == costs
+
+
+@pytest.mark.parametrize("add_after_first_fit", [False, True])
+def test_reused_automl_object_keeps_an_added_learner(add_after_first_fit):
+    class MyForest(RandomForestEstimator):
+        pass
+
+    X = np.random.RandomState(0).rand(80, 2)
+    automl = AutoML(task="regression", estimator_list=["rf"], max_iter=2, n_jobs=1, verbose=0)
+    if not add_after_first_fit:
+        automl.add_learner("rf", MyForest)
+    automl.fit(X, X[:, 0])
+    if add_after_first_fit:
+        automl.add_learner("rf", MyForest)
+    automl.fit(X, X[:, 0])
+    assert isinstance(automl.model, MyForest)
 
 
 def test_holt_winters_uses_the_seasonal_period_it_searches():

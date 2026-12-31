@@ -730,18 +730,39 @@ class OptunaSearch(Searcher):
         )
 
         if self._points_to_evaluate:
+            points_to_evaluate = self._points_to_evaluate
+            if isinstance(points_to_evaluate, list):
+                points_to_evaluate = [self._flatten_point(point) for point in points_to_evaluate]
             validate_warmstart(
                 self._space,
-                self._points_to_evaluate,
+                points_to_evaluate,
                 self._evaluated_rewards,
                 validate_point_name_lengths=not callable(self._space),
             )
             if self._evaluated_rewards:
-                for point, reward in zip(self._points_to_evaluate, self._evaluated_rewards):
+                for point, reward in zip(points_to_evaluate, self._evaluated_rewards):
                     self.add_evaluated_point(point, reward)
             else:
-                for point in self._points_to_evaluate:
+                for point in points_to_evaluate:
                     self._ot_study.enqueue_trial(point)
+
+    def _flatten_point(self, point: Dict) -> Dict:
+        """Return a copy of a nested point with the flat parameter names of the space, e.g. "a/b"."""
+        if not isinstance(self._space, dict) or not isinstance(point, dict):
+            return point
+
+        def flatten(items, prefix=""):
+            flat = {}
+            for key, value in items.items():
+                name = f"{prefix}{key}" if prefix else key
+                # A dict can also be the value of a categorical parameter.
+                if isinstance(value, dict) and name not in self._space:
+                    flat.update(flatten(value, f"{name}/"))
+                else:
+                    flat[name] = value
+            return flat
+
+        return flatten(point)
 
     def set_search_properties(self, metric: Optional[str], mode: Optional[str], config: Dict, **spec) -> bool:
         if self._space:
@@ -827,7 +848,7 @@ class OptunaSearch(Searcher):
             )
             return
         metric = result.get(self.metric)
-        if not _is_valid_score(metric):
+        if not _is_valid_score(metric, float_finite=True):
             return
         step = result[TRAINING_ITERATION]
         ot_trial = self._ot_trials[trial_id]
@@ -854,7 +875,7 @@ class OptunaSearch(Searcher):
             values = val if isinstance(val, list) else [val]
             if any(value is None for value in values):
                 val, ot_trial_state = None, OptunaTrialState.PRUNED
-            elif not all(_is_valid_score(value) for value in values):
+            elif not all(_is_valid_score(value, float_finite=True) for value in values):
                 val, ot_trial_state = None, OptunaTrialState.FAIL
         self._ot_study.tell(ot_trial, val, state=ot_trial_state)
         self._completed_trials.add(trial_id)
@@ -895,7 +916,7 @@ class OptunaSearch(Searcher):
         trial = ot.trial.create_trial(
             state=ot_trial_state,
             value=value,
-            params=parameters,
+            params=self._flatten_point(parameters),
             distributions=self._space,
             intermediate_values=intermediate_values_dict,
         )
@@ -984,7 +1005,11 @@ class OptunaSearch(Searcher):
                 if isinstance(sampler, _LOGUNIFORM_TYPES) or type(sampler).__name__ == "LogUniform":
                     # ``step`` argument Deprecated in v2.0.0. ``step`` argument should be 1 in Log Distribution
                     # The removal of this feature is currently scheduled for v4.0.0,
-                    return ot.distributions.IntLogUniformDistribution(domain.lower, domain.upper - 1, step=1)
+                    # Upper bound should be inclusive for quantization and
+                    # exclusive otherwise, as in define_by_run_func
+                    return ot.distributions.IntLogUniformDistribution(
+                        domain.lower, domain.upper - int(bool(not quantize)), step=1
+                    )
                 elif isinstance(sampler, _UNIFORM_TYPES) or type(sampler).__name__ == "Uniform":
                     # Upper bound should be inclusive for quantization and
                     # exclusive otherwise

@@ -202,7 +202,13 @@ def test_nanosecond_span_and_index_overflow_are_lossless():
     assert result["time_idx"].dtype == object
 
 
-@pytest.mark.parametrize("frequency", ["MS", "BMS", "BYS", "BYE"])
+def test_wide_nanosecond_span_uses_calendar_day_coordinates():
+    dates = pd.DatetimeIndex(["1700-01-01", "1900-02-02", "2100-01-05"], dtype="datetime64[ns]")
+    result = add_time_idx_col(pd.DataFrame({"ds": dates}))
+    assert result["time_idx"].tolist() == [0, 73080, 146101]
+
+
+@pytest.mark.parametrize("frequency", ["MS", "BMS", pd.offsets.BYearBegin().freqstr, pd.offsets.BYearEnd().freqstr])
 def test_regular_calendar_frequencies_follow_public_step_indexing(frequency):
     dates = pd.date_range("2020-01-01", periods=8, freq=frequency)
     result = add_time_idx_col(pd.DataFrame({"ds": dates}))
@@ -225,6 +231,12 @@ def test_regular_calendar_steps_preserve_missing_and_shared_timestamps():
     pd.testing.assert_series_equal(result["time_idx"], expected)
 
 
+def test_explicit_calendar_offset_does_not_generate_unneeded_successor():
+    dates = pd.DatetimeIndex(["2262-03-31"], dtype="datetime64[ns]")
+    result = add_time_idx_col(pd.DataFrame({"ds": dates}), freq=pd.offsets.MonthEnd())
+    assert result["time_idx"].tolist() == [0]
+
+
 def test_irregular_datetime_units_are_not_forced_into_nanosecond_bounds():
     from packaging.version import Version
 
@@ -233,6 +245,10 @@ def test_irregular_datetime_units_are_not_forced_into_nanosecond_bounds():
     dates = np.array(["1000-01-01", "1000-01-02", "1000-01-04"], dtype="datetime64[us]")
     result = add_time_idx_col(pd.DataFrame({"ds": dates}))
     assert result["time_idx"].tolist() == [0, 1, 3]
+
+    month_ends = np.array(["1000-01-31", "1000-02-28"], dtype="datetime64[us]")
+    result = add_time_idx_col(pd.DataFrame({"ds": month_ends}), freq=pd.offsets.MonthEnd())
+    assert result["time_idx"].tolist() == [0, 1]
 
 
 @pytest.mark.parametrize("calendar", ["MS", "Y"])

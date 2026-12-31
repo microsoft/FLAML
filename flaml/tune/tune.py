@@ -34,7 +34,14 @@ from flaml.fabric.logger import init_kusto_logger
 from flaml.fabric.telemetry import log_telemetry
 from flaml.tune.spark.utils import PySparkOvertimeMonitor, check_spark
 
-from ._objectives import _is_valid_score, _lexico_best_index, _with_lexico_defaults
+from ._objectives import (
+    _check_metric_constraints,
+    _is_valid_score,
+    _lexico_best_index,
+    _metric_constraint_violations,
+    _same_metric_constraints,
+    _with_lexico_defaults,
+)
 from .analysis import ExperimentAnalysis as LocalExperimentAnalysis
 from .logger import logger, logger_formatter
 from .result import (
@@ -245,14 +252,51 @@ class _RayExperimentAnalysis(EA):
     best_run_name = None
 
     def get_best_trial(self, metric=None, mode=None, scope="last", filter_nan_and_inf=True):
-        return LocalExperimentAnalysis.get_best_trial(self, metric, mode, scope, filter_nan_and_inf)
+        return _constrained_best_trial(
+            self.trials,
+            getattr(self, "metric_constraints", None),
+            lambda trials, warn=True: LocalExperimentAnalysis._best_trial_among(
+                self, trials, metric, mode, scope, filter_nan_and_inf, warn
+            ),
+        )
+
+
+def _satisfies_metric_constraints(result, metric_constraints) -> bool:
+    """Whether a trial result reports a value satisfying each metric constraint."""
+    violations = _metric_constraint_violations(result, metric_constraints or ())
+    return all(violation is not None and violation <= 0 for violation in violations)
+
+
+def _warn_if_infeasible(analysis, metric_constraints):
+    """Warn once per run if the best trial can't satisfy the constraints, as no trial does."""
+    if not metric_constraints:
+        return
+    results = [t.last_result for t in analysis.trials if t.last_result and getattr(t, "status", None) != Trial.ERROR]
+    if results and not any(_satisfies_metric_constraints(result, metric_constraints) for result in results):
+        logger.warning("No trial satisfied metric_constraints; the best trial is chosen among all the trials.")
+
+
+def _constrained_best_trial(trials, metric_constraints, select):
+    """Select the best trial with ``select``, preferring trials that satisfy the metric constraints.
+
+    Trials that don't report a constrained metric, or report NaN for it, count as infeasible.
+    If no trial is feasible, or none of them has a valid objective value, fall back to the best
+    trial overall. ``select(trials, warn)`` warns only if ``warn`` and no trial is selected.
+    """
+    if metric_constraints:
+        feasible = [trial for trial in trials if _satisfies_metric_constraints(trial.last_result, metric_constraints)]
+        best_trial = select(feasible, warn=False) if feasible else None
+        if best_trial is not None:
+            return best_trial
+    return select(trials)
 
 
 class ExperimentAnalysis(EA):
     """Class for storing the experiment results."""
 
-    def __init__(self, trials, metric, mode, lexico_objectives=None):
+    def __init__(self, trials, metric, mode, lexico_objectives=None, metric_constraints=None):
         self.best_run_id = None
+        self.metric_constraints = metric_constraints
         try:
             super().__init__(self, None, trials, metric, mode)
             self.lexico_objectives = lexico_objectives
@@ -283,7 +327,11 @@ class ExperimentAnalysis(EA):
             for index, trial in enumerate(trials)
             if trial.last_result
             and getattr(trial, "status", None) != Trial.ERROR
-            and all(_is_valid_score(trial.last_result.get(metric), finite=filter_nan_and_inf) for metric in metrics)
+            and all(
+                # the tolerances are added to the scores as floats
+                _is_valid_score(trial.last_result.get(metric), finite=filter_nan_and_inf, float_finite=True)
+                for metric in metrics
+            )
         }
         if not results:
             return None
@@ -298,11 +346,14 @@ class ExperimentAnalysis(EA):
         scope: str = "last",
         filter_nan_and_inf: bool = True,
     ) -> Optional[Trial]:
-        if self.lexico_objectives is not None:
-            best_trial = self.lexico_best(self.trials, filter_nan_and_inf)
-        else:
-            best_trial = LocalExperimentAnalysis.get_best_trial(self, metric, mode, scope, filter_nan_and_inf)
-        return best_trial
+        def select(trials, warn=True):
+            if self.lexico_objectives is not None:
+                return self.lexico_best(trials, filter_nan_and_inf)
+            return LocalExperimentAnalysis._best_trial_among(
+                self, trials, metric, mode, scope, filter_nan_and_inf, warn
+            )
+
+        return _constrained_best_trial(self.trials, self.metric_constraints, select)
 
     @property
     def best_result(self) -> Dict:
@@ -584,7 +635,7 @@ def run(
     num_samples: Optional[int] = 1,
     resources_per_trial: Optional[dict] = None,
     config_constraints: Optional[List[Tuple[Callable[[dict], float], str, float]]] = None,
-    metric_constraints: Optional[List[Tuple[str, str, float]]] = None,
+    metric_constraints: Optional[List[Union[Tuple[str, str, float], Tuple[str, str, float, str]]]] = None,
     max_failure: Optional[int] = 100,
     use_ray: Optional[bool] = False,
     use_spark: Optional[bool] = False,
@@ -747,7 +798,16 @@ def run(
             needed for a config.
             It is used to skip configs which do not fit in memory.
         metric_constraints: A list of metric constraints to be satisfied.
-            e.g., `['precision', '>=', 0.9]`. The sign can be ">=" or "<=".
+            e.g., `[("precision", ">=", 0.9)]`. The sign can be ">=" or "<=".
+            A nested metric is named by its keys joined with "/", e.g., "val/precision".
+            A trial that reports NaN for a constrained metric, or no numeric value for it,
+            doesn't satisfy the constraint, so a metric that is never reported makes every
+            trial infeasible. With "skip" as the fourth item, e.g.,
+            `("gpu_memory", "<=", 8, "skip")`, the constraint isn't checked for a trial without
+            a value or with NaN. The best trial is chosen among the trials that satisfy all
+            the constraints, or among all trials if none does or none of them has a valid
+            objective value. If `search_alg` is a CFO or BlendSearch, these must be the same
+            constraints as its own metric_constraints, in any order, or None to use those.
         max_failure: int | the maximal consecutive number of failures to sample
             a trial before the tuning is terminated.
         use_ray: A boolean of whether to use ray as the backend.
@@ -757,6 +817,11 @@ def run(
                 if local_dir is not given, no log file is created;
                 if local_dir is given, the log file name will be autogenerated under local_dir.
             Only valid when verbose > 0 or use_ray is True.
+        use_incumbent_result_in_evaluation: bool, default=None | Whether BlendSearch, CFO and CFOCat add the
+            best result so far of the local search thread that proposed a config to that config, under the
+            key `flaml.tune.INCUMBENT_RESULT`. The value is None if the thread has no result yet, and
+            always with lexico_objectives. Configs from other sources, like the initial points, don't get
+            the key. By default, it is off, or a given `search_alg` object keeps its own setting.
         lexico_objectives: dict, default=None | It specifics information needed to perform multi-objective
             optimization with lexicographic preferences. When lexico_objectives is not None and search_alg is
             None, the arguments metric, mode, will be invalid, and flaml's tune uses CFO with the first
@@ -837,6 +902,20 @@ def run(
     global internal_mlflow
     global is_log_telemetry_tune
     configured_searcher = _unwrap_searcher(search_alg)
+    searcher_constraints = getattr(configured_searcher, "_metric_constraints", None)
+    _check_metric_constraints(metric_constraints)
+    _check_metric_constraints(searcher_constraints)
+    if metric_constraints is None:
+        # Constraints configured on a supplied CFO/BlendSearch instance also apply to the analysis.
+        metric_constraints = searcher_constraints
+    elif hasattr(configured_searcher, "_metric_constraints") and not _same_metric_constraints(
+        metric_constraints, searcher_constraints
+    ):
+        # the searcher penalizes only its own constraints, so explicit ones must be the same
+        raise ValueError(
+            f"metric_constraints {metric_constraints} differs from the metric_constraints "
+            f"{searcher_constraints} of search_alg; pass them to the search_alg instead."
+        )
     primary_metric = (
         (lexico_objectives["metrics"][0] if lexico_objectives else None)
         or metric
@@ -1077,17 +1156,9 @@ def run(
         else:
             metric = metric or configured_searcher.metric or DEFAULT_METRIC
             mode = mode or configured_searcher.mode
-        if (
-            search_alg.__class__.__name__
-            in [
-                "BlendSearch",
-                "CFO",
-                "CFOCat",
-            ]
-            and use_incumbent_result_in_evaluation is not None
-        ):
-            search_alg.use_incumbent_result_in_evaluation = use_incumbent_result_in_evaluation
         searcher = configured_searcher
+        if isinstance(searcher, BlendSearch) and use_incumbent_result_in_evaluation is not None:
+            searcher._use_incumbent_result_in_evaluation = use_incumbent_result_in_evaluation
         if lexico_objectives and searcher.lexico_objectives is None:
             searcher.lexico_objectives = searcher._ls.lexico_objectives = lexico_objectives
 
@@ -1197,6 +1268,9 @@ def run(
                 native = analysis
                 analysis = _RayExperimentAnalysis.__new__(_RayExperimentAnalysis)
                 analysis.__dict__.update(native.__dict__)
+                analysis.metric_constraints = metric_constraints
+            if not automl_info:
+                _warn_if_infeasible(analysis, metric_constraints)
             if log_file_name:
                 with open(log_file_name, "w") as f:
                     for trial in analysis.trials:
@@ -1397,8 +1471,11 @@ def run(
                         metric=metric,
                         mode=mode,
                         lexico_objectives=lexico_objectives,
+                        metric_constraints=metric_constraints,
                     )
                     analysis.search_space = config
+                    if not automl_info:
+                        _warn_if_infeasible(analysis, metric_constraints)
 
                     if _internal_mlflow:
                         mlflow_integration.log_tune(analysis, metric)
@@ -1511,8 +1588,11 @@ def run(
             metric=metric,
             mode=mode,
             lexico_objectives=lexico_objectives,
+            metric_constraints=metric_constraints,
         )
         analysis.search_space = config
+        if not automl_info:
+            _warn_if_infeasible(analysis, metric_constraints)
         if _internal_mlflow:
             mlflow_integration.log_tune(analysis, metric)
             mlflow_finalized = True

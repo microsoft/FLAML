@@ -10,6 +10,7 @@ import os
 import random
 import sys
 import time
+import weakref
 from concurrent.futures import as_completed
 from functools import partial, wraps
 from typing import Callable, List, Optional, Union
@@ -17,8 +18,12 @@ from typing import Callable, List, Optional, Union
 import numpy as np
 
 from flaml import tune
+from flaml.automl.gpu import with_gpu_request
 from flaml.automl.logger import logger, logger_formatter
 from flaml.automl.ml import (
+    _align_class_probabilities,
+    _is_probability_output,
+    _restrict_to_sole_class,
     _validate_resampler,
     huggingface_metric_to_mode,
     is_max_huggingface_metric,
@@ -28,7 +33,15 @@ from flaml.automl.ml import (
 )
 from flaml.automl.pipeline import make_automl_feature_transformer, make_automl_pipeline
 from flaml.automl.spark import DataFrame, Series, pd, psDataFrame, psSeries
-from flaml.automl.state import AutoMLState, SearchState, _fixed_grid_variants, _fixed_point_key
+from flaml.automl.spark.utils import len_labels
+from flaml.automl.state import (
+    AutoMLState,
+    SearchState,
+    _fixed_grid_variants,
+    _fixed_point_key,
+    _loss_order,
+    satisfies_metric_constraints,
+)
 from flaml.automl.task.factory import task_factory
 
 # TODO check to see when we can remove these
@@ -49,6 +62,16 @@ from flaml.default import suggest_learner
 from flaml.fabric import is_fabric_runtime
 from flaml.fabric.logger import init_kusto_logger
 from flaml.fabric.telemetry import log_telemetry
+from flaml.tune._objectives import (
+    _as_python_number,
+    _is_skip,
+    _is_valid_score,
+    _metric_constraint_violations,
+    _real_kind,
+    _scalar,
+    _to_exact,
+    _to_float,
+)
 from flaml.tune.searcher.suggestion import Searcher
 from flaml.tune.spark.utils import check_spark, get_broadcast_data
 from flaml.version import __version__ as flaml_version
@@ -139,6 +162,26 @@ _AUTOML_SETTING_KEYS = frozenset(
 )
 
 
+def _format_loss(loss):
+    """Format a loss of any real type for the log; Fraction has no "e" format before Python 3.12."""
+    try:
+        return f"{float(loss):.4e}"
+    except (TypeError, ValueError, OverflowError):
+        return str(loss)
+
+
+def _get_ray_n_cpus(ray):
+    """The number of free CPUs in the Ray cluster, or the CPUs of its largest node if none is free."""
+    if ray.is_initialized():
+        # Ray leaves out a resource that is fully in use. A trial has to fit on one node once CPUs are free again
+        n_cpus = ray.available_resources().get("CPU") or max(
+            (node["Resources"].get("CPU", 0) for node in ray.nodes() if node["Alive"]), default=0
+        )
+        if n_cpus:
+            return n_cpus
+    return os.cpu_count()
+
+
 def _restore_mlflow_after_fit(fit):
     @wraps(fit)
     def wrapped(self, *args, **kwargs):
@@ -181,7 +224,11 @@ def _select_training_log_record(log_file_name, record_id, time_budget, train_bes
             duration = record.wall_clock_time
             if not np.isfinite(record.validation_loss):
                 continue
-            if best is None or not train_best or record.is_better_than(best.validation_loss, best.sample_size):
+            if (
+                best is None
+                or not train_best
+                or record.is_better_than(best.validation_loss, best.sample_size, best.metric_constraints_satisfied)
+            ):
                 best = record
     if saw_record and best is None:
         raise ValueError("No finite validation-loss record is eligible for retraining.")
@@ -237,8 +284,55 @@ def size(learner_classes: dict, config: dict, *, resampling=False) -> float:
     return _learner_size(learner_class, config, resampling)
 
 
+def _model_ref(model):
+    """Return a callable that yields ``model``, holding it weakly when possible."""
+    if model is None:
+        return None
+    try:
+        return weakref.ref(model)
+    except TypeError:
+        return lambda: model
+
+
+def _keep_installed_preprocessing(fit):
+    """Restore the installed model's task and preprocessing if a fit fails before replacing it."""
+
+    @wraps(fit)
+    def wrapper(self, *args, **kwargs):
+        # Hold the installed model weakly so search can still free it once it is discarded.
+        installed = _model_ref(getattr(self, "_trained_estimator", None))
+        names = ("_transformer", "_label_transformer", "_classes", "_estimator_type")
+        preprocessing = [getattr(self, name, None) for name in names]
+        state = getattr(self, "_state", None)
+        task = getattr(state, "task", None)
+        # Validation assigns preprocessing settings on a caller-supplied Task in place.
+        # The installed estimator can share that Task, so preserve the original attributes.
+        task_attrs = vars(task).copy() if installed is not None and isinstance(task, Task) else None
+        try:
+            return fit(self, *args, **kwargs)
+        except BaseException:
+            model = installed() if installed is not None else None
+            if model is not None and getattr(self, "_trained_estimator", None) is model:
+                for name, value in zip(names, preprocessing):
+                    setattr(self, name, value)
+                if state is not None:
+                    if task_attrs is not None and getattr(state, "task", None) is task:
+                        vars(task).clear()
+                        vars(task).update(task_attrs)
+                    state.task = task
+            raise
+
+    return wrapper
+
+
 # metrics that sklearn only computes for binary targets
 BINARY_ONLY_METRICS = ("roc_auc", "roc_auc_weighted", "ap", "f1")
+
+
+def _keep_own_gpu_request(merged: dict, own: dict):
+    """A learner's own ``gpu_per_trial``, including 0, is more specific than the global one."""
+    if "gpu_per_trial" in own:
+        merged["gpu_per_trial"] = own["gpu_per_trial"]
 
 
 class AutoML(BaseEstimator):
@@ -334,11 +428,13 @@ class AutoML(BaseEstimator):
                 and 'final_estimator' to specify the passthrough and
                 final_estimator in the stacker. The dict can also contain
                 'n_jobs' as the key to specify the number of jobs for the stacker.
-                Note: The hyperparameters of a custom 'final_estimator' are NOT
-                automatically tuned. If you provide an estimator instance (e.g.,
-                CatBoostClassifier()), it will use the parameters you specified
-                or their defaults. If 'final_estimator' is not provided, the best
-                model found during the search will be used as the final estimator.
+                If you omit 'final_estimator', the default depends on whether
+                FLAML retains the fitted search winner. For example, with an
+                internal holdout and sequential search, retrain_full=False
+                passes the fitted winner to the stacker. With retrain_full=True,
+                scikit-learn uses LogisticRegression for classification or
+                RidgeCV for regression. FLAML does not tune a custom
+                'final_estimator'.
             eval_method: A string of resampling strategy, one of
                 ['auto', 'cv', 'holdout'].
             split_ratio: A float of the valiation data percentage for holdout.
@@ -479,7 +575,10 @@ class AutoML(BaseEstimator):
                 in the following format: the first element of the 3-tuple is the name of the
                 metric, the second element is the inequality sign chosen from ">=" and "<=",
                 and the third element is the constraint value. E.g., `('val_loss', '<=', 0.1)`.
-                Note that all the metric names in metric_constraints need to be reported via
+                With "skip" as a fourth element, e.g., `('gpu_memory', '<=', 8, 'skip')`, the constraint
+                isn't checked for a trial that has no value or NaN for the metric. Otherwise, such a
+                trial doesn't satisfy the constraint.
+                Note that the metrics in metric_constraints need to be reported via
                 the metrics_to_log dictionary returned by a customized metric function.
                 The customized metric function shall be provided via the `metric` key word
                 argument of the fit() function or the automl constructor.
@@ -954,10 +1053,17 @@ class AutoML(BaseEstimator):
 
     @property
     def classes_(self):
-        """A numpy array of shape (n_classes,) for class labels."""
+        """Class labels from the label transformer or estimator.
+
+        For local tabular classification, includes the full training class set,
+        including for sparse or untransformed inputs.
+        """
         attr = self.label_transformer
         if attr:
             return attr.classes_
+        classes = getattr(self, "_classes", None)
+        if classes is not None:
+            return classes
         attr = getattr(self, "_trained_estimator", None)
         if attr:
             return attr.classes_
@@ -1039,7 +1145,8 @@ class AutoML(BaseEstimator):
 
         Returns:
             A array-like of shape n * 1: each element is a predicted
-            label for an instance.
+            label for an instance. For token classification, a list of
+            predicted token labels for each input sequence.
         """
         estimator = getattr(self, "_trained_estimator", None)
         if estimator is None:
@@ -1051,10 +1158,14 @@ class AutoML(BaseEstimator):
         if autofe is not None:
             time_col = getattr(estimator, "time_col", None)
             X = autofe.transform(X, time_col)
-        y_pred = estimator.predict(X, **pred_kwargs)
+        y_pred = _restrict_to_sole_class(estimator.predict(X, **pred_kwargs), estimator, pred_kwargs)
         restore_index = getattr(type(estimator), "_restore_prediction_index", None)
         if callable(restore_index):
             y_pred = restore_index(estimator, original_X, y_pred)
+
+        # Token-classification predictions already contain decoded labels for each sequence.
+        if self._state.task.is_token_classification():
+            return y_pred
 
         if isinstance(y_pred, np.ndarray) and y_pred.ndim > 1 and isinstance(y_pred, np.ndarray):
             y_pred = y_pred.flatten()
@@ -1073,8 +1184,18 @@ class AutoML(BaseEstimator):
                 the searched learners, such as per_device_eval_batch_size.
 
         Returns:
-            A numpy array of shape n * c. c is the  # classes. Each element at
-            (i, j) is the probability for instance i to be in class j.
+            For local tabular classification, a numpy array of shape n * c,
+            where c is the number of classes. Each element at
+            (i, j) is the probability for instance i to be in class `classes_[j]`.
+            For tabular classification, classes absent from a retained sampled model
+            receive zero probability, including with sparse inputs or disabled
+            preprocessing. A single-class LightGBM, XGBoost, or HistGB sample is
+            normalized over its observed class; non-finite backend rows remain
+            non-finite. These aligned probabilities can therefore differ from the
+            raw output of `automl.model.predict_proba(automl.preprocess(X))`.
+            Raw scores from a callable LightGBM objective, requested raw scores,
+            leaf indices and feature contributions are returned unchanged.
+            Spark outputs are returned unchanged in their backend format.
         """
         estimator = getattr(self, "_trained_estimator", None)
         if estimator is None:
@@ -1086,6 +1207,18 @@ class AutoML(BaseEstimator):
             time_col = getattr(estimator, "time_col", None)
             X = autofe.transform(X, time_col)
         proba = self._trained_estimator.predict_proba(X, **pred_kwargs)
+        if isinstance(proba, (psDataFrame, psSeries)):
+            return proba
+        # A failed task change can leave the previous classifier installed.
+        # Keep its retained native class axis aligned until the model is replaced.
+        if (
+            self._state.task.name in ("classification", "binary", "multiclass")
+            or getattr(self, "_classes", None) is not None
+        ) and _is_probability_output(estimator, pred_kwargs):
+            # Match the estimator's encoded or native labels to the full class set.
+            # Raw scores, leaf indices and feature contributions are not probabilities.
+            labels = np.arange(len(self.classes_)) if self._label_transformer else self.classes_
+            proba = _align_class_probabilities(proba, estimator, labels)
         return proba
 
     def preprocess(
@@ -1153,6 +1286,19 @@ class AutoML(BaseEstimator):
             learner_class: A subclass of flaml.automl.model.BaseEstimator.
         """
         self._state.learner_classes[learner_name] = learner_class
+        self._task_learners = self._task_learners - {learner_name}
+
+    # names of the learners whose class was chosen for the task, not added by the user
+    _task_learners = frozenset()
+
+    def _choose_learner_class(self, learner_name):
+        """Choose the class of a learner for the current task, unless the user added one.
+
+        The same name, such as "rf", is another class in a forecast task.
+        """
+        if learner_name not in self._state.learner_classes or learner_name in self._task_learners:
+            self._state.learner_classes[learner_name] = self._state.task.estimator_class_from_str(learner_name)
+            self._task_learners = self._task_learners | {learner_name}
 
     def get_estimator_from_log(self, log_file_name: str, record_id: int, task: str | Task):
         """Get the estimator from log file.
@@ -1185,11 +1331,12 @@ class AutoML(BaseEstimator):
             config_dic=config,
             task=task,
             estimator_name=estimator,
-            estimator_class=self._state.learner_classes.get(estimator),
+            estimator_class=(None if estimator in self._task_learners else self._state.learner_classes.get(estimator)),
             eval_metric="train_time",
         )
         return estimator
 
+    @_keep_installed_preprocessing
     def retrain_from_log(
         self,
         log_file_name,
@@ -1267,7 +1414,9 @@ class AutoML(BaseEstimator):
             n_jobs: An integer of the number of threads for training | default=-1.
                 Use all available resources when n_jobs == -1.
             train_best: A boolean of whether to train the best config in the
-                time budget; if false, train the last config in the budget.
+                time budget, preferring trials that satisfied the original metric
+                constraints when recorded, then lower validation loss. If false,
+                train the last config in the budget.
             train_full: A boolean of whether to train on the full data. If true,
                 eval_method and sample_size in the log file will be ignored.
             record_id: the ID of the training log record from which the model will
@@ -1321,9 +1470,24 @@ class AutoML(BaseEstimator):
                         lagged features created automatically, while time series native models (prophet,
                         arima, sarimax) use their built-in forecasting capabilities. You do NOT need
                         to manually create lagged features of the target variable.
-                    gpu_per_trial: float, default = 0 | A float of the number of gpus per trial,
-                        only used by TransformersEstimator, XGBoostSklearnEstimator, and
-                        TemporalFusionTransformerEstimator.
+                    gpu_per_trial: float, default = 0 | A float of the number of gpus per trial.
+                        If not set, XGBoost trains on CPU and TemporalFusionTransformer keeps
+                        Lightning's default, which uses a GPU if there is one; 0 selects the CPU.
+                        FLAML consumes it for its own estimators and never forwards it to the
+                        underlying library. It enables GPU training in XGBoostEstimator and
+                        XGBoostSklearnEstimator (including xgb_limitdepth) when a usable CUDA GPU is
+                        available; otherwise, or if XGBoost cannot train on it, a warning is logged and
+                        training runs on CPU. A `device` or `tree_method` you set yourself is kept (a
+                        legacy `gpu_id` is used as the device). TransformersEstimator and
+                        TemporalFusionTransformerEstimator read it directly (the latter rounds a
+                        fractional request up to whole devices; 0 selects the CPU). Other FLAML
+                        estimators ignore it. A custom learner that overrides `fit` receives it
+                        unchanged and must pass it on to `BaseEstimator.fit` or configure the GPU
+                        itself; overriding only `BaseEstimator.gpu_params` has no effect unless
+                        `BaseEstimator.fit` runs. With Ray, a request that no GPU node can host is
+                        dropped with a warning on this machine or a local cluster, and the trials run
+                        on CPU. A cluster that is only connected to (possibly remote or autoscaling)
+                        keeps the request, with a warning. The `ensemble` stage keeps the request.
                     group_ids: list of strings of column names identifying a time series, only
                         used by TemporalFusionTransformerEstimator, required for
                         'ts_forecast_panel' task. `group_ids` is a parameter for TimeSeriesDataSet object
@@ -1374,6 +1538,9 @@ class AutoML(BaseEstimator):
         self._state.task = task
         self._estimator_type = "classifier" if task.is_classification() else "regressor"
 
+        # None must not replace a sample_weight given per estimator when the two are merged below
+        if fit_kwargs.get("sample_weight") is None:
+            fit_kwargs.pop("sample_weight", None)
         self._state.fit_kwargs = fit_kwargs
         self._state.custom_hp = custom_hp or self._settings.get("custom_hp")
         self._skip_transform = self._settings.get("skip_transform") if skip_transform is None else skip_transform
@@ -1382,6 +1549,8 @@ class AutoML(BaseEstimator):
             resampler, groups, False, fit_kwargs, self._state.fit_kwargs_by_estimator, task=task
         )
         self._state.fit_kwargs = fit_kwargs
+        # a copy: the merged settings stored below must not leak into the caller's dictionary or a later call
+        self._state.fit_kwargs_by_estimator = dict(self._state.fit_kwargs_by_estimator)
         task._resampler = resampler
         self.preserve_checkpoint = (
             self._settings.get("preserve_checkpoint") if preserve_checkpoint is None else preserve_checkpoint
@@ -1393,12 +1562,14 @@ class AutoML(BaseEstimator):
             from .model import BaseEstimator as Estimator
 
             self._trained_estimator = Estimator()
+            self._classes = None
             return training_duration
         best_estimator = best.learner
         best_config = best.config
         self._featurization = (
             "auto" if any(name.startswith("fe.") for name in AutoMLState.sanitize(best_config)) else "off"
         )
+        self._choose_learner_class(best_estimator)
         self._state._requested_estimators = [best_estimator]
         task.validate_data(self, self._state, X_train, y_train, dataframe, label, groups=groups)
         sample_size = len(self._y_train_all) if train_full else best.sample_size
@@ -1409,6 +1580,7 @@ class AutoML(BaseEstimator):
                 this_estimator_kwargs.copy()
             )  # make another shallow copy of the value (a dict obj), so user's fit_kwargs_by_estimator won't be updated
             this_estimator_kwargs.update(self._state.fit_kwargs)
+            _keep_own_gpu_request(this_estimator_kwargs, self._state.fit_kwargs_by_estimator[best_estimator])
             self._state.fit_kwargs_by_estimator[best_estimator] = this_estimator_kwargs
         else:
             self._state.fit_kwargs_by_estimator[best_estimator] = self._state.fit_kwargs
@@ -1459,6 +1631,8 @@ class AutoML(BaseEstimator):
             self._state.data_size = frame.shape
             self._state.data_size_full = len(dataset.train_data)
             self._state.kf = None
+            self._state.holdout_labels = None
+            self._state.native_classes = None
         else:
             if task.is_ts_forecast() and eval_method == "auto" and not explicit_validation:
                 eval_method = "holdout" if best.sample_size < len(self._y_train_all) else "cv"
@@ -1490,6 +1664,7 @@ class AutoML(BaseEstimator):
             best_config,
             sample_size=sample_size,
         )[0]
+        self._classes = self._state.native_classes
         logger.info("retrain from log succeeded")
         return training_duration
 
@@ -1822,6 +1997,7 @@ class AutoML(BaseEstimator):
                     "weight_val",
                     "groups_val",
                     "sample_weight_all",
+                    "estimator_weights",
                     "groups",
                     "groups_all",
                     "kf",
@@ -2068,6 +2244,16 @@ class AutoML(BaseEstimator):
         return self._metric_constraints
 
     def _prepare_data(self, eval_method, split_ratio, n_splits, **kwargs):
+        # Reset on every fit, including when the same AutoML changes tasks.
+        self._state.holdout_labels = None
+        self._state.native_classes = None
+        state = self._state
+        weights = self._get_estimator_weights()
+        if weights:
+            # The split changes the order and the number of rows. Send the row numbers through it in place of a
+            # sample_weight, to find the weights of the rows on each side.
+            weight_val = state.weight_val
+            state.fit_kwargs["sample_weight"] = self._sample_weight_full = np.arange(len(self._y_train_all))
         self._state.task.prepare_data(
             self._state,
             self._X_train_all,
@@ -2082,8 +2268,60 @@ class AutoML(BaseEstimator):
             self._allow_label_overlap,
             **kwargs,
         )
+        state.estimator_weights = None
+        if weights:
+            rows, rows_all, rows_val = state.fit_kwargs.pop("sample_weight"), state.sample_weight_all, state.weight_val
+            split_here = rows_val is not weight_val  # else the caller gave the validation data, or this is cv
+            state.estimator_weights = {
+                name: (weight[rows], weight[rows_all], weight[rows_val] if split_here else weight_val)
+                for name, weight in weights.items()
+            }
+            self._sample_weight_full = state.sample_weight_all = None
+            state.weight_val = weight_val
+        native_class_axis = (
+            self._state.task.name in ("classification", "binary", "multiclass")
+            and not self._label_transformer
+            and not isinstance(self._state.y_train_all, psSeries)
+        )
+        if (
+            (eval_method == "holdout" or native_class_axis)
+            and self._state.task.is_classification()
+            and not self._state.task.is_token_classification()
+            and self._state.y_train_all is not None
+        ):
+            _, labels = len_labels(self._state.y_train_all, return_labels=True)
+            # Do not retain a live pandas-on-Spark object in serialized state.
+            labels = labels.to_numpy() if isinstance(labels, psSeries) else labels
+            if eval_method == "holdout":
+                self._state.holdout_labels = labels
+            if native_class_axis:
+                self._state.native_classes = labels
         self.data_size_full = self._state.data_size_full
 
+    def _get_estimator_weights(self):
+        """The sample_weight of each estimator that has its own in fit_kwargs_by_estimator.
+
+        Empty if there is a sample_weight for all estimators, which takes precedence.
+        """
+        state = self._state
+        if (
+            self._sample_weight_full is not None
+            or state.task.is_ts_forecast()
+            or isinstance(self._X_train_all, (psDataFrame, psSeries))
+        ):
+            return {}
+        requested = state._requested_estimators
+        if requested == "auto":
+            requested = state.task.default_estimator_list(requested)
+        weights = {}
+        for name, kwargs in state.fit_kwargs_by_estimator.items():
+            weight = np.asarray((kwargs or {}).get("sample_weight"))
+            # some weights are not per row, such as the group weights of XGBRanker, and Spark learners are not used here
+            if weight.shape == (len(self._y_train_all),) and name in requested and not name.endswith("_spark"):
+                weights[name] = weight
+        return weights
+
+    @_keep_installed_preprocessing
     @_restore_mlflow_after_fit
     def fit(
         self,
@@ -2234,11 +2472,13 @@ class AutoML(BaseEstimator):
                 and 'final_estimator' to specify the passthrough and
                 final_estimator in the stacker. The dict can also contain
                 'n_jobs' as the key to specify the number of jobs for the stacker.
-                Note: The hyperparameters of a custom 'final_estimator' are NOT
-                automatically tuned. If you provide an estimator instance (e.g.,
-                CatBoostClassifier()), it will use the parameters you specified
-                or their defaults. If 'final_estimator' is not provided, the best
-                model found during the search will be used as the final estimator.
+                If you omit 'final_estimator', the default depends on whether
+                FLAML retains the fitted search winner. For example, with an
+                internal holdout and sequential search, retrain_full=False
+                passes the fitted winner to the stacker. With retrain_full=True,
+                scikit-learn uses LogisticRegression for classification or
+                RidgeCV for regression. FLAML does not tune a custom
+                'final_estimator'.
             eval_method: A string of resampling strategy, one of
                 ['auto', 'cv', 'holdout'].
             split_ratio: A float of the valiation data percentage for holdout.
@@ -2380,7 +2620,10 @@ class AutoML(BaseEstimator):
                 in the following format: the first element of the 3-tuple is the name of the
                 metric, the second element is the inequality sign chosen from ">=" and "<=",
                 and the third element is the constraint value. E.g., `('precision', '>=', 0.9)`.
-                Note that all the metric names in metric_constraints need to be reported via
+                With "skip" as a fourth element, e.g., `('gpu_memory', '<=', 8, 'skip')`, the constraint
+                isn't checked for a trial that has no value or NaN for the metric. Otherwise, such a
+                trial doesn't satisfy the constraint.
+                Note that the metrics in metric_constraints need to be reported via
                 the metrics_to_log dictionary returned by a customized metric function.
                 The customized metric function shall be provided via the `metric` key word argument
                 of the fit() function or the automl constructor.
@@ -2500,9 +2743,24 @@ class AutoML(BaseEstimator):
                         lagged features created automatically, while time series native models (prophet,
                         arima, sarimax) use their built-in forecasting capabilities. You do NOT need
                         to manually create lagged features of the target variable.
-                    gpu_per_trial: float, default = 0 | A float of the number of gpus per trial,
-                        only used by TransformersEstimator, XGBoostSklearnEstimator, and
-                        TemporalFusionTransformerEstimator.
+                    gpu_per_trial: float, default = 0 | A float of the number of gpus per trial.
+                        If not set, XGBoost trains on CPU and TemporalFusionTransformer keeps
+                        Lightning's default, which uses a GPU if there is one; 0 selects the CPU.
+                        FLAML consumes it for its own estimators and never forwards it to the
+                        underlying library. It enables GPU training in XGBoostEstimator and
+                        XGBoostSklearnEstimator (including xgb_limitdepth) when a usable CUDA GPU is
+                        available; otherwise, or if XGBoost cannot train on it, a warning is logged and
+                        training runs on CPU. A `device` or `tree_method` you set yourself is kept (a
+                        legacy `gpu_id` is used as the device). TransformersEstimator and
+                        TemporalFusionTransformerEstimator read it directly (the latter rounds a
+                        fractional request up to whole devices; 0 selects the CPU). Other FLAML
+                        estimators ignore it. A custom learner that overrides `fit` receives it
+                        unchanged and must pass it on to `BaseEstimator.fit` or configure the GPU
+                        itself; overriding only `BaseEstimator.gpu_params` has no effect unless
+                        `BaseEstimator.fit` runs. With Ray, a request that no GPU node can host is
+                        dropped with a warning on this machine or a local cluster, and the trials run
+                        on CPU. A cluster that is only connected to (possibly remote or autoscaling)
+                        keeps the request, with a warning. The `ensemble` stage keeps the request.
                     group_ids: list of strings of column names identifying a time series, only
                         used by TemporalFusionTransformerEstimator, required for
                         'ts_forecast_panel' task. `group_ids` is a parameter for TimeSeriesDataSet object
@@ -2563,6 +2821,27 @@ class AutoML(BaseEstimator):
         train_time_limit = train_time_limit or self._settings.get("train_time_limit")
         # a copy, so adding pred_time_limit below changes neither the caller's list nor the settings
         self._metric_constraints = list(metric_constraints or self._settings.get("metric_constraints") or [])
+        for i, constraint in enumerate(self._metric_constraints):
+            try:
+                threshold = constraint[2]
+                if isinstance(threshold, np.ndarray):
+                    # the number that a 0-d or one-element array holds
+                    threshold = _as_python_number(threshold)
+                valid = (
+                    len(constraint) in (3, 4)
+                    and constraint[1] in ("<=", ">=")
+                    and _is_skip(constraint[3:])
+                    and _real_kind(_scalar(threshold)) == "number"
+                )
+            except (TypeError, KeyError, IndexError):
+                valid = False
+            if not valid:
+                raise ValueError(
+                    "Each metric constraint must be a (metric, sign, threshold) tuple with sign '<=' or '>=' "
+                    "and a numeric threshold other than NaN, optionally with 'skip' as the fourth item, "
+                    f"got {constraint!r} in metric_constraints."
+                )
+            self._metric_constraints[i] = (*constraint[:2], threshold, *constraint[3:])
         if np.isfinite(pred_time_limit):
             self._metric_constraints.append(("pred_time", "<=", pred_time_limit))
         verbose = self._settings.get("verbose") if verbose is None else verbose
@@ -2650,7 +2929,15 @@ class AutoML(BaseEstimator):
         if self._use_ray is not False:
             import ray
 
-            n_cpus = ray.is_initialized() and ray.available_resources()["CPU"] or os.cpu_count()
+            from flaml.automl.gpu import effective_gpu_reservation
+
+            n_cpus = _get_ray_n_cpus(ray)
+            # reserving a GPU that does not exist would make Ray wait forever and block the CPU fallback
+            gpu_per_trial = effective_gpu_reservation(gpu_per_trial, ray)
+            if "gpu_per_trial" in fit_kwargs:
+                # if the request was dropped the trials (and the estimators in them) must run on CPU too,
+                # otherwise an estimator could still grab a GPU that was never reserved for it
+                fit_kwargs["gpu_per_trial"] = gpu_per_trial
 
             self._state.resources_per_trial = (
                 # when using gpu, default cpu is 1 per job; otherwise, default cpu is n_cpus / n_concurrent_trials
@@ -2679,6 +2966,17 @@ class AutoML(BaseEstimator):
         fit_kwargs, fit_kwargs_by_estimator = self._validate_resampler(
             resampler, groups, ensemble, fit_kwargs, fit_kwargs_by_estimator, task=task
         )
+        if self._use_ray is not False:
+            # every trial gets the same Ray reservation, so a per-estimator request cannot exceed it
+            fit_kwargs_by_estimator = dict(fit_kwargs_by_estimator)
+            for name, values in fit_kwargs_by_estimator.items():
+                requested = (values or {}).get("gpu_per_trial")
+                if requested and (requested > gpu_per_trial or (requested < 0 and gpu_per_trial >= 0)):
+                    logger.warning(
+                        f"gpu_per_trial={requested} for {name} exceeds the {gpu_per_trial} GPU(s) reserved per Ray "
+                        f"trial; using {gpu_per_trial}. Set the top-level gpu_per_trial to reserve more."
+                    )
+                    fit_kwargs_by_estimator[name] = dict(values, gpu_per_trial=gpu_per_trial)
         task._resampler = resampler
         self._state.log_training_metric = log_training_metric
 
@@ -2809,24 +3107,11 @@ class AutoML(BaseEstimator):
             self.pipeline_signature = infer_signature(X_train, y_train, dataframe, label)
 
         # TODO pull this to task as decide_sample_size
-        if isinstance(self._min_sample_size, dict):
-            self._sample = {
-                (
-                    k,
-                    sample
-                    and not task.is_rank()
-                    and eval_method != "cv"
-                    and (self._min_sample_size[k] * SAMPLE_MULTIPLY_FACTOR < self._state.data_size[0]),
-                )
-                for k in self._min_sample_size.keys()
-            }
-        else:
-            self._sample = (
-                sample
-                and not task.is_rank()
-                and eval_method != "cv"
-                and (self._min_sample_size * SAMPLE_MULTIPLY_FACTOR < self._state.data_size[0])
-            )
+        # Ranking and cross-validation always use all the training rows.
+        self._sample = bool(sample and not task.is_rank() and eval_method != "cv")
+        if self._sample and not isinstance(self._min_sample_size, dict):
+            # Sample sizes given per estimator are used as they are.
+            self._sample = bool(self._min_sample_size * SAMPLE_MULTIPLY_FACTOR < self._state.data_size[0])
 
         # Validate metric parameter before processing
         self._validate_metric_parameter(metric, allow_auto=True)
@@ -2917,13 +3202,8 @@ class AutoML(BaseEstimator):
         ):
             # force not retrain if no active run
             self._state.retrain_final = False
-        # add custom learner
         for estimator_name in estimator_list:
-            if estimator_name not in self._state.learner_classes:
-                self.add_learner(
-                    estimator_name,
-                    self._state.task.estimator_class_from_str(estimator_name),
-                )
+            self._choose_learner_class(estimator_name)
         # set up learner search space
         if isinstance(starting_points, str) and starting_points.startswith("data"):
             from flaml.default import suggest_config
@@ -2969,6 +3249,7 @@ class AutoML(BaseEstimator):
                 this_estimator_kwargs.update(
                     self._state.fit_kwargs
                 )  # update the shallow copy of fit_kwargs to fit_kwargs_by_estimator
+                _keep_own_gpu_request(this_estimator_kwargs, self._state.fit_kwargs_by_estimator[estimator_name])
                 self._state.fit_kwargs_by_estimator[
                     estimator_name
                 ] = this_estimator_kwargs  # set self._state.fit_kwargs_by_estimator[estimator_name] to the update, so only self._state.fit_kwargs_by_estimator will be updated
@@ -2991,6 +3272,7 @@ class AutoML(BaseEstimator):
                 estimator_name=estimator_name,
                 preserve_fixed_points=self._use_spark and len(estimator_list) == 1,
             )
+            self._search_states[estimator_name].metric_constraints = self._metric_constraints or ()
         logger.info(f"List of ML learners in AutoML Run: {estimator_list}")
         self.estimator_list = estimator_list
         if self._has_fixed_spark_learner():
@@ -3100,6 +3382,7 @@ class AutoML(BaseEstimator):
 
         if not keep_search_state:
             # release space
+            self._state.estimator_weights = None
             del self._X_train_all, self._y_train_all, self._state.kf
             del self._state.X_train, self._state.X_train_all, self._state.X_val
             del self._state.y_train, self._state.y_train_all, self._state.y_val
@@ -3195,20 +3478,20 @@ class AutoML(BaseEstimator):
                 result["val_loss"] = np.inf
                 return
         metrics = result.get("metric_for_logging")
-        for name, sign, threshold in self.metric_constraints:
-            value = result.get(name)
+        for constraint in self.metric_constraints:
+            name, sign, threshold, *skip = constraint
             if (
                 name == "pred_time"
+                and not skip
                 and callable(self._state.metric)
                 and (not isinstance(metrics, dict) or name not in metrics)
             ):
                 result["val_loss"] = np.inf
                 return
-            if name != "pred_time" and isinstance(metrics, dict):
-                value = metrics.get(name, value)
-            if sign not in ("<=", ">=") or value is None:
+            violation = _metric_constraint_violations(result, [constraint])[0] if sign in ("<=", ">=") else None
+            if violation is None:
                 raise ValueError(f"Invalid or missing metric constraint: {name} {sign} {threshold}")
-            if not (value <= threshold if sign == "<=" else value >= threshold):
+            if violation > 0:
                 result["val_loss"] = np.inf
                 return
 
@@ -3390,8 +3673,9 @@ class AutoML(BaseEstimator):
                 if search_state.sample_size == self._state.data_size[0]:
                     if not self._fullsize_reached:
                         self._fullsize_reached = True
-                if search_state.best_loss < self._state.best_loss:
+                if self._improves_best(search_state):
                     self._state.best_loss = search_state.best_loss
+                    self._state.best_feasible = search_state.best_feasible
                     self._best_estimator = estimator
                     self._config_history[self._track_iter] = (
                         self._best_estimator,
@@ -3447,6 +3731,11 @@ class AutoML(BaseEstimator):
                 estimator,
                 search_state.sample_size,
                 **({"training_info": training_info} if training_info is not None else {}),
+                **(
+                    {"metric_constraints_satisfied": search_state.metric_constraints_satisfied}
+                    if search_state.metric_constraints
+                    else {}
+                ),
             )
 
     def _search_sequential(self):
@@ -3648,11 +3937,12 @@ class AutoML(BaseEstimator):
                     self._iter_per_learner_fullsize[estimator] += 1
                     self._fullsize_reached = True
                 self._iter_per_learner[estimator] += 1
-                if search_state.best_loss < self._state.best_loss:
+                if self._improves_best(search_state):
                     best_config_sig = estimator + search_state.get_hist_config_sig(
                         self.data_size_full, search_state.best_config
                     )
                     self._state.best_loss = search_state.best_loss
+                    self._state.best_feasible = search_state.best_feasible
                     self._best_estimator = estimator
                     est_retrain_time = (
                         search_state.est_retrain_time(self.data_size_full)
@@ -3692,12 +3982,12 @@ class AutoML(BaseEstimator):
                     )
 
                 logger.info(
-                    " at {:.1f}s,\testimator {}'s best error={:.4e},\tbest estimator {}'s best error={:.4e}".format(
+                    " at {:.1f}s,\testimator {}'s best error={},\tbest estimator {}'s best error={}".format(
                         self._state.time_from_start,
                         estimator,
-                        search_state.best_loss,
+                        _format_loss(search_state.best_loss),
                         self._best_estimator,
-                        self._state.best_loss,
+                        _format_loss(self._state.best_loss),
                     )
                 )
                 if (
@@ -3769,6 +4059,7 @@ class AutoML(BaseEstimator):
         # initialize the search_states
         self._eci = []
         self._state.best_loss = float("+inf")
+        self._state.best_feasible = False
         self._state.time_from_start = 0
         self._estimator_index = None
         self._best_iteration = 0
@@ -3779,6 +4070,9 @@ class AutoML(BaseEstimator):
         self._iter_per_learner_fullsize = {e: 0 for e in self.estimator_list}
         self._fullsize_reached = False
         self._trained_estimator = None
+        # Publish the prepared axis only once the previous model is discarded.
+        # Setup errors before search must not relabel the still-installed model.
+        self._classes = self._state.native_classes
         self._best_estimator = None
         self._retrained_config = {}
         self._warn_threshold = 10
@@ -3786,6 +4080,8 @@ class AutoML(BaseEstimator):
         self.modelcount = 0
         if self._max_iter < 2 and self.estimator_list and self._state.retrain_final:
             # when max_iter is 1, no need to search
+            if self._metric_constraints:
+                logger.warning("metric_constraints are not checked when max_iter < 2, as no search is run.")
             if self._has_fixed_spark_learner():
                 points = self._fixed_spark_points(direct=True)
                 point = next((point for point in points if point is not None), None)
@@ -3817,6 +4113,8 @@ class AutoML(BaseEstimator):
             self._search_sequential()
         else:
             self._search_parallel()
+        if self._metric_constraints and _is_valid_score(self._state.best_loss) and not self._state.best_feasible:
+            logger.warning("No trial satisfied metric_constraints; the best model is chosen among all the trials.")
         # Add a checkpoint for the current best config to the log.
         if self._training_log:
             self._training_log.checkpoint()
@@ -3839,7 +4137,7 @@ class AutoML(BaseEstimator):
                 "regression",
             ):
                 search_states = list(x for x in self._search_states.items() if x[1].best_config)
-                search_states.sort(key=lambda x: x[1].best_loss)
+                search_states.sort(key=lambda x: _loss_order(x[1].best_feasible, x[1].best_loss))
                 estimators = [
                     (
                         x[0],
@@ -3861,7 +4159,7 @@ class AutoML(BaseEstimator):
                         ),
                     )
                     for x in search_states[2:]
-                    if x[1].best_loss < 4 * self._selected.best_loss
+                    if _to_exact(x[1].best_loss) < 4 * _to_exact(self._selected.best_loss)
                 ]
                 logger.info([(estimator[0], estimator[1].params) for estimator in estimators])
             if len(estimators) > 1:
@@ -3872,7 +4170,7 @@ class AutoML(BaseEstimator):
                 if self._use_ray is not False:
                     import ray
 
-                    n_cpus = ray.is_initialized() and ray.available_resources()["CPU"] or os.cpu_count()
+                    n_cpus = _get_ray_n_cpus(ray)
                 elif self._use_spark:
                     from flaml.tune.spark.utils import get_n_cpus
 
@@ -3886,16 +4184,25 @@ class AutoML(BaseEstimator):
                     # the total degree of parallelization = parallelization degree per estimator * parallelization degree of ensemble
                 )
                 if isinstance(self._ensemble, dict):
-                    # Note: If a custom final_estimator is provided, it is used as-is without
-                    # hyperparameter tuning. The user is responsible for setting appropriate
-                    # parameters or using defaults. If not provided, the best model found
-                    # during the search (self._trained_estimator) is used.
+                    # Use the fitted winner if retained. After full retraining, None selects
+                    # scikit-learn's LogisticRegression for classification or RidgeCV for regression.
                     final_estimator = self._ensemble.get("final_estimator", self._trained_estimator)
                     passthrough = self._ensemble.get("passthrough", True)
                     ensemble_n_jobs = self._ensemble.get("n_jobs", ensemble_n_jobs)
                 else:
                     final_estimator = self._trained_estimator
                     passthrough = True
+
+                # sklearn's stacking clones its members and fits them without fit kwargs: carry each one's own
+                # GPU request along (fit_kwargs_by_estimator wins over the global setting, as in the search)
+                def gpu_request(name):
+                    kwargs = self._state.fit_kwargs_by_estimator.get(name) or self._state.fit_kwargs
+                    return kwargs.get("gpu_per_trial")
+
+                estimators = [(name, with_gpu_request(est, gpu_request(name))) for name, est in estimators]
+                # a user-supplied final_estimator is not one of the searched learners: it gets the global request
+                final_name = self._best_estimator if final_estimator is self._trained_estimator else None
+                final_estimator = with_gpu_request(final_estimator, gpu_request(final_name))
                 stacker = Stacker(
                     estimators,
                     final_estimator,
@@ -3987,16 +4294,33 @@ class AutoML(BaseEstimator):
                 self.mlflow_integration.log_final_model(self)
         self.wait_futures()
 
+    def _improves_best(self, search_state) -> bool:
+        """Whether the best of search_state beats the best so far: one that satisfies
+        the metric constraints beats one that doesn't, then the lower loss wins."""
+        return _loss_order(search_state.best_feasible, search_state.best_loss) < _loss_order(
+            self._state.best_feasible, self._state.best_loss
+        )
+
     def _update_search_state(self, search_state, result, time_used):
         integration = self.mlflow_integration
+        logged_result = {key: value for key, value in (result or {}).items() if key != "trained_estimator"}
         retain_model = bool(
             result
             and integration
             and integration.manual_log
             and integration._do_log_model
             and self._state.model_history
-            and np.isfinite(result["val_loss"])
-            and (self._log_type == "all" or result["val_loss"] < self._state.best_loss)
+            and _is_valid_score(result["val_loss"])
+            and (
+                self._log_type == "all"
+                # without the model, as SearchState.update checks it: a metric named trained_estimator
+                # is then looked up in metric_for_logging
+                or _loss_order(
+                    satisfies_metric_constraints(logged_result, search_state.metric_constraints),
+                    result["val_loss"],
+                )
+                < _loss_order(self._state.best_feasible, self._state.best_loss)
+            )
         )
         if retain_model:
             integration.wait_model_futures()
@@ -4075,12 +4399,16 @@ class AutoML(BaseEstimator):
                             self._state.data_size[0] / search_state.sample_size,
                         ),
                     )
-                gap = search_state.best_loss - self._state.best_loss
+                # a custom loss can be of any real type, such as Decimal, which doesn't mix with the float times
+                best_loss = _to_float(search_state.best_loss)
+                gap = best_loss - _to_float(self._state.best_loss)
                 if gap > 0 and not self._ensemble:
-                    delta_loss = (search_state.best_loss_old - search_state.best_loss) or search_state.best_loss
+                    delta_loss = (_to_float(search_state.best_loss_old) - best_loss) or best_loss
                     delta_time = (search_state.total_time_used - search_state.time_best_found_old) or 1e-10
                     speed = delta_loss / delta_time
-                    if speed:
+                    # differences of very large losses overflow, and inf / inf would be a NaN weight, with which
+                    # no estimator is selected and the search ends
+                    if speed and np.isfinite(speed):
                         estimated_cost = max(2 * gap / speed, estimated_cost)
                 estimated_cost = estimated_cost or 1e-9
                 inv.append(1 / estimated_cost)

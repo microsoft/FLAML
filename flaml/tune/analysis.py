@@ -16,11 +16,12 @@
 
 # Copyright (c) Microsoft Corporation.
 import logging
+import operator
 from typing import Dict, Optional
 
 import numpy as np
 
-from ._objectives import _is_valid_score
+from ._objectives import _compare, _is_valid_score
 from .trial import Trial, flatten_dict
 
 logger = logging.getLogger(__name__)
@@ -121,6 +122,10 @@ class ExperimentAnalysis:
                 values are disregarded and these trials are never selected as
                 the best trial.
         """
+        return self._best_trial_among(self.trials, metric, mode, scope, filter_nan_and_inf)
+
+    def _best_trial_among(self, trials, metric, mode, scope, filter_nan_and_inf, warn=True):
+        """Return the best of ``trials``; see ``get_best_trial``. Warns if ``warn`` and none is found."""
         metric = self._validate_metric(metric)
         mode = self._validate_mode(mode)
         if scope not in ["all", "last", "avg", "last-5-avg", "last-10-avg"]:
@@ -133,7 +138,7 @@ class ExperimentAnalysis:
             )
         best_trial = None
         best_metric_score = None
-        for trial in self.trials:
+        for trial in trials:
             if getattr(trial, "status", None) == Trial.ERROR:
                 continue
             if scope == "last":
@@ -153,13 +158,13 @@ class ExperimentAnalysis:
                 best_trial = trial
                 continue
 
-            if (mode == "max") and (best_metric_score < metric_score):
+            if (mode == "max") and _compare(operator.lt, best_metric_score, metric_score):
                 best_metric_score = metric_score
                 best_trial = trial
-            elif (mode == "min") and (best_metric_score > metric_score):
+            elif (mode == "min") and _compare(operator.gt, best_metric_score, metric_score):
                 best_metric_score = metric_score
                 best_trial = trial
-        if not best_trial:
+        if not best_trial and warn:
             logger.warning("Could not find best trial. Did you pass the correct `metric` " "parameter?")
         return best_trial
 

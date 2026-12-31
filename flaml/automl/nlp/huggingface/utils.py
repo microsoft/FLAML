@@ -62,7 +62,7 @@ def tokenize_seq2seq(X, Y, tokenizer, task=None, hf_args=None):
     model_outputs = None
     if Y is not None:
         model_outputs = tokenize_onedataframe(
-            Y.to_frame(),
+            pd.DataFrame(Y, index=X.index),
             tokenizer=tokenizer,
             task=task,
             hf_args=hf_args,
@@ -138,9 +138,9 @@ def tokenize_text_tokclassification(X, Y, tokenizer, hf_args=None):
             b_to_i_label.append(idx)
 
     if Y is not None:
-        X_and_Y = pd.concat([X, Y.to_frame()], axis=1)
-        X_key = list(X.keys())[0]
-        Y_key = list(Y.to_frame().keys())[0]
+        # X and Y may have no column names, or the same one
+        X_key, Y_key = "tokens", "labels"
+        X_and_Y = pd.DataFrame({X_key: X.iloc[:, 0], Y_key: Y})
         # tokenize_and_align_labels is only called by the token-classification task
         _, tokenized_column_names = tokenize_and_align_labels(
             X_and_Y.iloc[0],
@@ -212,9 +212,9 @@ def tokenize_onedataframe(
     prefix_str=None,
 ):
     _, tokenized_column_names = tokenize_row(
-        dict(X.iloc[0]),
+        X.iloc[0],
         tokenizer,
-        prefix=(prefix_str,) if task is SUMMARIZATION else None,
+        prefix=(prefix_str,) if task == SUMMARIZATION else None,
         task=task,
         hf_args=hf_args,
         return_column_name=True,
@@ -223,7 +223,7 @@ def tokenize_onedataframe(
         lambda x: tokenize_row(
             x,
             tokenizer,
-            prefix=(prefix_str,) if task is SUMMARIZATION else None,
+            prefix=(prefix_str,) if task == SUMMARIZATION else None,
             task=task,
             hf_args=hf_args,
         ),
@@ -244,7 +244,8 @@ def tokenize_row(
     return_column_name=False,
 ):
     if prefix:
-        this_row = tuple("".join(x) for x in zip(prefix, this_row))
+        this_row = tuple(this_row)
+        this_row = tuple("".join(x) for x in zip(prefix, this_row)) + this_row[len(prefix) :]
 
     # tokenizer.pad_token = tokenizer.eos_token
     tokenized_example = tokenizer(
@@ -316,12 +317,14 @@ def postprocess_prediction_and_true(task, y_pred, tokenizer, hf_args, y_true=Non
     if task == SEQCLASSIFICATION:
         return np.argmax(y_pred, axis=1), y_true
     elif task == SEQREGRESSION:
-        return np.squeeze(y_pred), y_true  # predictions.reshape((len(predictions),))
+        return np.reshape(y_pred, -1), y_true  # keep one row as an array too
     elif task == TOKENCLASSIFICATION:
         assert (y_true is not None) or (X is not None), "One of y_true and X must not be None"
         ## If y_true is not None, we use y_true to remove the -100 in the prediction (postprocessing), and return the postprocessed y_true and prediction
         # If y_true is None, we use X to compute y_is_pad (i.e., whether y_true is -100 in that position), and use y_is_pad to remove the -100 in the prediction, and return the postprocessed prediction (not the y_true)
-        y_predict = pd.Series(np.argmax(y_pred, axis=2).tolist())
+        # tokenize_text joins X and y_predict on their index when y_true is None
+        index = X.index if y_true is None else None
+        y_predict = pd.Series(np.argmax(y_pred, axis=2).tolist(), index=index)
         if y_true is None:
             _, y_is_pad_df = tokenize_text(
                 X,
@@ -355,15 +358,22 @@ def postprocess_prediction_and_true(task, y_pred, tokenizer, hf_args, y_true=Non
 
         import nltk
 
-        nltk.download("punkt")
-        decoded_preds = [pred.strip() for pred in decoded_preds]
-        decoded_preds = ["\n".join(nltk.sent_tokenize(pred)) for pred in decoded_preds]
+        def split_sentences(text):
+            text = text.strip()
+            try:
+                sentences = nltk.sent_tokenize(text)
+            except LookupError:
+                # NLTK's newer PunktTokenizer reads tabular data instead of the legacy punkt model.
+                nltk.download("punkt_tab" if hasattr(nltk.tokenize, "PunktTokenizer") else "punkt")
+                sentences = nltk.sent_tokenize(text)
+            return "\n".join(sentences)
+
+        decoded_preds = [split_sentences(pred) for pred in decoded_preds]
 
         if y_true is not None:
             y_true_labels = np.where(y_true != -100, y_true, tokenizer.pad_token_id)
             decoded_y_true_labels = tokenizer.batch_decode(y_true_labels, skip_special_tokens=True)
-            decoded_y_true_labels = [label.strip() for label in decoded_y_true_labels]
-            decoded_y_true_labels = ["\n".join(nltk.sent_tokenize(label)) for label in decoded_y_true_labels]
+            decoded_y_true_labels = [split_sentences(label) for label in decoded_y_true_labels]
         else:
             decoded_y_true_labels = None
 

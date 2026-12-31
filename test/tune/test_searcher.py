@@ -1,6 +1,8 @@
+import copy
 from time import sleep
 
 import numpy as np
+import pytest
 
 try:
     from ray import __version__ as ray_version
@@ -191,11 +193,8 @@ def test_searchers():
     searcher.on_trial_complete("t3", {"m": np.nan})
     searcher.save("test/tune/optuna.pkl")
     searcher.restore("test/tune/optuna.pkl")
-    try:
-        searcher = BlendSearch(metric="m", global_search_alg=searcher, metric_constraints=[("c", "<", 1)])
-    except AssertionError:
-        # sign of metric constraints must be <= or >=.
-        pass
+    with pytest.raises(ValueError, match="must be '<=' or '>='"):
+        BlendSearch(metric="m", global_search_alg=searcher, metric_constraints=[("c", "<", 1)])
     searcher = BlendSearch(
         metric="m",
         global_search_alg=searcher,
@@ -368,6 +367,102 @@ def test_flow2_reach_mixed_type_incumbents():
     f2.incumbent = {"x": "None"}
 
     assert f1.reach(f2) is False
+
+
+def test_optuna_convert_search_space_integer_upper_bounds():
+    """convert_search_space must keep the same integer upper bounds as define_by_run_func.
+
+    qrandint and qlograndint include their upper bound, randint and lograndint exclude it.
+    """
+    import optuna
+
+    from flaml import tune
+    from flaml.tune.searcher.suggestion import OptunaSearch
+    from flaml.tune.space import define_by_run_func
+
+    space = {
+        "randint": tune.randint(1, 8),
+        "lograndint": tune.lograndint(1, 8),
+        "qrandint": tune.qrandint(1, 8, 1),
+        "qlograndint": tune.qlograndint(1, 8, 1),
+    }
+    converted = OptunaSearch.convert_search_space(space)
+    assert {key: (dist.low, dist.high) for key, dist in converted.items()} == {
+        "randint": (1, 7),
+        "lograndint": (1, 7),
+        "qrandint": (1, 8),
+        "qlograndint": (1, 8),
+    }
+
+    trial = optuna.create_study().ask()
+    define_by_run_func(trial, space)
+    for key, dist in converted.items():
+        assert (dist.low, dist.high) == (trial.distributions[key].low, trial.distributions[key].high), key
+
+
+@pytest.mark.parametrize(
+    "point",
+    [
+        {"lr": 2, "node": {"width": 3, "deep": {"k": 4}}},
+        {"lr": 2, "node/width": 3, "node/deep/k": 4},
+        {"lr": 2, "node/width": 3, "node": {"deep": {"k": 4}}},
+    ],
+    ids=["nested", "flat", "mixed"],
+)
+def test_optuna_nested_points_to_evaluate(point):
+    """A point for a nested space can be nested like the space, or use the flat parameter names."""
+    from flaml import tune
+    from flaml.tune.searcher.suggestion import OptunaSearch
+
+    space = {
+        "lr": tune.randint(1, 21),
+        "node": {"width": tune.randint(1, 21), "deep": {"k": tune.randint(1, 21)}},
+    }
+    points = [point]
+    given = copy.deepcopy(points)
+    evaluated = []
+
+    def evaluate(config):
+        evaluated.append(config)
+        return {"loss": config["lr"]}
+
+    tune.run(
+        evaluate,
+        config=space,
+        search_alg=OptunaSearch(points_to_evaluate=points, seed=0),
+        metric="loss",
+        mode="min",
+        num_samples=1,
+        use_ray=False,
+    )
+    assert evaluated == [{"lr": 2, "node": {"width": 3, "deep": {"k": 4}}}]
+
+    # the space is given to the constructor, with a saved reward
+    searcher = OptunaSearch(
+        OptunaSearch.convert_search_space(space),
+        metric="loss",
+        mode="min",
+        points_to_evaluate=points,
+        evaluated_rewards=[0.5],
+    )
+    searcher.add_evaluated_point(point, 0.7)
+    trials = searcher._ot_study.trials
+    assert [trial.params for trial in trials] == [{"lr": 2, "node/width": 3, "node/deep/k": 4}] * 2
+    assert [trial.value for trial in trials] == [0.5, 0.7]
+    assert points == given
+
+
+def test_optuna_points_to_evaluate_with_dict_choice():
+    """A dict that is the value of a categorical parameter is not flattened."""
+    import optuna
+
+    from flaml.tune.searcher.suggestion import OptunaSearch
+
+    choices = [{"units": 1}, {"units": 2}]
+    space = {"node": {"layer": optuna.distributions.CategoricalDistribution(choices)}}
+    for point in ({"node": {"layer": choices[1]}}, {"node/layer": choices[1]}):
+        searcher = OptunaSearch(space, metric="loss", mode="min", points_to_evaluate=[point], evaluated_rewards=[0.5])
+        assert searcher._ot_study.trials[0].params == {"node/layer": {"units": 2}}
 
 
 if __name__ == "__main__":

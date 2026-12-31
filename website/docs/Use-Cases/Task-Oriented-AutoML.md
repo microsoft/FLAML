@@ -60,13 +60,13 @@ The optimization metric is specified via the `metric` argument. It can be either
 
 - Built-in metric.
 
-  - 'accuracy': 1 - accuracy as the corresponding metric to minimize.
+  - 'accuracy': 1 - accuracy as the corresponding metric to minimize. Default metric for 'ts_forecast_classification'.
   - 'log_loss': default metric for multiclass classification.
   - 'r2': 1 - r2_score as the corresponding metric to minimize. Default metric for regression.
   - 'rmse': root mean squared error.
   - 'mse': mean squared error.
   - 'mae': mean absolute error.
-  - 'mape': mean absolute percentage error.
+  - 'mape': mean absolute percentage error. Default metric for the other time series forecasting tasks.
   - 'roc_auc': minimize 1 - roc_auc_score. Default metric for binary classification.
   - 'roc_auc_ovr': minimize 1 - roc_auc_score with `multi_class="ovr"`.
   - 'roc_auc_ovo': minimize 1 - roc_auc_score with `multi_class="ovo"`.
@@ -193,6 +193,8 @@ The estimator list can contain one or more estimator names, each corresponding t
   - 'extra_tree': ExtraTreesEstimator for task "classification", "regression", "ts_forecast" and "ts_forecast_classification". Hyperparameters: n_estimators, max_features, max_leaves, criterion (for classification only). Starting from v1.1.0,
     it uses a fixed random_state by default.
   - 'histgb': HistGradientBoostingEstimator for task "classification", "regression", "ts_forecast" and "ts_forecast_classification". Hyperparameters: n_estimators, max_leaves, min_samples_leaf, learning_rate, log_max_bin (logarithm of (max_bin + 1) with base 2), l2_regularization. It uses a fixed random_state by default.
+  - 'sefr': SEFREstimator for task "classification". A linear-time, closed-form classifier ([SEFR](https://arxiv.org/abs/2006.04620)): fitting takes three passes over the data whatever the number of classes, with no iterative optimization, so it is one of the cheapest estimators in the portfolio and likely to return a model under a very small `time_budget`. Hyperparameters: class_weight (misclassification costs applied to the calibrated decision), threshold, threshold_shift, calibration ('sigmoid' is closed form; 'platt' fits the probability scale and a bias per class iteratively, on a row subsample for very large data). It min-max scales features internally; sparse input must be non-negative.
+  - 'sefr_boost': SEFRBoostEstimator for task "classification". AdaBoost over SEFR base learners. Hyperparameters: n_estimators, learning_rate, calibration. It uses a fixed random_state by default. It stops adding rounds when the next one would overrun the trial's time budget, and keeps the rounds fitted so far. If the first base learner is no better than chance, it returns that single SEFR model. For both estimators, `n_jobs` caps the BLAS threads of SEFR's matrix products.
   - 'lrl1': LRL1Classifier (sklearn.LogisticRegression with L1 regularization) for task "classification". Hyperparameters: C.
   - 'lrl2': LRL2Classifier (sklearn.LogisticRegression with L2 regularization) for task "classification". Hyperparameters: C.
   - 'catboost': CatBoostEstimator for task "classification" and "regression". Hyperparameters: early_stopping_rounds, learning_rate, n_estimators.
@@ -501,8 +503,19 @@ Each element in this list is a 3-tuple, which shall be expressed
 in the following format: the first element of the 3-tuple is the name of the
 metric, the second element is the inequality sign chosen from ">=" and "\<=",
 and the third element is the constraint value. E.g., `('val_loss', '<=', 0.1)`.
+The final model is chosen among the trials that satisfy all the constraints, or among all the trials (with a warning) if none does.
+A trial with a missing or NaN value for a constrained metric doesn't satisfy the constraint.
+The constraints are checked only on the search trials:
 
-For example,
+- The model retrained on the full data (`retrain_full=True`, the default) and the stacked model (`ensemble=True`) aren't checked against them.
+- With `train_best=True`, `retrain_from_log` prefers configurations that satisfied the metric constraints during the original search, then the lowest validation loss. If none did, it uses the lowest loss. Logs created before feasibility was recorded retain their original loss-only ordering. Explicit `record_id` and `train_best=False` selection are unchanged.
+- With `max_iter` < 2, no search is run, so the constraints aren't checked.
+
+A constrained metric must be reported for every trial: a trial without it, or with a NaN value, doesn't satisfy the constraint.
+If only some trials report the metric, add `"skip"` as a fourth element, e.g., `("gpu_memory", "<=", 8, "skip")` when only some learners use a GPU. The constraint is then not checked for trials without a value.
+Check the name of the metric carefully in this case: a constraint on a metric that no trial reports is never checked.
+
+For example, `train_loss` is only reported with `log_training_metric=True` (or by a custom metric function):
 
 ```python
 metric_constraints = [("train_loss", "<=", 0.1), ("val_loss", "<=", 0.1)]
@@ -511,18 +524,22 @@ automl.fit(
     y_train,
     max_iter=100,
     train_time_limit=1,
+    log_training_metric=True,
     metric_constraints=metric_constraints,
 )
 ```
 
 ### Ensemble
 
-To use stacked ensemble after the model search, set `ensemble=True` or a dict. When `ensemble=True`, the final estimator and `passthrough` in the stacker will be automatically chosen. You can specify customized final estimator or passthrough option:
+Set `ensemble=True` to build a stacking ensemble after the model search. To choose the final estimator or control whether the stacker receives the original features, pass a dictionary with the following keys.
 
-- "final_estimator": an instance of the final estimator in the stacker.
-- "passthrough": True (default) or False, whether to pass the original features to the stacker.
+- `final_estimator` specifies the estimator instance. FLAML does not tune its hyperparameters. Set them when you create the instance.
+- `passthrough` controls whether to include the original features alongside the base models' predictions. It defaults to `True`.
 
-**Important Note:** The hyperparameters of a custom `final_estimator` are **NOT automatically tuned**. If you provide an estimator instance (e.g., `CatBoostClassifier()`), it will use the parameters you specified or their defaults. To use specific hyperparameters, you must set them when creating the estimator instance. If `final_estimator` is not provided, the best model found during the search will be used as the final estimator (recommended for best performance).
+If you omit `final_estimator`, the choice depends on whether FLAML retains the fitted search winner. For example, in a sequential search with an internal holdout, the two settings of `retrain_full` give different results.
+
+- With `retrain_full=True` (the default), scikit-learn uses `LogisticRegression` for classification or `RidgeCV` for regression.
+- With `retrain_full=False`, FLAML passes the fitted search winner to the stacker, which clones it and fits it on the stacking features.
 
 For example,
 
@@ -718,7 +735,7 @@ Setting `mlflow_logging=False` in `fit()` will disable mlflow logging for that `
 
 ### Extra fit arguments
 
-Extra fit arguments that are needed by the estimators can be passed to `AutoML.fit()`. For example, if there is a weight associated with each training example, they can be passed via `sample_weight`. For another example, `period` can be passed for time series forecaster. For any extra keywork argument passed to `AutoML.fit()` which has not been explicitly listed in the function signature, it will be passed to the underlying estimators' `fit()` as is. For another example, you can set the number of gpus used by each trial with the `gpu_per_trial` argument, which is only used by TransformersEstimator and XGBoostSklearnEstimator.
+Extra fit arguments that are needed by the estimators can be passed to `AutoML.fit()`. For example, if there is a weight associated with each training example, they can be passed via `sample_weight`. For another example, `period` can be passed for time series forecaster. For any extra keywork argument passed to `AutoML.fit()` which has not been explicitly listed in the function signature, it will be passed to the underlying estimators' `fit()` as is. For another example, you can set the number of gpus used by each trial with the `gpu_per_trial` argument, which FLAML consumes for its own estimators and never forwards to the underlying library. It enables GPU training in XGBoostEstimator and XGBoostSklearnEstimator (including `xgb_limitdepth`), choosing the GPU parameters for the installed xgboost version (`device="cuda"` for xgboost>=2.0, `tree_method="gpu_hist"` for older versions) unless you set `device` or `tree_method` yourself (a legacy `gpu_id` is used as the device); if no usable CUDA GPU is found (`CUDA_VISIBLE_DEVICES` is honored) or the installed xgboost was built without CUDA, a warning is logged (subject to `verbose`) and training runs on CPU. TransformersEstimator and TemporalFusionTransformerEstimator read it directly; other FLAML estimators ignore it. A custom learner that overrides `fit` receives it unchanged; one that relies on `BaseEstimator.fit` can opt in by overriding the `gpu_params` classmethod of `flaml.automl.model.BaseEstimator`. With Ray, a request that no GPU node can host is dropped with a warning on this machine or a local cluster, and the trials run on CPU. A cluster that is only connected to (possibly remote or autoscaling) keeps the request, with a warning; if it cannot provide the GPUs, the trials wait, so lower `gpu_per_trial`. Valid requests, including fractional ones, are always kept. The `ensemble` stage keeps the request.
 
 In addition, you can specify the different arguments needed by different estimators using the `fit_kwargs_by_estimator` argument. For example, you can set the custom arguments for a Transformers model:
 

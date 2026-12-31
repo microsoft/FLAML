@@ -2,6 +2,7 @@ import copy
 import datetime
 import math
 import time
+import warnings
 from dataclasses import dataclass, field
 from typing import Callable, Dict, Generator, List, Optional, Union
 
@@ -118,7 +119,7 @@ class TimeSeriesDataset:
         return TimeSeriesDataset(train_data, self.time_col, self.target_names, self.time_idx, X)
 
     @staticmethod
-    def to_dataframe(X, y, target_names: List[str], time_col: str):
+    def to_dataframe(X, y, target_names: Union[str, List[str]], time_col: str):
         assert len(X) == len(y), "X_val and y_val must have the same length"
         validate_data_basic(X, y)
         # coerce them into a dataframe
@@ -195,42 +196,34 @@ class TimeSeriesDataset:
             ignore_index=True,
         )
 
-        cat_one_hots = pd.get_dummies(
-            combined[self.time_varying_known_categoricals],
-            columns=self.time_varying_known_categoricals,
-            drop_first=drop_first,
-        ).values.astype(float)
-
-        reals = combined[self.time_varying_known_reals].values.astype(float)
-        both = np.concatenate([reals, cat_one_hots], axis=1)
+        features = combined[self.time_varying_known_reals].values.astype(float)
+        if self.time_varying_known_categoricals:
+            cat_one_hots = pd.get_dummies(
+                combined[self.time_varying_known_categoricals],
+                columns=self.time_varying_known_categoricals,
+                drop_first=drop_first,
+            ).values.astype(float)
+            features = np.concatenate([features, cat_one_hots], axis=1)
 
         if train:
-            return both[: len(self.train_data)]
+            return features[: len(self.train_data)]
         else:
-            return both[len(self.train_data) :]
-
-    # def unique_dimension_values(self) -> np.ndarray:
-    #     # this is the same set for train and test data, by construction
-    #     return self.combine_dims(self.train_data).unique()
-    #
-    # def combine_dims(self, df):
-    #     return df.apply(lambda row: tuple([row[d] for d in self.dimensions]), axis=1)
+            return features[len(self.train_data) :]
 
     def to_univariate(self) -> Dict[str, "TimeSeriesDataset"]:
-        """
-        Convert a multivariate TrainingData  to a dict of univariate ones
-        @param df:
-        @return:
-        """
+        """Split a dataset with several targets into one dataset per target.
 
-        train_dims = self.combine_dims(self.train_data)
-        test_dims = self.combine_dims(self.test_data)
-
+        Returns:
+            A dict mapping each target name to a dataset that keeps the time column,
+            the regressors and that target only.
+        """
         out = {}
-        for d in train_dims.unique():
-            out[d] = copy.copy(self)
-            out[d].train_data = self.train_data[train_dims == d]
-            out[d].test_data = self.test_data[test_dims == d]
+        for target in self.target_names:
+            others = [name for name in self.target_names if name != target]
+            out[target] = copy.copy(self)
+            out[target].target_names = [target]
+            out[target].train_data = self.train_data.drop(columns=others)
+            out[target].test_data = self.test_data.drop(columns=others, errors="ignore")
         return out
 
     def move_validation_boundary(self, steps: int) -> "TimeSeriesDataset":
@@ -267,6 +260,9 @@ class TimeSeriesDataset:
         return out
 
     def prettify_prediction(self, y_pred: Union[pd.DataFrame, pd.Series, np.ndarray]):
+        if isinstance(y_pred, pd.DataFrame):
+            y_pred = y_pred.copy(deep=False)
+
         if self.test_data is not None and len(self.test_data):
             assert len(y_pred) == len(self.test_data)
 
@@ -274,8 +270,7 @@ class TimeSeriesDataset:
                 y_pred = pd.DataFrame(data=y_pred, columns=self.target_names, index=self.test_data.index)
             elif isinstance(y_pred, pd.Series):
                 assert len(self.target_names) == 1, "Not enough columns in y_pred"
-                y_pred.name = self.target_names[0]
-                y_pred = pd.DataFrame(y_pred)
+                y_pred = y_pred.to_frame(name=self.target_names[0])
                 y_pred.index = self.test_data.index
             elif isinstance(y_pred, pd.DataFrame):
                 y_pred.index = self.test_data.index
@@ -398,26 +393,49 @@ def enrich_dataframe(
     fourier_degree: int,
     remove_constants: bool = False,
     fourier_time: bool = True,
+    input_columns=None,
+    required_columns=(),
 ) -> pd.DataFrame:
+    """Add calendar features for each datetime column of df.
+
+    input_columns are the columns given to train a model, by default those of df. A calendar feature
+    never takes the name of one: it keeps its values, and when it is missing (a regressor or label at
+    prediction time), it isn't silently replaced by calendar values. Any other column of df doesn't
+    stand in for the calendar feature of its name, but is replaced by it. required_columns are features
+    a fitted model needs: those that only the encoding used before raw calendar values produced are
+    added back, so models saved with fourier_time=False keep predicting.
+    """
     if isinstance(df, pd.Series):
         df = pd.DataFrame(df)
 
+    taken = set(df.columns if input_columns is None else input_columns)
     new_cols = []
     for col in df.columns:
         if is_datetime64_any_dtype is not None and is_datetime64_any_dtype(df[col]):
             extras = monthly_fourier_features(df[col], fourier_degree)
             extras.columns = [f"{col}_{c}" for c in extras.columns]
             extras.index = df.index
+            extras = extras[[c for c in extras.columns if c not in taken]]
+            taken.update(extras.columns)
             new_cols.append(extras)
-            date_feat = date_feature_dict_fourier(df[col]) if fourier_time else date_feature_dict(df[col])
+            calendar = date_feature_dict_fourier(df[col]) if fourier_time else date_feature_dict(df[col])
+            date_feat = {k: v for k, v in calendar.items() if k not in taken}
+            if not fourier_time:
+                # only a model saved before the calendar values were raw needs any of these
+                needed = [k for k in required_columns if k not in taken]
+                legacy = _legacy_date_feature_dict(calendar, needed)
+                date_feat.update({k: legacy[k] for k in needed if k in legacy})
             if remove_constants:
                 re_date_feat = {k: v for k, v in date_feat.items() if v.nunique(dropna=False) >= 2}
             else:
                 re_date_feat = date_feat
+            taken.update(re_date_feat)
 
             date_feat = pd.DataFrame(re_date_feat, index=df.index)
             new_cols.append(date_feat)
 
+    generated = {c for features in new_cols for c in features.columns}
+    df = df[[c for c in df.columns if c not in generated]]
     return pd.concat([df] + new_cols, axis=1, verify_integrity=True)
 
 
@@ -426,11 +444,23 @@ def enrich_dataset(
     fourier_degree: int = 0,
     remove_constants: bool = False,
     fourier_time: bool = True,
+    input_columns=None,
+    required_columns=(),
 ) -> TimeSeriesDataset:
-    new_train = enrich_dataframe(X.train_data, fourier_degree, remove_constants, fourier_time)
-    new_test = (
-        None if X.test_data is None else enrich_dataframe(X.test_data, fourier_degree, remove_constants, fourier_time)
-    )
+    """Add calendar features to both partitions, see enrich_dataframe.
+
+    By default, input_columns are the columns of both partitions, so that a feature which only one
+    of them has isn't silently a calendar feature in the other. The targets always count as input columns.
+    """
+    if input_columns is None:
+        input_columns = [*X.train_data.columns, *(() if X.test_data is None else X.test_data.columns)]
+    input_columns = [*input_columns, *X.target_names]
+
+    def enrich(df):
+        return enrich_dataframe(df, fourier_degree, remove_constants, fourier_time, input_columns, required_columns)
+
+    new_train = enrich(X.train_data)
+    new_test = None if X.test_data is None else enrich(X.test_data)
     return TimeSeriesDataset(
         train_data=new_train,
         time_col=X.time_col,
@@ -455,10 +485,30 @@ def date_feature_dict(timestamps: pd.Series) -> dict:
         f"{column}_quarter": tmp_dt.quarter,
     }
 
-    new_columns_dict = {}
-    for k, v in pre_columns_dict.items():
-        new_columns_dict.update(fourier_series(v, k))
+    # The raw calendar values, as floats: fourier_series expects values in [0, 1), and maps every
+    # integer to sin 0 and cos 1, so the integers can't go through it. Floats keep the columns in
+    # TimeSeriesDataset.time_varying_known_reals, which TCN uses as its features; integer columns
+    # would become categoricals instead.
+    return {k: v.astype(float) for k, v in pre_columns_dict.items()}
 
+
+def _legacy_generated_columns(column, fourier_degree: int) -> set:
+    """Names of the features enrichment added for a datetime column before it kept raw calendar values:
+    the monthly Fourier features and the sin and cos of each calendar value, with either encoding."""
+    timestamps = pd.Series(pd.DatetimeIndex([]), name=column)
+    names = {f"{column}_{c}" for c in monthly_fourier_features(timestamps, fourier_degree).columns}
+    names.update(_legacy_date_feature_dict(date_feature_dict(timestamps)))
+    return names
+
+
+def _legacy_date_feature_dict(calendar: dict, needed=None) -> dict:
+    # what date_feature_dict returned before it kept the raw values: fourier_series of the integer
+    # calendar values (sin and cos of whole turns), which models saved then still ask for by name.
+    # Computes only the pairs of which needed has a name, by default all of them
+    new_columns_dict = {}
+    for k, v in calendar.items():
+        if needed is None or f"{k}_sin" in needed or f"{k}_cos" in needed:
+            new_columns_dict.update(fourier_series(v, k))
     return new_columns_dict
 
 
@@ -581,6 +631,13 @@ class DataTransformerTS:
             else:
                 self.num_columns.append(column)
 
+        self._cat_dtypes = {}
+        for column in self.cat_columns if not preserve_features else []:
+            values = X[column].astype("category")
+            if "__NAN__" not in values.cat.categories:
+                values = values.cat.add_categories("__NAN__")
+            self._cat_dtypes[column] = values.dtype
+
         if self.num_columns:
             imputer_kwargs = {"keep_empty_features": True} if preserve_features else {}
             self.transformer = ColumnTransformer(
@@ -643,9 +700,27 @@ class DataTransformerTS:
 
         X.drop(columns=self.drop_columns, inplace=True)
 
+        # Pickles from older versions have no `_cat_dtypes` and fall back to inferring categories from X.
+        cat_dtypes = getattr(self, "_cat_dtypes", {})
         for col in self.cat_columns:
             if getattr(self, "_preserve_features", False):
+                # AutoFE encodes by value and tells unseen values from missing ones, so do not pin here.
                 X[col] = X[col].astype("category")
+            elif col in cat_dtypes:
+                # Pin codes to the categories seen at fit time, as DataTransformer does (see issue #1101).
+                values = X[col].astype(object)
+                known = values.isin(cat_dtypes[col].categories)
+                unseen = values[~known & values.notna()]
+                if len(unseen):
+                    samples = sorted({str(v) for v in unseen.unique()})[:5]
+                    warnings.warn(
+                        f"Column '{col}' contains values unseen at fit time "
+                        f"(e.g. {samples}); these rows will be encoded as '__NAN__' "
+                        "and predictions may be unreliable.",
+                        UserWarning,
+                        stacklevel=2,
+                    )
+                X[col] = values.where(known, "__NAN__").astype(cat_dtypes[col])
             elif X[col].dtype.name == "category":
                 if "__NAN__" not in X[col].cat.categories:
                     X[col] = X[col].cat.add_categories("__NAN__").fillna("__NAN__")
@@ -668,6 +743,13 @@ class DataTransformerTS:
         return self.transform(X, y)
 
 
+def next_forecast_timestamp(last_timestamp: datetime.datetime, offset):
+    if isinstance(offset, pd.offsets.Day) and pd.Timestamp(last_timestamp).tz is not None:
+        # A calendar day may not be 24 elapsed hours across a DST transition.
+        return pd.date_range(start=last_timestamp, periods=2, freq=offset)[1]
+    return last_timestamp + offset
+
+
 def create_forward_frame(
     frequency: str,
     steps: int,
@@ -682,7 +764,7 @@ def create_forward_frame(
         offset = pd.tseries.frequencies.to_offset(frequency)
     except ValueError as e:
         raise ValueError(f"Invalid frequency {frequency!r}; expected a pandas offset alias.") from e
-    start_date = last_timestamp + offset
+    start_date = next_forecast_timestamp(last_timestamp, offset)
     times = pd.date_range(
         start=start_date,
         periods=steps,
@@ -710,6 +792,8 @@ def normalize_ts_data(X_train_all, target_names, time_col, y_train_all=None):
     if y_train_all is None:
         return X_train_all
     else:
+        if isinstance(target_names, str):
+            target_names = [target_names]
         if isinstance(y_train_all, np.ndarray):
             # TODO: will need to revisit this when doing multivariate y
             y_train_all = pd.DataFrame(
@@ -717,8 +801,14 @@ def normalize_ts_data(X_train_all, target_names, time_col, y_train_all=None):
                 columns=target_names,
                 index=X_train_all.index,
             )
+        elif isinstance(y_train_all, pd.DataFrame) and not y_train_all.index.equals(X_train_all.index):
+            # Pair targets by position, as for Series and arrays, before concat aligns labels.
+            y_train_all = y_train_all.set_axis(X_train_all.index, axis=0)
         elif isinstance(y_train_all, pd.Series):
+            if target_names is None:
+                raise ValueError("target_names must be provided when y_train_all is a pandas Series.")
             y_train_all = pd.DataFrame(y_train_all)
+            y_train_all.columns = target_names
             y_train_all.index = X_train_all.index
 
         dataframe = pd.concat([X_train_all, y_train_all], axis=1)

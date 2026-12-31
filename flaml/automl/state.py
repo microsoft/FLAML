@@ -10,11 +10,30 @@ from flaml.automl.logger import logger
 from flaml.automl.ml import compute_estimator, train_estimator
 from flaml.automl.spark import DataFrame, Series, psDataFrame, psSeries
 from flaml.automl.time_series.ts_data import TimeSeriesDataset
+from flaml.tune._objectives import _is_valid_score, _metric_constraint_violations, _to_exact
 
 try:
     from flaml.fabric.autofe import parse_autofe_config
 except ImportError:
     parse_autofe_config = None
+
+
+def satisfies_metric_constraints(result, metric_constraints) -> bool:
+    """Whether a trial result satisfies every ``(metric, sign, threshold)`` constraint.
+
+    The rule is the one of the search, see ``_metric_constraint_violations``. A missing or
+    NaN value doesn't satisfy the constraint, unless "skip" is its fourth item.
+    """
+    violations = _metric_constraint_violations(result, metric_constraints or ())
+    return all(violation is not None and violation <= 0 for violation in violations)
+
+
+def _loss_order(feasible, loss):
+    """Sorts results that satisfy the metric constraints first, then by loss.
+
+    The losses of a custom metric can be of types that don't compare, such as Decimal and np.int32.
+    """
+    return not feasible, _to_exact(loss)
 
 
 def _fixed_point_key(value):
@@ -100,6 +119,11 @@ def _preferred_grid_point(candidate, grids, point):
 
 
 class SearchState:
+    # metric constraints of the AutoML run, set by AutoML
+    metric_constraints = ()
+    # whether best_result satisfies metric_constraints
+    best_feasible = False
+
     @property
     def search_space(self):
         return self._search_space_domain
@@ -352,8 +376,17 @@ class SearchState:
 
         if self.base_eci is None:
             self.base_eci = time_used
-        if (obj is not None) and (obj < self.best_loss):
-            self.best_loss_old = self.best_loss if self.best_loss < np.inf else 2 * obj
+        # prefer results that satisfy the metric constraints, then a lower loss
+        feasible = bool(result) and satisfies_metric_constraints(result, self.metric_constraints)
+        self.metric_constraints_satisfied = feasible
+        if (
+            obj is not None
+            and _is_valid_score(obj)
+            and _loss_order(feasible, obj) < _loss_order(self.best_feasible, self.best_loss)
+        ):
+            first = self.best_loss == np.inf or feasible != self.best_feasible
+            self.best_loss_old = 2 * obj if first else self.best_loss
+            self.best_feasible = feasible
             self.best_loss = obj
             self.best_result = result
             self.time_best_found_old = self.time_best_found
@@ -385,6 +418,9 @@ class SearchState:
 
 
 class AutoMLState:
+    # whether the best result so far satisfies the metric constraints
+    best_feasible = False
+
     def prepare_sample_train_data(self, sample_size: int):
         sampled_weight = groups = None
         if sample_size <= self.data_size[0]:
@@ -425,6 +461,21 @@ class AutoMLState:
                 groups = self.groups_all
         return sampled_X_train, sampled_y_train, sampled_weight, groups
 
+    # {estimator name: (training, full, validation) sample_weight} for the weights in fit_kwargs_by_estimator,
+    # shuffled and split like the data
+    estimator_weights = None
+    weight_val = None
+
+    def with_estimator_weight(self, estimator: str) -> "AutoMLState":
+        """This state, or a copy in which the estimator's own sample_weight is the one for all estimators."""
+        weights = (self.estimator_weights or {}).get(estimator)
+        if weights is None:
+            return self
+        state = copy.copy(self)
+        weight, state.sample_weight_all, state.weight_val = weights
+        state.fit_kwargs = {**self.fit_kwargs, "sample_weight": weight}
+        return state
+
     @staticmethod
     def _compute_with_config_base(
         config_w_resource: dict,
@@ -432,6 +483,7 @@ class AutoMLState:
         estimator: str,
         is_report: bool = True,
     ) -> dict:
+        state = state.with_estimator_weight(estimator)
         if "FLAML_sample_size" in config_w_resource:
             sample_size = int(config_w_resource["FLAML_sample_size"])
         else:
@@ -492,6 +544,8 @@ class AutoMLState:
                 state.log_training_metric,
                 this_estimator_kwargs,
                 state.free_mem_ratio,
+                y_train_all=state.y_train_all,
+                training_labels=getattr(state, "holdout_labels", None),
             )
         except ValueError as exc:
             if parse_autofe_config is None:
@@ -542,7 +596,7 @@ class AutoMLState:
         this_estimator_kwargs = self.fit_kwargs_by_estimator.get(
             estimator
         ).copy()  # NOTE: _train_with_config is after kwargs is updated to fit_kwargs_by_estimator
-        sampling_state = self
+        sampling_state = self.with_estimator_weight(estimator)
         if isinstance(self.X_train_all, TimeSeriesDataset) and sample_size > self.data_size[0]:
             sampling_state = copy.copy(self)
             sampling_state.X_train = self.X_train_all

@@ -259,10 +259,9 @@ def test_ci_matrix_preserves_arm64_and_split_spark_jobs():
     assert "test_training_log_checkpoint_matches_replay_on_ties" in shared
     assert set(jobs["coverage"]["needs"]) == {"build", "spark"}
     test_step = next(step for step in jobs["build"]["steps"] if step.get("name") == "Test with pytest (notspark)")
-    assert test_step["env"]["PYTEST_FAULTHANDLER_TIMEOUT"] == (
-        "${{ runner.os == 'Windows' && matrix.python-version == '3.11' && '0' || '120' }}"
-    )
-    assert '-o "faulthandler_timeout=$PYTEST_FAULTHANDLER_TIMEOUT"' in test_step["run"]
+    # Timed stack dumps can crash a test which is still running, so only a hanging one may reach the limit.
+    (watchdog_timeout,) = re.findall(r"-o faulthandler_timeout=(\d+)", test_step["run"])
+    assert int(watchdog_timeout) >= 1800
     assert "-p no:faulthandler" not in test_step["run"]
     assert test_step["timeout-minutes"] == 180
     for job in jobs.values():

@@ -1,5 +1,6 @@
 import inspect
 import os
+import time
 from contextlib import contextmanager
 from tempfile import TemporaryDirectory
 from uuid import uuid4
@@ -472,6 +473,40 @@ def test_native_ray_report_metrics_exclude_optimizer_annotations(ray_workers, tm
                 assert mlflow.MlflowClient().get_run(result.best_run_id).data.metrics == metrics
 
 
+@pytest.mark.parametrize(
+    "threshold, best",
+    [
+        (0, 0.5),
+        # without a feasible trial, the best trial overall is returned
+        (10, -3.0),
+    ],
+)
+def test_ray_best_trial_respects_metric_constraints(ray_workers, tmp_path, threshold, best):
+    from flaml import tune
+
+    def evaluate(config):
+        # loss is lowest for x = -3, but a negative margin violates margin >= 0
+        return {"loss": config["x"], "margin": config["x"]}
+
+    points = [{"x": -3.0}, {"x": 2.0}, {"x": 0.5}]
+    analysis = tune.run(
+        evaluate,
+        config={"x": tune.uniform(-5, 5)},
+        metric="loss",
+        mode="min",
+        points_to_evaluate=points,
+        num_samples=len(points),
+        metric_constraints=[("margin", ">=", threshold)],
+        use_ray=True,
+        verbose=0,
+        **_ray_storage(tmp_path),
+    )
+    assert sorted(trial.last_result["loss"] for trial in analysis.trials) == [-3.0, 0.5, 2.0]
+    assert analysis.best_trial.config["x"] == best
+    assert analysis.best_config["x"] == best
+    assert analysis.best_result["loss"] == best
+
+
 def test_native_ray_report_stop_finishes_the_owned_run(ray_workers, tmp_path, monkeypatch):
     from unittest.mock import patch
 
@@ -524,6 +559,63 @@ def test_automl_native_ray_rejects_file_tracking_before_search(tmp_path, monkeyp
             with pytest.raises(ValueError, match="transactional tracking"):
                 automl.fit(np.arange(40).reshape(20, 2), np.tile([0, 1], 10), use_ray=True)
             assert automl.model is None
+
+
+def _wait_for_free_ray_cpus(expected):
+    # Ray updates its available resources with a delay
+    deadline = time.monotonic() + 30
+    while ray.available_resources().get("CPU", 0) != expected:
+        assert time.monotonic() < deadline, ray.available_resources()
+        time.sleep(0.1)
+
+
+def test_automl_starts_while_all_ray_cpus_are_in_use(ray_workers, tmp_path, monkeypatch):
+    import mlflow
+    import numpy as np
+
+    from flaml import AutoML
+
+    total = ray.cluster_resources()["CPU"]
+    _wait_for_free_ray_cpus(total)
+
+    @ray.remote(num_cpus=total)
+    class Busy:
+        def ready(self):
+            return True
+
+    busy = Busy.remote()
+    try:
+        assert ray.get(busy.ready.remote(), timeout=60)
+        _wait_for_free_ray_cpus(0)
+        monkeypatch.setattr(os, "cpu_count", lambda: 1000)
+        monkeypatch.setenv("FLAML_FABRIC_RUNTIME", "false")
+        with _transactional_tracking(mlflow, monkeypatch, tmp_path, "directory") as experiment:
+            with mlflow.start_run(experiment_id=experiment):
+                automl = AutoML(max_iter=1, estimator_list=["rf"], verbose=0)
+                # it stops here before the search, so it doesn't wait for a free CPU
+                with pytest.raises(ValueError, match="transactional tracking"):
+                    automl.fit(np.arange(40).reshape(20, 2), np.tile([0, 1], 10), use_ray=True)
+        # based on the CPUs of the cluster: a trial could wait forever for those of this machine
+        assert automl._state.resources_per_trial["cpu"] <= total
+    finally:
+        ray.kill(busy)
+        _wait_for_free_ray_cpus(total)
+
+
+def test_cpus_of_a_busy_ray_cluster_are_those_of_its_largest_node(monkeypatch):
+    from flaml.automl.automl import _get_ray_n_cpus
+
+    nodes = [
+        {"Alive": True, "Resources": {"CPU": 2.0}},
+        {"Alive": True, "Resources": {"CPU": 4.0}},
+        {"Alive": True, "Resources": {"GPU": 1.0}},
+        {"Alive": False, "Resources": {"CPU": 16.0}},
+    ]
+    monkeypatch.setattr(ray, "is_initialized", lambda: True)
+    monkeypatch.setattr(ray, "available_resources", lambda: {"GPU": 1.0})
+    monkeypatch.setattr(ray, "nodes", lambda: nodes)
+    # a trial that needs the CPUs of several nodes would never start
+    assert _get_ray_n_cpus(ray) == 4
 
 
 def test_notebook_automl_ray_branch_uses_transactional_tracking(ray_workers, tmp_path, monkeypatch):

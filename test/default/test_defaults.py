@@ -4,17 +4,20 @@ import warnings
 from copy import deepcopy
 from test._artifact_paths import TEST_DATA_HOME, artifact_path
 
+import joblib
 import numpy as np
 import pandas as pd
 import pytest
 from sklearn import config_context
 from sklearn.base import BaseEstimator, clone
-from sklearn.datasets import fetch_california_housing, load_breast_cancer, load_iris
+from sklearn.datasets import fetch_california_housing, load_breast_cancer, load_diabetes, load_iris
 from sklearn.ensemble import BaggingClassifier
+from sklearn.ensemble import ExtraTreesClassifier as SklearnExtraTreesClassifier
 from sklearn.ensemble import RandomForestClassifier as BaseRandomForestClassifier
 from sklearn.model_selection import GridSearchCV, train_test_split
 from sklearn.tree import DecisionTreeClassifier
 
+import flaml.default
 from flaml import AutoML
 from flaml.default import (
     flamlize_estimator,
@@ -25,6 +28,8 @@ from flaml.default import (
     suggest_hyperparams,
     suggest_learner,
 )
+
+ExtraTreesClassifier = flamlize_estimator(SklearnExtraTreesClassifier, "extra_tree", "classification")
 
 
 def test_greedy_feedback(path="test/default", strategy="greedy-feedback"):
@@ -568,5 +573,61 @@ def test_suggest_config_preserves_user_predictor():
     assert suggest_config("regression", X, y, predictor)[0]["hyperparameters"]["nested"]["values"] == [1, 2]
 
 
+@pytest.mark.parametrize("task", ["Classifier", "Regressor"])
+@pytest.mark.parametrize("learner", ["RandomForest", "ExtraTrees", "LGBM", "XGB"])
+def test_flamlized_estimators_can_be_persisted(learner, task, tmp_path):
+    estimator_class = getattr(flaml.default, learner + task)
+    if isinstance(estimator_class, ImportError):
+        pytest.skip(str(estimator_class))
+    load_data = load_iris if task == "Classifier" else load_diabetes
+    X, y = load_data(return_X_y=True, as_frame=True)
+    if task == "Classifier":
+        y = y.map({0: "a", 1: "b", 2: "c"})
+    assert type(pickle.loads(pickle.dumps(estimator_class()))) is estimator_class
+
+    estimator = estimator_class(n_estimators=10, n_jobs=1).fit(X, y)
+    joblib.dump(estimator, tmp_path / "estimator.joblib")
+    for loaded in (pickle.loads(pickle.dumps(estimator)), joblib.load(tmp_path / "estimator.joblib")):
+        assert type(loaded) is estimator_class
+        np.testing.assert_array_equal(loaded.predict(X), estimator.predict(X))
+
+
+def test_flamlize_estimator_without_caller_frame(monkeypatch):
+    def no_frame(depth):
+        raise ValueError("call stack is not deep enough")
+
+    monkeypatch.setattr("sys._getframe", no_frame)
+    estimator_class = flamlize_estimator(SklearnExtraTreesClassifier, "extra_tree", "classification")
+    assert issubclass(estimator_class, SklearnExtraTreesClassifier)
+
+
+def test_user_flamlized_estimator_can_be_pickled():
+    X, y = load_iris(return_X_y=True, as_frame=True)
+    estimator = ExtraTreesClassifier(n_estimators=10, n_jobs=1).fit(X, y)
+    loaded = pickle.loads(pickle.dumps(estimator))
+    assert type(loaded) is ExtraTreesClassifier
+    assert ExtraTreesClassifier is not flaml.default.ExtraTreesClassifier
+    np.testing.assert_array_equal(loaded.predict(X), estimator.predict(X))
+
+
 if __name__ == "__main__":
     test_build_portfolio("flaml/default")
+
+
+@pytest.mark.parametrize("labels", [["no", "yes"], [1, 2], [False, True], ["a", "b", "c"]])
+def test_xgboost_classes_are_the_original_labels(labels):
+    from flaml.default import XGBClassifier
+
+    rng = np.random.RandomState(0)
+    X = pd.DataFrame(rng.rand(90, 2), columns=["x0", "x1"])
+    y = pd.Series(np.array(labels)[(X["x0"] * len(labels)).astype(int)])
+    classifier = XGBClassifier(n_estimators=5)
+    # a second fit must not check the encoded labels against the classes of the first one
+    first_labels = ["p", "q", "r"][: len(labels)]
+    classifier.fit(X, pd.Series(np.array(first_labels)[(X["x1"] * len(labels)).astype(int)]))
+    assert classifier.classes_.tolist() == first_labels
+    classifier.fit(X, y)
+    for fitted in (classifier, pickle.loads(pickle.dumps(classifier))):
+        assert fitted.classes_.tolist() == labels
+        most_likely = fitted.classes_[fitted.predict_proba(X).argmax(axis=1)]
+        np.testing.assert_array_equal(most_likely, fitted.predict(X))

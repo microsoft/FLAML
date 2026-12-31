@@ -89,7 +89,7 @@ If you do not need the data transformer (because your serving pipeline preproces
 FLAML applies two layers of preprocessing inside `automl.predict(X)`:
 
 1. **Task-level preprocessing** — handled by the internal `DataTransformer`: type coercions, NaN handling, categorical encoding, datetime expansion.
-1. **Estimator-level preprocessing** — handled by the estimator wrapper itself (e.g., `Normalizer` for the `SGDEstimator`, sparse-input conversion for XGBoost).
+1. **Estimator-level preprocessing** — handled by the estimator wrapper itself (e.g., `StandardScaler` for the `SGDEstimator`, sparse-input conversion for XGBoost).
 
 Calling `automl.predict(X)` chains both layers automatically. When you need to reach a single ensemble component or write a custom inference pipeline, call them explicitly:
 
@@ -141,6 +141,10 @@ X_pred = transformer.transform(predict_df.copy())
 
 # The integer code assigned to "M" is the same as at fit time — no drift.
 ```
+
+The time series tasks use a separate transformer, `DataTransformerTS`, which pins categories in the same way and emits the same warning for unseen values (section 3.3). When AutoFE is active (`featurization`), it does not pin them, because the default AutoFE encoder works by value and handles unseen values itself.
+
+When `X` is a NumPy array, `DataTransformer` does not change it, and the estimators encode its string columns. They also re-use the categories of their training data. Missing and unseen values both get the code `-1`, and there is no warning for unseen values.
 
 ### 3.3 Unseen categories
 

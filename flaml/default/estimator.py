@@ -1,3 +1,4 @@
+import sys
 from copy import copy
 from functools import wraps
 
@@ -61,6 +62,12 @@ def flamlize_estimator(super_class, name: str, task: str, alternatives=None):
         alternatives: (Optional) a list for alternative estimator names. For example,
             ```[("max_depth", 0, "xgboost")]``` means if the "max_depth" is set to 0
             in the constructor, then look for the learned defaults for estimator "xgboost".
+
+    To pickle the estimators, assign the returned class at the top level of the module that calls
+    this function, to a variable with the same name as `super_class`. To load them from another
+    script, make that call in an importable module rather than in `__main__`.
+    When using `cloudpickle` to send the estimators to workers, make sure the module can be imported
+    there, or call `cloudpickle.register_pickle_by_value(module)` before saving.
     """
 
     class EstimatorClass(super_class):
@@ -134,6 +141,15 @@ def flamlize_estimator(super_class, name: str, task: str, alternatives=None):
                 cloned._default_location = self._default_location
                 return cloned
 
+        if isinstance(getattr(super_class, "classes_", None), property):
+            _original_classes = None
+
+            @property
+            def classes_(self):
+                """The class labels given to fit, in the order of the columns of predict_proba."""
+                # xgboost is fitted with encoded labels, and reads its own classes_ to check them
+                return super().classes_ if self._original_classes is None else self._original_classes
+
         # @classmethod
         # @wraps(super_class._get_param_names)
         # def _get_param_names(cls):
@@ -204,6 +220,7 @@ def flamlize_estimator(super_class, name: str, task: str, alternatives=None):
                 for extra_params in ("kwargs", "_other_params"):  # xgboost, lightgbm
                     vars(self).get(extra_params, {}).pop(k, None)
             super().set_params(**{**_get_changed(own_params, current_params), **hyperparams})
+            self._original_classes = None
 
             # Transform eval_set if present
             if "eval_set" in params and params["eval_set"] is not None:
@@ -240,9 +257,10 @@ def flamlize_estimator(super_class, name: str, task: str, alternatives=None):
                 try:
                     self.classes_ = self._label_transformer.classes_
                 except AttributeError:
-                    # xgboost 2: AttributeError: can't set attribute
+                    # xgboost 2: classes_ is a read-only property
                     if "xgb" not in estimator_name:
                         raise
+                    self._original_classes = self._label_transformer.classes_
                 if "xgb" not in estimator_name:
                     # rf and et would do inverse transform automatically; xgb doesn't
                     self._label_transformer = None
@@ -277,7 +295,12 @@ def flamlize_estimator(super_class, name: str, task: str, alternatives=None):
                 return y_pred
 
     EstimatorClass.__doc__ += " " + super_class.__doc__
-    EstimatorClass.__name__ = super_class.__name__
+    EstimatorClass.__name__ = EstimatorClass.__qualname__ = super_class.__name__
+    # pickle looks up the class by name in the module that calls this function, as for namedtuple
+    try:
+        EstimatorClass.__module__ = sys._getframe(1).f_globals.get("__name__", __name__)
+    except (AttributeError, ValueError):  # no Python caller frame
+        pass
     return EstimatorClass
 
 

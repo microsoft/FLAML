@@ -3,6 +3,7 @@ from types import ModuleType
 from unittest.mock import Mock
 
 import numpy as np
+import pandas as pd
 import pytest
 from rouge_score.scoring import AggregateScore, Score
 
@@ -82,6 +83,36 @@ def test_huggingface_result_formats(metric_modules, metric_name, result, expecte
     evaluate_module.load = Mock(return_value=metric)
 
     assert metric_loss_score(metric_name, ["a prediction"], ["a reference"]) == pytest.approx(expected)
+
+
+@pytest.mark.parametrize(
+    "metric_name, result, predictions, references",
+    [
+        ("pearsonr", {"pearsonr": 0.8}, np.array([1.0, 2.0, 4.0]), [1.0, 2.0, 3.0]),
+        ("spearmanr", {"spearmanr": 0.8}, np.array([1.0, 2.0, 4.0]), [1.0, 2.0, 3.0]),
+        ("rouge1", {"rouge1": 0.8}, ["first", "second", "fourth"], ["first", "second", "third"]),
+        ("chrf", {"score": 80}, ["first", "second", "fourth"], ["first", "second", "third"]),
+    ],
+)
+def test_huggingface_metrics_accept_series_labels(metric_modules, metric_name, result, predictions, references):
+    _, evaluate_module = metric_modules
+    metric = Mock()
+    metric.compute.return_value = result
+    evaluate_module.load = Mock(return_value=metric)
+    y_true = pd.Series(references, index=[7, 3, 9])
+    y_pred = pd.Series(predictions, index=y_true.index) if metric_name == "chrf" else predictions
+
+    assert metric_loss_score(metric_name, y_pred, y_true) == pytest.approx(0.2)
+    # evaluate reads the first reference with references[0], which is a label lookup for a Series
+    actual_references = metric.compute.call_args.kwargs["references"]
+    assert isinstance(actual_references, list)
+    assert actual_references == references
+    if metric_name == "chrf":
+        actual_predictions = metric.compute.call_args.kwargs["predictions"]
+        assert isinstance(actual_predictions, list)
+        assert actual_predictions == predictions
+    else:
+        assert metric.compute.call_args.kwargs["predictions"] is predictions
 
 
 @pytest.mark.parametrize("metric_name, is_min", [("wer", True), ("cer", True), ("ter", True), ("chrf", False)])
