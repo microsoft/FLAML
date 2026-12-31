@@ -418,3 +418,152 @@ def test_rmse_acceleration_checks_fewer_candidates():
     reference_calls, calls = calls, 0
     assert _select(predictions, score, 15, metric="rmse", folds=[(target, None)]) == expected
     assert calls < reference_calls // 2
+
+
+@pytest.mark.parametrize(
+    "labels, options, message",
+    [
+        (np.repeat([0, 1], [199, 1]), {"split_type": "uniform"}, "fold"),
+        (np.repeat([0, 1], [180, 20]), {"split_type": "time"}, "fold"),
+        (
+            np.repeat([0, 1], [180, 20]),
+            {"split_type": "group", "groups": np.repeat(np.arange(10), 20)},
+            "fold",
+        ),
+        (
+            np.r_[np.tile([0, 2], 90), np.tile([0, 1], 10)],
+            {"split_type": "time", "eval_method": "holdout", "metric": "roc_auc_ovr"},
+            "holdout",
+        ),
+        (np.tile([0, 1], 100), {"y_val": np.zeros(20, dtype=int)}, "validation"),
+        (np.tile([0, 1], 100), {"y_val": np.ones(20, dtype=int), "metric": "ap"}, "validation"),
+        (np.tile([0, 1], 100), {"sample_weight": np.tile([1.0, 0.0], 100)}, "positive weight"),
+        (
+            np.tile([0, 1], 100),
+            {"y_val": np.tile([0, 1], 10), "sample_weight_val": np.tile([0.0, 1.0], 10)},
+            "positive weight",
+        ),
+        (np.tile([0, 1, 2], 60), {"sample_weight": np.ones(180), "metric": "roc_auc_ovo"}, "sample_weight"),
+        (
+            np.tile([0, 1, 2], 60),
+            {"sample_weight": np.ones(180), "metric": "roc_auc_ovo_weighted"},
+            "sample_weight",
+        ),
+        (np.zeros(200, dtype=int), {"metric": "log_loss"}, "two classes"),
+        (
+            np.repeat([0, 1], [199, 1]),
+            {"estimator_list": ["lrl2"], "metric": "log_loss"},
+            "lrl2",
+        ),
+        (np.arange(7.0), {"task": "regression", "metric": "r2"}, "two validation"),
+        (np.arange(30.0), {"task": "regression", "y_val": np.array([3.0])}, "two validation"),
+    ],
+)
+def test_caruana_invalid_partitions_preserve_log(tmp_path, labels, options, message):
+    log = tmp_path / "training.log"
+    log.write_text("previous search")
+    settings = dict(task="classification", estimator_list=["rf"], eval_method="cv", n_splits=5)
+    settings.update(options)
+    if "y_val" in settings:
+        settings.update(eval_method="holdout", X_val=np.arange(500, 500 + 2 * len(settings["y_val"])).reshape(-1, 2))
+    with pytest.raises(ValueError, match=f"Caruana.*{message}"):
+        AutoML(ensemble="caruana", max_iter=2, n_jobs=1, verbose=0).fit(
+            np.arange(2 * len(labels)).reshape(-1, 2), labels, log_file_name=str(log), **settings
+        )
+    assert log.read_text() == "previous search"
+
+
+@pytest.mark.parametrize("split", ["time", "group"])
+def test_caruana_valid_weighted_auc_folds(split):
+    X = np.arange(360).reshape(-1, 2)
+    y = np.tile([0, 1, 2], 60)
+    model = AutoML()
+    model.fit(
+        X,
+        y,
+        task="classification",
+        metric="roc_auc_ovr_weighted",
+        ensemble="caruana",
+        estimator_list=["rf"],
+        split_type=split,
+        eval_method="cv",
+        n_splits=3,
+        groups=np.repeat(np.arange(6), 30) if split == "group" else None,
+        sample_weight=np.linspace(1, 2, len(y)),
+        max_iter=2,
+        n_jobs=1,
+        verbose=0,
+    )
+    assert np.isfinite(model.model.validation_loss_)
+
+
+@pytest.mark.parametrize("metric", ["roc_auc", "roc_auc_weighted", "ap", "log_loss"])
+def test_caruana_probability_ranking_before_candidate_limit(metric):
+    class Fixed(RandomForestEstimator):
+        def predict_proba(self, X):
+            return np.full((len(X), 2), 0.5)
+
+    class Reversed(RandomForestEstimator):
+        @property
+        def classes_(self):
+            return self.model.classes_[::-1]
+
+        def predict_proba(self, X):
+            # One confident mistake in 30 rows costs more than a constant
+            # prediction with float64 clipping, but less with float32 clipping.
+            positive = np.arange(len(X)) % 2
+            if metric == "log_loss":
+                positive[0] = 1
+            return np.column_stack((positive, 1 - positive)).astype(np.float32)
+
+    model = AutoML()
+    model.add_learner("reversed_rf", Reversed)
+    model.add_learner("flat", Fixed)
+    X = np.arange(240).reshape(-1, 2)
+    y = np.tile([0, 1], 60)
+    model.fit(
+        X[:-30],
+        y[:-30],
+        X_val=X[-30:],
+        y_val=y[-30:],
+        task="classification",
+        metric=metric,
+        ensemble={"method": "caruana", "max_candidates": 1},
+        estimator_list=["reversed_rf", "flat"],
+        learner_selector="roundrobin",
+        max_iter=2,
+        n_jobs=1,
+        verbose=0,
+    )
+    expected = "flat" if metric == "log_loss" else "reversed_rf"
+    assert model.best_estimator == expected
+    assert list(model.model.named_estimators_) == [expected + "_0"]
+    assert model.best_loss == pytest.approx(model.model.validation_loss_)
+    assert model.score(X[-30:], y[-30:], metric=metric) == pytest.approx(np.log(2) if metric == "log_loss" else 1)
+
+
+def test_caruana_float32_log_loss_matches_refitted_member(monkeypatch):
+    def predict_proba(self, X):
+        return np.tile(np.array([1.0, 0.0], dtype=np.float32), (len(X), 1))
+
+    monkeypatch.setattr(RandomForestEstimator, "predict_proba", predict_proba)
+    X = np.arange(240).reshape(-1, 2)
+    y = np.tile([0, 1], 60)
+    model = AutoML()
+    model.fit(
+        X[:-30],
+        y[:-30],
+        X_val=X[-30:],
+        y_val=y[-30:],
+        task="classification",
+        metric="log_loss",
+        ensemble={"method": "caruana", "max_candidates": 1},
+        estimator_list=["rf"],
+        log_training_metric=True,
+        max_iter=2,
+        n_jobs=1,
+        verbose=0,
+    )
+    expected = log_loss(y[-30:], model.predict_proba(X[-30:]))
+    assert model.best_loss == pytest.approx(expected)
+    assert model.model.validation_loss_ == pytest.approx(expected)

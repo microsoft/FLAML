@@ -18,7 +18,7 @@ from typing import Callable, List, Optional, Union
 import numpy as np
 
 from flaml import tune
-from flaml.automl.ensemble import CaruanaSelection, caruana_options, check_caruana_metric
+from flaml.automl.ensemble import CaruanaSelection, caruana_options, check_caruana_metric, check_caruana_partitions
 from flaml.automl.gpu import with_gpu_request
 from flaml.automl.logger import logger, logger_formatter
 from flaml.automl.ml import (
@@ -3171,17 +3171,6 @@ class AutoML(BaseEstimator):
             )
         if voting is not None:
             check_caruana_metric(metric, task)
-            if (
-                eval_method == "cv"
-                and self._split_type == "stratified"
-                and (metric.startswith("roc_auc") or metric == "ap")
-                and np.unique(self._y_train_all, return_counts=True)[1].min() < n_splits
-            ):
-                raise ValueError(
-                    f"Caruana voting with metric='{metric}' requires at least {n_splits} rows per class for "
-                    f"{n_splits}-fold stratified cross-validation. Use fewer folds if each class has at least "
-                    "two rows, choose metric='log_loss', or collect more observations for the rare class."
-                )
         self._state.metric = metric
 
         # TODO pull this to task
@@ -3220,6 +3209,8 @@ class AutoML(BaseEstimator):
 
         is_spark_dataframe = isinstance(X_train, psDataFrame) or isinstance(dataframe, psDataFrame)
         estimator_list = task.default_estimator_list(estimator_list, is_spark_dataframe)
+        if voting is not None:
+            check_caruana_partitions(self._state, self._split_type, estimator_list)
 
         if is_spark_dataframe and self._use_spark:
             # For spark dataframe, use_spark must be False because spark models are trained in parallel themselves

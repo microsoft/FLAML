@@ -125,11 +125,42 @@ class _Vote:
         return loss if is_min_metric(metric) else 1 - loss
 
 
+def _probabilities(estimator, X, classes):
+    """Align before selecting the positive column and use the same clipping precision throughout."""
+    raw = np.asarray(estimator.predict_proba(X))
+    if raw.ndim == 1 and len(classes) == 2:
+        raw = np.column_stack((1 - raw, raw))
+    probabilities = np.asarray(_align_class_probabilities(raw, estimator, classes), dtype=float)
+    if probabilities.shape != (X.shape[0], len(classes)):
+        return np.full((X.shape[0], len(classes)), np.nan)
+    mass = probabilities.sum(axis=1, keepdims=True)
+    # Invalid rows must stay invalid when scored or used for prediction.
+    mass[(probabilities < 0).any(axis=1) | (mass[:, 0] <= 0)] = np.nan
+    with np.errstate(invalid="ignore"):
+        return probabilities / mass
+
+
+class _ProbabilityView:
+    """Give FLAML's metric evaluator the same probabilities used by the final vote."""
+
+    def __init__(self, estimator, classes, X_val):
+        self.estimator = estimator
+        self.classes_ = classes
+        self.X_val = X_val
+        self.validation = None
+        self._supports_in_sample_prediction = getattr(estimator, "_supports_in_sample_prediction", True)
+
+    def predict_proba(self, X):
+        prediction = _probabilities(self.estimator, X, self.classes_)
+        if X is self.X_val:
+            # The native binary scorer returns only the positive column.
+            self.validation = prediction
+        return prediction
+
+
 class _Classifier(_Vote, VotingClassifier):
     def predict_proba(self, X):
-        probabilities = [
-            _align_class_probabilities(model.predict_proba(X), model, self.classes_) for model in self.estimators_
-        ]
+        probabilities = [_probabilities(model, X, self.classes_) for model in self.estimators_]
         prediction = np.average(probabilities, axis=0, weights=self.weights)
         return prediction / prediction.sum(axis=1, keepdims=True)
 
@@ -150,6 +181,79 @@ def check_caruana_metric(metric, task):
         supported = {"r2", "mse", "rmse", "mae", "mape"}
     if not isinstance(metric, str) or metric not in supported:
         raise ValueError(f"Caruana voting requires a built-in metric for the task. Choose from {sorted(supported)}.")
+
+
+def _partitions(state, split_type):
+    """Replay only the built-in deterministic splits supported by Caruana."""
+    if state.kf is None:
+        yield "holdout", state.y_train, state.y_val, state.weight_val
+        return
+    y = np.asarray(state.y_train)
+    weights = state.sample_weight_all
+    folds = state.kf.split(state.X_train, y, getattr(state.kf, "groups", None))
+    for index, (train, validation) in enumerate(folds, 1):
+        weight = None if weights is None else np.asarray(weights)[validation]
+        yield f"{split_type} fold {index}", y[train], y[validation], weight
+
+
+def check_caruana_partitions(state, split_type, estimators):
+    """Reject unsupported partitions before opening the training log or running any trial."""
+    metric = state.metric
+    if not state.task.is_classification():
+        if metric == "r2":
+            for partition, _, validation, _ in _partitions(state, split_type):
+                if len(validation) < 2:
+                    raise ValueError(
+                        f"Caruana voting with metric='r2' requires at least two validation rows in {partition}. "
+                        "Increase the validation size, use fewer folds or choose 'rmse'."
+                    )
+        return
+
+    classes, counts = np.unique(state.y_train_all, return_counts=True)
+    if len(classes) < 2:
+        raise ValueError("Caruana classification requires at least two classes in the training data.")
+    ranking = metric.startswith("roc_auc") or metric == "ap"
+    needs_two = sorted({"lrl1", "lrl2", "sgd", "svc"}.intersection(estimators))
+    if not ranking and not needs_two:
+        return
+
+    if state.kf is not None and split_type == "stratified":
+        n_splits = state.kf.get_n_splits()
+        if ranking and counts.min() < n_splits:
+            raise ValueError(
+                f"Caruana voting with metric='{metric}' requires at least {n_splits} rows per class for "
+                f"{n_splits}-fold stratified cross-validation. Use fewer folds if each class has at least "
+                "two rows, choose metric='log_loss' with a compatible learner, or collect more observations."
+            )
+        # Class counts guarantee coverage here. Other splits and zero weights need individual checks.
+        if counts.min() >= n_splits and state.sample_weight_all is None:
+            return
+
+    for partition, train, validation, weight in _partitions(state, split_type):
+        if not ranking:
+            if len(np.unique(train)) < 2:
+                raise ValueError(
+                    f"Caruana voting with {', '.join(needs_two)} requires at least two training classes in {partition}. "
+                    "Change the split or use a learner that can fit a single class, such as 'rf'."
+                )
+            continue
+        if metric.startswith("roc_auc_ovo") and (
+            weight is not None or (state.log_training_metric and state.sample_weight_all is not None)
+        ):
+            raise ValueError(
+                f"Caruana voting with metric='{metric}' cannot score sample_weight. Use 'roc_auc_ovr' or omit weights."
+            )
+        if weight is not None:
+            validation = np.asarray(validation)[np.asarray(weight) > 0]
+        for side, labels in (("training", train), ("validation", validation)):
+            missing = np.setdiff1d(classes, labels)
+            if missing.size:
+                qualifier = " with positive weight" if side == "validation" and weight is not None else ""
+                raise ValueError(
+                    f"Caruana voting with metric='{metric}' requires every class{qualifier} in the {side} data "
+                    f"of {partition}. Missing classes: {missing.tolist()}. "
+                    "Change the split or consider 'log_loss' if the learner supports the training classes."
+                )
 
 
 class CaruanaSelection:
@@ -181,10 +285,13 @@ class CaruanaSelection:
         groups_val,
         groups_train,
     ):
-        # Use the same search metric, logging and prediction timing as a single-model search.
+        # Align probabilities before FLAML scores the trial and applies the candidate limit.
+        view = None
+        if self.classes is not None and self.metric not in _LABEL_METRICS:
+            view = _ProbabilityView(estimator, self.classes, X_val)
         loss, metrics, _, prediction = _eval_estimator(
             config,
-            estimator,
+            view or estimator,
             X_train,
             y_train,
             X_val,
@@ -207,27 +314,17 @@ class CaruanaSelection:
         if np.isfinite(loss):
             if self.metric in _LABEL_METRICS:
                 try:
-                    prediction = estimator.predict_proba(X_val)
+                    prediction = _probabilities(estimator, X_val, self.classes)
                 except (AttributeError, NotImplementedError):
                     logger.warning("Skipping a Caruana candidate without predict_proba.")
                     self.pending.append(None)
                     return loss, metrics
-            elif self.metric in _BINARY_METRICS:
-                prediction = np.column_stack((1 - prediction, prediction))
-            if self.classes is not None and self.metric != "log_loss":
-                # The native evaluation path has already aligned log-loss probabilities.
-                prediction = _align_class_probabilities(prediction, estimator, self.classes)
+            elif view is not None:
+                prediction = view.validation
             prediction = np.asarray(prediction, dtype=float)
             shape = (len(y_val),) if self.classes is None else (len(y_val), len(self.classes))
             if prediction.shape != shape or not np.isfinite(prediction).all():
                 prediction = None
-            elif self.classes is not None:
-                mass = prediction.sum(axis=1, keepdims=True)
-                if (prediction < 0).any() or (mass <= 0).any():
-                    prediction = None
-                elif not np.allclose(mass, 1, atol=1e-8, rtol=0):
-                    # Float32 probabilities can lose unit mass when promoted for accumulation.
-                    prediction = prediction / mass
         else:
             prediction = None
         self.pending.append(prediction)

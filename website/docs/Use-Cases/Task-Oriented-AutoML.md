@@ -689,18 +689,28 @@ FLAML uses [ensemble selection with replacement](https://doi.org/10.1145/1015330
 1. At each step, try adding each candidate and keep the addition that gives the best combined score. A candidate can be picked repeatedly. The initial group counts toward `iterations` (default 15), capped at `max_iter`. These steps reuse stored predictions and cost no additional search trials.
 1. Keep the earliest group with the best combined score. If a candidate appears three times in a group of ten, it receives a weight of 0.3. FLAML refits each distinct selected configuration once on the training data. A separately supplied validation set stays outside these fits.
 
+For probability metrics, Caruana matches each column to its class label before ranking trials. For example, if one classifier lists the classes as `[1, 0]` and another uses `[0, 1]`, the probability of class 1 comes from different columns. Caruana puts both in the same order, converts them to double precision and normalizes each row to sum to one. It uses this convention during search, selection and prediction. This matters for log loss because the penalty for a confident mistake depends on how close to zero the scoring library allows a probability to be. A separate single-model search using the learner's original precision can report a different loss for the same trial.
+
 `automl.best_estimator`, `best_config` and `best_loss` describe the individual search winner. The fitted vote supplies predictions, even if its validation loss exceeds the winner's. A vote can also contain a single model. Classification requires `predict_proba` for voting. If a search finds an individual winner but no valid candidates for voting, FLAML logs a warning and returns the winner. Use a separate test set to estimate performance on new data.
 
 **Resources.** A larger candidate limit keeps more predictions in memory. For classification, storage grows with the number of validation rows, candidates and classes. The search time budget excludes final selection and refitting. Each selected member adds prediction work at inference time.
 
 **Supported settings.** Use local sequential trials, `retrain_full=True`, a built-in split strategy and the default fold aggregation. Voting uses the full training partition for each trial, disables automatic rare-class augmentation and keeps internal training and validation rows disjoint. As with stacking, automatic feature engineering is disabled. Pass a common `sample_weight` for all learners. Custom metrics, metric constraints, `pred_time_limit`, resampling with `resampler`, Ray and Spark are unsupported.
 
-For classification with an internal uniform or stratified holdout, Caruana needs at least two rows per class. A class represented by a single row cannot appear in both training and validation without reusing that row. Collect more observations for that class or supply a separate validation set through `X_val` and `y_val` with suitable class coverage.
-
-For stratified cross-validation, Caruana requires at least `n_splits` rows per class when you use a ROC AUC metric or average precision (`ap`). This gives each validation fold examples of every class. For example, five-fold validation needs at least five rows per class. If you have fewer, reduce `n_splits` when every class has at least two rows, use `metric="log_loss"` if it fits your objective, or collect more observations for the rare class.
+**Choosing a metric and a split**
 
 - Classification supports `accuracy`, `micro_f1`, `macro_f1` and `log_loss`. Binary tasks also support `f1`, `ap`, `roc_auc` and `roc_auc_weighted`. For multiclass AUC, use `roc_auc_ovr`, `roc_auc_ovo` or their weighted variants.
-- Regression supports `r2`, `mse`, `rmse`, `mae` and `mape`.
+- Regression supports `r2`, `mse`, `rmse`, `mae` and `mape`. R² needs at least two validation rows in each fold or holdout. For smaller validation sets, reduce the number of folds or choose an error metric such as `rmse`.
+
+Caruana checks the following conditions before starting the search or opening the training log. If a check fails, `fit()` raises a `ValueError` explaining what to change.
+
+For classification, the training dataset must contain at least two classes. An internal uniform or stratified holdout needs at least two rows per class so that each class can appear on both sides without duplicating an observation. You can also supply separate validation data through `X_val` and `y_val`.
+
+ROC AUC and average precision (`ap`) require all classes in both the training and validation portions of every split. When scoring with sample weights, each class needs at least one validation row with positive weight. For stratified cross-validation, each class needs at least `n_splits` rows. For example, five folds need at least five rows per class. For time-based and grouped splits, even 20 positive examples can all fall in one month or one group. Check the actual distribution across folds. Keep time and group boundaries intact when changing the split.
+
+If you want to measure probability quality, `log_loss` can score a validation fold that lacks a class. The learner still needs suitable training data. For example, if there is only one positive example, the fold that holds it out leaves only negatives for training. Random Forest (`rf`) can fit that fold. Logistic regression (`lrl1` or `lrl2`), `sgd` and `svc` require at least two training classes per fold. Check this requirement for custom learners as well.
+
+For multiclass ROC AUC with per-row scoring weights, use a one-vs-rest metric such as `roc_auc_ovr`. The one-vs-one metrics `roc_auc_ovo` and `roc_auc_ovo_weighted` cannot score per-row weights. The word “weighted” in `roc_auc_ovo_weighted` refers to how class pairs contribute to the average.
 
 Acceleration is automatic for eligible unweighted `roc_auc`, `log_loss`, and `rmse` inputs. FLAML evaluates promising additions with the same metric used by the search, keeping the same selection rule and tie order. The ordinary scorer handles weighted validation, other supported metrics, and inputs outside the accelerated calculations' assumptions. The log-loss acceleration requires scikit-learn 1.7 or later.
 
