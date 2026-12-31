@@ -1,11 +1,10 @@
 import inspect
 import os
-import subprocess
-import sys
 import threading
 from contextlib import contextmanager
 from datetime import datetime
 from test.conftest import CatBoostClassifier
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
@@ -203,28 +202,28 @@ def test_forked_process_does_not_keep_the_memory_limit():
     assert current() == original
 
 
-@pytest.mark.skipif(not hasattr(os, "fork"), reason="needs fork")
-def test_memory_limit_allows_a_large_address_space():
-    pytest.importorskip("psutil")
-    # in its own process: if OpenBLAS can't start its threads, it interrupts the process or waits forever
-    code = """
-import mmap, os
-import numpy as np
-from flaml.automl.model import LRL2Classifier
+def test_memory_limit_is_based_on_the_address_space(monkeypatch):
+    import flaml.automl.model as model_module
 
-X = np.random.RandomState(0).rand(200, 5)
-y = (X[:, 0] > 0.5).astype(int)
-# like large libraries, this takes address space but no memory
-reserved = mmap.mmap(-1, 2**42, flags=mmap.MAP_PRIVATE | mmap.MAP_ANONYMOUS, prot=mmap.PROT_READ)
-pid = os.fork()  # OpenBLAS stops its threads for a fork and starts them again later
-if pid == 0:
-    os._exit(0)
-os.waitpid(pid, 0)
-lr = LRL2Classifier()
-lr.fit(X, y)
-assert isinstance(lr.estimator, lr.estimator_class)
-"""
-    subprocess.run([sys.executable, "-c", code], check=True, timeout=120)
+    limits = []
+
+    @contextmanager
+    def record_limit(memory_limit, time_limit):
+        limits.append(memory_limit)
+        yield
+
+    # the address space is much larger than the memory in use, like with large libraries
+    memory_info = SimpleNamespace(rss=10, vms=1000)
+    psutil = SimpleNamespace(
+        virtual_memory=lambda: SimpleNamespace(available=100),
+        Process=lambda pid: SimpleNamespace(memory_info=lambda: memory_info),
+    )
+    monkeypatch.setattr(model_module, "psutil", psutil)
+    monkeypatch.setattr(model_module, "resource", object())  # it doesn't exist on Windows
+    monkeypatch.setattr(model_module, "limit_resource", record_limit)
+    X = np.random.RandomState(0).rand(20, 2)
+    LRL2Classifier().fit(X, (X[:, 0] > 0.5).astype(int), free_mem_ratio=0.5)
+    assert limits == [1050]
 
 
 @pytest.mark.skipif(CatBoostClassifier is None, reason="catboost is not installed")
