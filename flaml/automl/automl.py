@@ -224,7 +224,11 @@ def _select_training_log_record(log_file_name, record_id, time_budget, train_bes
             duration = record.wall_clock_time
             if not np.isfinite(record.validation_loss):
                 continue
-            if best is None or not train_best or record.is_better_than(best.validation_loss, best.sample_size):
+            if (
+                best is None
+                or not train_best
+                or record.is_better_than(best.validation_loss, best.sample_size, best.metric_constraints_satisfied)
+            ):
                 best = record
     if saw_record and best is None:
         raise ValueError("No finite validation-loss record is eligible for retraining.")
@@ -1410,7 +1414,9 @@ class AutoML(BaseEstimator):
             n_jobs: An integer of the number of threads for training | default=-1.
                 Use all available resources when n_jobs == -1.
             train_best: A boolean of whether to train the best config in the
-                time budget; if false, train the last config in the budget.
+                time budget, preferring trials that satisfied the original metric
+                constraints when recorded, then lower validation loss. If false,
+                train the last config in the budget.
             train_full: A boolean of whether to train on the full data. If true,
                 eval_method and sample_size in the log file will be ignored.
             record_id: the ID of the training log record from which the model will
@@ -3725,6 +3731,11 @@ class AutoML(BaseEstimator):
                 estimator,
                 search_state.sample_size,
                 **({"training_info": training_info} if training_info is not None else {}),
+                **(
+                    {"metric_constraints_satisfied": search_state.metric_constraints_satisfied}
+                    if search_state.metric_constraints
+                    else {}
+                ),
             )
 
     def _search_sequential(self):

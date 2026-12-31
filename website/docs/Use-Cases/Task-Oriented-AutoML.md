@@ -508,7 +508,7 @@ A trial with a missing or NaN value for a constrained metric doesn't satisfy the
 The constraints are checked only on the search trials:
 
 - The model retrained on the full data (`retrain_full=True`, the default) and the stacked model (`ensemble=True`) aren't checked against them.
-- `retrain_from_log` still picks the record with the lowest validation loss.
+- With `train_best=True`, `retrain_from_log` prefers configurations that satisfied the metric constraints during the original search, then the lowest validation loss. If none did, it uses the lowest loss. Logs created before feasibility was recorded retain their original loss-only ordering. Explicit `record_id` and `train_best=False` selection are unchanged.
 - With `max_iter` < 2, no search is run, so the constraints aren't checked.
 
 A constrained metric must be reported for every trial: a trial without it, or with a NaN value, doesn't satisfy the constraint.

@@ -378,6 +378,7 @@ class SearchState:
             self.base_eci = time_used
         # prefer results that satisfy the metric constraints, then a lower loss
         feasible = bool(result) and satisfies_metric_constraints(result, self.metric_constraints)
+        self.metric_constraints_satisfied = feasible
         if (
             obj is not None
             and _is_valid_score(obj)
