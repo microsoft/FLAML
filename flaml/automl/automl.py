@@ -18,7 +18,7 @@ from typing import Callable, List, Optional, Union
 import numpy as np
 
 from flaml import tune
-from flaml.automl.ensemble import CaruanaSelection, caruana_options
+from flaml.automl.ensemble import CaruanaSelection, caruana_options, check_caruana_metric
 from flaml.automl.gpu import with_gpu_request
 from flaml.automl.logger import logger, logger_formatter
 from flaml.automl.ml import (
@@ -3169,6 +3169,8 @@ class AutoML(BaseEstimator):
                 f"metric='{metric}' only supports binary classification, but the labels have more than "
                 "two classes. Use e.g. 'roc_auc_ovr', 'roc_auc_ovo', 'micro_f1', 'macro_f1' or 'log_loss' instead."
             )
+        if voting is not None:
+            check_caruana_metric(metric, task)
         self._state.metric = metric
 
         # TODO pull this to task

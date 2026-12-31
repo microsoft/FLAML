@@ -189,6 +189,30 @@ def test_huggingface_metric_is_logged_as_its_score(tracking, monkeypatch, metric
         assert run.data.metrics["validation_loss"] == pytest.approx(loss)
 
 
+def test_caruana_logs_accuracy_under_the_metric_name(tracking, explicit_requirements):
+    X = pd.DataFrame({"value": np.arange(60.0)})
+    y = np.tile([0, 1], 30)
+    automl = AutoML(
+        ensemble="caruana",
+        metric="accuracy",
+        estimator_list=["rf"],
+        max_iter=2,
+        n_jobs=1,
+        verbose=0,
+        eval_method="holdout",
+        log_type="all",
+    )
+    with mlflow.start_run() as parent:
+        automl.fit(X, y)
+
+    runs = tracking.search_runs([parent.info.experiment_id], f"tags.mlflow.parentRunId = '{parent.info.run_id}'")
+    assert len(runs) == 2
+    for run in runs:
+        metrics = run.data.metrics
+        assert metrics["accuracy"] == pytest.approx(1 - metrics["validation_loss"])
+        assert "1-accuracy" not in metrics
+
+
 def test_each_trial_artifact_retains_its_own_model_and_pruned_requirements(
     tracking, explicit_requirements, monkeypatch
 ):

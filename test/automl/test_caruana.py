@@ -311,6 +311,20 @@ def test_incompatible_settings(options, message):
         AutoML(ensemble="caruana", max_iter=5, estimator_list=["rf"], verbose=0).fit(X, y, **options)
 
 
+def test_rejected_caruana_metric_preserves_training_log(tmp_path):
+    X, y = load_iris(return_X_y=True)
+    log_path = tmp_path / "training.log"
+    automl = AutoML(ensemble="caruana", max_iter=2, estimator_list=["rf"], n_jobs=1, verbose=0)
+    automl.fit(X, y, metric="accuracy", log_file_name=str(log_path))
+    original_log = log_path.read_bytes()
+    assert original_log
+
+    with pytest.raises(ValueError, match="Caruana voting requires a built-in metric"):
+        automl.fit(X, y, metric="mae", log_file_name=str(log_path))
+
+    assert log_path.read_bytes() == original_log
+
+
 @pytest.mark.parametrize("metric,n_classes", [("log_loss", 4), ("roc_auc", 2), ("rmse", 0)])
 @pytest.mark.parametrize("n_trials", [18, 68])
 def test_accelerated_selection_matches_native_scoring(metric, n_classes, n_trials):

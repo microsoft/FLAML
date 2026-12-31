@@ -138,6 +138,20 @@ class _Regressor(_Vote, VotingRegressor):
     pass
 
 
+def check_caruana_metric(metric, task):
+    """Reject metrics that cannot score a vote from the stored predictions."""
+    if task.is_classification():
+        supported = _LABEL_METRICS | {"log_loss"}
+        if task.is_binary():
+            supported |= _BINARY_METRICS
+        else:
+            supported |= {"roc_auc_ovr", "roc_auc_ovo", "roc_auc_ovo_weighted", "roc_auc_ovr_weighted"}
+    else:
+        supported = {"r2", "mse", "rmse", "mae", "mape"}
+    if not isinstance(metric, str) or metric not in supported:
+        raise ValueError(f"Caruana voting requires a built-in metric for the task. Choose from {sorted(supported)}.")
+
+
 class CaruanaSelection:
     """Collect a bounded trial library through FLAML's local validation metric callback."""
 
@@ -148,20 +162,7 @@ class CaruanaSelection:
         self.iterations = iterations
         self.max_candidates = max_candidates
         self.n_folds = state.kf.get_n_splits() if state.kf is not None else 1
-        self.classes = None
-        if self.task.is_classification():
-            self.classes = np.unique(state.y_train_all)
-            supported = _LABEL_METRICS | {"log_loss"}
-            if self.task.is_binary():
-                supported |= _BINARY_METRICS
-            else:
-                supported |= {"roc_auc_ovr", "roc_auc_ovo", "roc_auc_ovo_weighted", "roc_auc_ovr_weighted"}
-        else:
-            supported = {"r2", "mse", "rmse", "mae", "mape"}
-        if not isinstance(self.metric, str) or self.metric not in supported:
-            raise ValueError(
-                f"Caruana voting requires a built-in metric for the task. Choose from {sorted(supported)}."
-            )
+        self.classes = np.unique(state.y_train_all) if self.task.is_classification() else None
         self.folds = []
         self.pending = []
         self.candidates = []
