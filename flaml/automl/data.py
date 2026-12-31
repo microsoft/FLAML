@@ -973,7 +973,6 @@ class DataTransformer:
                         X[column].nunique() == 1 or X[column].nunique(dropna=True) == n - X[column].isnull().sum()
                     ):
                         X = X.drop(columns=column)
-                        drop = True
                     elif X[column].dtype.name == "category":
                         if preserve_features:
                             X[column] = X[column].cat.remove_unused_categories()
@@ -989,7 +988,6 @@ class DataTransformer:
                         cat_columns.append(column)
                 elif not preserve_features and X[column].nunique(dropna=True) < 2:
                     X = X.drop(columns=column)
-                    drop = True
                 else:  # datetime or numeric
                     if is_datetime64_any_dtype is not None and is_datetime64_any_dtype(X[column]):
                         tmp_dt = X[column].dt
@@ -1038,15 +1036,10 @@ class DataTransformer:
                     self._ordinal_encoder.categories_ = categories
             if num_columns:
                 X_num = X[num_columns]
-                try:
-                    is_int_cols = np.issubdtype(X_num.columns.dtype, np.integer)
-                except TypeError:
-                    is_int_cols = False
-                if is_int_cols and (drop or min(X_num.columns) != 0 or max(X_num.columns) != X_num.shape[1] - 1):
+                # ColumnTransformer selects integer columns by position, so the labels must match the positions.
+                drop = X_num.columns.inferred_type == "integer"
+                if drop:
                     X_num.columns = range(X_num.shape[1])
-                    drop = True
-                else:
-                    drop = False
                 from sklearn.compose import ColumnTransformer
                 from sklearn.impute import SimpleImputer
 
