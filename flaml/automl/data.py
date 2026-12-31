@@ -871,6 +871,21 @@ def _is_regular_grid(dates, freq):
     return grid.equals(dates)
 
 
+def _timedelta_to_seconds(X: DataFrame, skip=()) -> DataFrame:
+    """Replace the timedelta columns of a dataframe with their length in seconds, except those in skip."""
+    seconds = {
+        i: X.iloc[:, i].dt.total_seconds()
+        for i, dtype in enumerate(X.dtypes)
+        if dtype.kind == "m" and X.columns[i] not in skip
+    }
+    if not seconds:
+        return X
+    columns = X.columns
+    X = pd.concat([seconds.get(i, X.iloc[:, i]) for i in range(X.shape[1])], axis=1)
+    X.columns = columns
+    return X
+
+
 class DataTransformer:
     """Transform input training data."""
 
@@ -939,6 +954,7 @@ class DataTransformer:
                 X = X.rename(columns=self._column_mapping)
             else:
                 X = X.copy()
+            X = _timedelta_to_seconds(X)
             n = X.shape[0]
             cat_columns, num_columns, datetime_columns = [], [], []
             drop = False
@@ -1101,6 +1117,8 @@ class DataTransformer:
             # pandas < 3.1 rejects na_value=np.nan for all-integer frames, even with nothing missing.
             X = X.to_numpy(na_value=np.nan) if X.isna().any(axis=None) else X.to_numpy()
         elif isinstance(X, DataFrame):
+            # a column that was a category in training has timedelta categories
+            X = _timedelta_to_seconds(X, skip=self._cat_columns)
             cat_columns, num_columns, datetime_columns = (
                 self._cat_columns,
                 self._num_columns,
