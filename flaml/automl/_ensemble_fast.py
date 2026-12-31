@@ -6,7 +6,7 @@
 from hashlib import blake2b
 
 import numpy as np
-from packaging.version import Version
+from numpy.lib import NumpyVersion
 from sklearn import __version__ as sklearn_version
 
 _FLOAT = np.finfo(float)
@@ -187,9 +187,13 @@ def candidate_screen(predictions, metric, folds, classes, iterations):
     """Return a shortlist function, or use ordinary metric calls."""
     if metric not in {"roc_auc", "log_loss", "rmse"}:
         return None
-    if metric == "log_loss" and Version(sklearn_version) < Version("1.7"):
+    if metric == "log_loss":
         # Earlier scikit-learn versions use other clipping and normalization rules.
-        return None
+        try:
+            if NumpyVersion(sklearn_version) < "1.7.0":
+                return None
+        except ValueError:
+            return None
     if metric == "rmse":
         if classes is not None:
             return None
