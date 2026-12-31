@@ -271,6 +271,23 @@ class TestLoadOpenmlDataset:
 # ---------- DataTransformer ----------
 
 
+@pytest.mark.parametrize(
+    "columns", [[0, 1], [1, 0], [2, 0, 1], [7, 3], [1, -1, 0], pd.Index([1, 0], dtype="Int64"), [1, 0, "text"]]
+)
+def test_numeric_values_stay_with_integer_column_labels(columns):
+    X = pd.DataFrame({i: [10.0 * i, np.nan, 10.0 * i + 2] for i in columns if i != "text"})
+    expected = X.fillna(X.median())
+    X["text"] = ["a", "b", "a"]
+    X = X[list(columns)]
+    X.columns = columns
+    transformer = DataTransformer()
+    train, _ = transformer.fit_transform(X, np.arange(3), "regression")
+    test = transformer.transform(X.iloc[[1, 2], ::-1])
+    for column in expected:
+        np.testing.assert_array_equal(train[column], expected[column])
+        np.testing.assert_array_equal(test[column], expected[column].iloc[[1, 2]])
+
+
 class TestDataTransformer:
     def test_fit_transform_with_datetime_column(self):
         """Cover datetime expansion (lines 321-340, 344-345 for ts_forecast)."""
