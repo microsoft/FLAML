@@ -1799,6 +1799,36 @@ class TestTSSKLearn:
 # ===================================================================
 
 
+def test_lag_features_keep_regressors_named_like_target_lags():
+    from flaml.automl.time_series.sklearn import make_lag_features
+
+    X = pd.DataFrame({"lag_y": [10, 20, 30, 40], "_lag_y": [5, 6, 7, 8]})
+    y = pd.Series([1, 2, 3, 4], name="y")
+    result = make_lag_features(X, y, lags=2)
+
+    assert result.columns.is_unique
+    np.testing.assert_array_equal(result, [[30, 7, 2, 20, 6, 1], [40, 8, 3, 30, 7, 2]])
+
+
+def test_wrapper_keeps_lag_layout_for_saved_models():
+    from sklearn.linear_model import LinearRegression
+
+    from flaml.automl.time_series.sklearn import SklearnWrapper
+
+    X = pd.DataFrame({"lag_y": [1, 4, 2, 3, 7, 6]})
+    y = (2 * X["lag_y"]).rename("y")
+    future = pd.DataFrame({"lag_y": [9, 1]})
+    model = SklearnWrapper(LinearRegression, horizon=1, lags=1).fit(X, y)
+    np.testing.assert_allclose(model.predict(future), [18, 2])
+
+    # An older model saw only the shifted target because it overwrote lag_y.
+    legacy = SklearnWrapper(LinearRegression, horizon=1, lags=1).fit(X.iloc[:, :0], y)
+    expected = legacy.predict(future.iloc[:, :0])
+    legacy._X = X
+    del legacy._lag_name
+    pd.testing.assert_series_equal(legacy.predict(future), expected)
+
+
 class TestMakeLagFeatures:
     def test_basic(self):
         from flaml.automl.time_series.sklearn import make_lag_features
