@@ -16,6 +16,24 @@ def append_trial(writer, n_estimators):
     writer.append(1, None, 0.1, 0.1, 1.0 / n_estimators, {"n_estimators": n_estimators}, "rf", 100)
 
 
+def test_log_lookup_is_independent_of_iteration(tmp_path):
+    filename = tmp_path / "lookup.log"
+    with training_log_writer(filename) as writer:
+        append_trial(writer, 4)
+        writer.checkpoint()
+        append_trial(writer, 8)
+
+    with training_log_reader(filename) as reader:
+        records = reader.records()
+        assert next(records).record_id == 0
+        assert reader.get_record(1).config == {"n_estimators": 8}
+        assert reader.get_record(0).config == {"n_estimators": 4}
+        with pytest.raises(ValueError, match="Cannot find record"):
+            reader.get_record(99)
+        assert [r.record_id for r in records] == [1]
+        assert reader.get_record(0).record_id == 0
+
+
 def test_training_log_preserves_array_types_without_converting_lists(tmp_path):
     filename = tmp_path / "arrays.log"
     arrays = [np.arange(12, dtype=">i4").reshape(3, 4)[:, ::2], np.empty((0, 2)), np.array(3, dtype=np.int8)]

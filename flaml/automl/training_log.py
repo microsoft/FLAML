@@ -295,7 +295,8 @@ class TrainingLogReader:
     def records(self):
         if self.file is None:
             raise OSError("Call open() before reading log file.")
-        for line in self.file:
+        # Iterating over the file itself would disable tell(), which get_record() needs.
+        for line in iter(self.file.readline, ""):
             data = _restore_record_types(json.loads(line))
             if len(data) == 1:
                 # Skip checkpoints.
@@ -310,9 +311,14 @@ class TrainingLogReader:
     def get_record(self, record_id) -> TrainingLogRecord:
         if self.file is None:
             raise OSError("Call open() before reading log file.")
-        for rec in self.records():
-            if rec.record_id == record_id:
-                return rec
+        position = self.file.tell()
+        self.file.seek(0)
+        try:
+            for rec in self.records():
+                if rec.record_id == record_id:
+                    return rec
+        finally:
+            self.file.seek(position)
         raise ValueError(f"Cannot find record with id {record_id}.")
 
 
