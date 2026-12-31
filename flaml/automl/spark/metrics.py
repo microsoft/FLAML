@@ -5,10 +5,11 @@ import numpy as np
 from pyspark.ml.evaluation import (
     BinaryClassificationEvaluator,
     MulticlassClassificationEvaluator,
-    MultilabelClassificationEvaluator,
     RankingEvaluator,
     RegressionEvaluator,
 )
+from sklearn.metrics import f1_score
+from sklearn.preprocessing import MultiLabelBinarizer
 
 from flaml.automl.spark import F, T, _spark_ansi_guard, psDataFrame, psSeries, sparkDataFrame
 
@@ -36,6 +37,18 @@ def _compute_label_from_probability(df, probability_col, prediction_col):
     # Create a new column 'prediction' based on the maximum probability value
     df = df.withColumn(prediction_col, max_index_expr.cast("double"))
     return df
+
+
+def _f1_score(df, label_col, prediction_col, average, weight_col=None):
+    """The F1 score of scikit-learn, computed from the weight of each distinct (label, prediction) pair."""
+    weight = F.count(F.lit(1)) if weight_col is None else F.sum(weight_col)
+    pairs = df.groupBy(label_col, prediction_col).agg(weight.alias("weight")).toPandas()
+    y_true, y_pred = pairs[label_col], pairs[prediction_col]
+    if isinstance(df.schema[label_col].dataType, T.ArrayType):
+        # multilabel
+        binarizer = MultiLabelBinarizer().fit([*y_true, *y_pred])
+        y_true, y_pred = binarizer.transform(y_true), binarizer.transform(y_pred)
+    return f1_score(y_true, y_pred, sample_weight=pairs["weight"], average=average)
 
 
 def string_to_array(s):
@@ -167,20 +180,9 @@ def spark_metric_loss_score(
             predictionCol=prediction_col,
             **kwargs,
         )
-    elif metric_name == "micro_f1":
-        evaluator = MultilabelClassificationEvaluator(
-            metricName="microF1Measure",
-            labelCol=label_col,
-            predictionCol=prediction_col,
-            **kwargs,
-        )
-    elif metric_name == "macro_f1":
-        evaluator = MultilabelClassificationEvaluator(
-            metricName="f1MeasureByLabel",
-            labelCol=label_col,
-            predictionCol=prediction_col,
-            **kwargs,
-        )
+    elif metric_name in ("micro_f1", "macro_f1"):
+        average = metric_name[: -len("_f1")]
+        return 1 - _f1_score(df, label_col, prediction_col, average, kwargs.get("weightCol"))
     elif metric_name == "ap":
         evaluator = RankingEvaluator(
             metricName="meanAveragePrecision",

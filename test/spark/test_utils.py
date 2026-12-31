@@ -914,7 +914,8 @@ def test_spark_metric_loss_score():
         dataset["label"],
     )
     print("macro_f1: ", metric)
-    assert str(metric)[:5] == "0.111"
+    # the mean of 8/9, 2/3 and 1/2, the F1 scores of the three labels
+    assert str(metric)[:5] == "0.314"
 
     scoreAndLabels = [
         (
@@ -936,6 +937,28 @@ def test_spark_metric_loss_score():
     assert str(metric)[:5] == "0.644"
     # test ndcg
     # ndcg is tested in synapseML rank tests, so we don't need to test it here
+
+
+@pytest.mark.parametrize("weighted", [False, True])
+@pytest.mark.parametrize("metric_name", ["micro_f1", "macro_f1"])
+def test_spark_f1_of_predicted_classes(metric_name, weighted):
+    """The predictions of a Spark classifier are a column of numbers, not of arrays."""
+    # class 3 is never predicted, class 4 is only predicted
+    data = pd.DataFrame(
+        {
+            "prediction": [0.0, 0.0, 1.0, 1.0, 2.0, 2.0, 2.0, 0.0, 4.0],
+            "label": [0.0, 0.0, 0.0, 1.0, 1.0, 2.0, 2.0, 3.0, 3.0],
+            "weight": [1.0, 2.0, 0.5, 3.0, 1.0, 4.0, 0.0, 2.5, 1.5],
+        }
+    )
+    dataset = to_pandas_on_spark(SparkSession.builder.getOrCreate().createDataFrame(data))
+    loss = spark_metric_loss_score(
+        metric_name, dataset["prediction"], dataset["label"], dataset["weight"] if weighted else None
+    )
+    expected = sklearn_metric_loss_score(
+        metric_name, data["prediction"], data["label"], sample_weight=data["weight"] if weighted else None
+    )
+    assert loss == pytest.approx(expected)
 
 
 if __name__ == "__main__":
