@@ -1,9 +1,81 @@
 """Test to ensure correct label overlap handling for classification tasks"""
 import numpy as np
 import pandas as pd
+import pytest
 from sklearn.datasets import load_iris, make_classification
 
 from flaml import AutoML
+
+
+@pytest.mark.parametrize("as_frame", [False, True])
+@pytest.mark.parametrize("split_type", ["stratified", "uniform"])
+def test_strict_holdout_augments_only_training_rows(as_frame, split_type):
+    # Each feature vector identifies a distinct original observation.
+    X = np.random.default_rng(42).normal(size=(100, 4))
+    y = np.array([0] * 95 + [1] * 5)
+    if as_frame:
+        X, y = pd.DataFrame(X), pd.Series(y)
+
+    automl = AutoML()
+    automl.fit(
+        X,
+        y,
+        task="classification",
+        estimator_list=["kneighbor"],
+        metric="roc_auc",
+        eval_method="holdout",
+        split_type=split_type,
+        split_ratio=0.2,
+        allow_label_overlap=False,
+        auto_augment=True,
+        keep_search_state=True,
+        retrain_full=False,
+        max_iter=2,
+        n_jobs=1,
+        verbose=0,
+    )
+    state = automl._state
+    train = set(map(tuple, np.asarray(state.X_train)))
+    val = set(map(tuple, np.asarray(state.X_val)))
+    assert train.isdisjoint(val)
+    assert len(train | val) == len(X)
+    assert len(val) == len(state.y_val)
+    if split_type == "stratified":
+        assert len(val) == 20
+        assert np.sum(state.y_val == 1) == 1
+
+    # The learner should still receive extra copies of rare training rows.
+    fitted = automl.model.estimator
+    assert fitted.n_samples_fit_ > len(train)
+    assert set(map(tuple, fitted._fit_X)) == train
+
+
+@pytest.mark.parametrize("minority_count", [1, 2])
+def test_strict_holdout_small_classes(minority_count):
+    # A one-row holdout cannot be stratified before augmentation.
+    X = np.arange(20).reshape(10, 2)
+    y = np.array([0] * (10 - minority_count) + [1] * minority_count)
+    automl = AutoML()
+    automl.fit(
+        X,
+        y,
+        task="classification",
+        estimator_list=["kneighbor"],
+        eval_method="holdout",
+        split_type="stratified",
+        split_ratio=0.1,
+        allow_label_overlap=False,
+        keep_search_state=True,
+        retrain_full=False,
+        max_iter=2,
+        n_jobs=1,
+        verbose=0,
+    )
+    state = automl._state
+    assert set(state.y_train) == set(state.y_val) == {0, 1}
+    overlap = set(map(tuple, np.asarray(state.X_train))) & set(map(tuple, np.asarray(state.X_val)))
+    # Only a singleton must be shared to keep both labels present.
+    assert len(overlap) == (1 if minority_count == 1 else 0)
 
 
 def test_allow_label_overlap_true():

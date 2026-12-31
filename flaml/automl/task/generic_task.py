@@ -41,14 +41,17 @@ except ImportError:
 logger = logging.getLogger(__name__)
 
 
+_RARE_CLASS_THRESHOLD = 20
+
+
 def _augment_rare_classes(X, y, data_is_df):
     if isinstance(X, (psDataFrame, psSeries)):
         label_set, counts = unique_pandas_on_spark(y)
         set_option("compute.ops_on_diff_frames", True)
     else:
         label_set, counts = np.unique(y, return_counts=True)
-    rare_threshold = 20
-    for label, rare_count in zip(label_set[counts < rare_threshold].tolist(), counts[counts < rare_threshold]):
+    rare = counts < _RARE_CLASS_THRESHOLD
+    for label, rare_count in zip(label_set[rare].tolist(), counts[rare]):
         count = rare_count
         rare_index = y == label
         if isinstance(X, (psDataFrame, psSeries)):
@@ -58,7 +61,7 @@ def _augment_rare_classes(X, y, data_is_df):
             rare_index = np.asarray(rare_index, dtype=bool)
             rows = X.iloc[rare_index] if data_is_df else X[rare_index, :]
             labels = y.iloc[rare_index] if isinstance(y, pd.Series) else y[rare_index]
-        while count < rare_threshold:
+        while count < _RARE_CLASS_THRESHOLD:
             X = concat(X, rows)
             if isinstance(y, (pd.Series, psSeries)):
                 y = concat(y, labels)
@@ -918,6 +921,8 @@ class GenericTask(Task):
             and not self.is_token_classification()
         )
         disjoint_autofe = getattr(self, "_autofe_enabled", False) and self.is_classification()
+        augment_training_only = False
+        stratify_holdout = split_type == "stratified"
         if disjoint_autofe:
             if X_val is None and not replay_explicit_validation:
                 _, counts = np.unique(y_train_all, return_counts=True)
@@ -936,6 +941,21 @@ class GenericTask(Task):
                 )
             ):
                 self._resampler = _TrainingPartitionAugmenter()
+        elif (
+            can_augment
+            and not allow_label_overlap
+            and eval_method == "holdout"
+            and X_val is None
+            and not replay_explicit_validation
+            and not is_spark_dataframe
+        ):
+            # Split original observations before duplicating rare rows (issue #1823).
+            _, counts = np.unique(y_train_all, return_counts=True)
+            augment_training_only = np.any(counts < _RARE_CLASS_THRESHOLD)
+            if augment_training_only and stratify_holdout:
+                # When stratification is impossible, let the missing-label logic restore coverage.
+                n_val = int(np.ceil(len(y_train_all) * split_ratio))
+                stratify_holdout = counts.min() > 1 and min(n_val, len(y_train_all) - n_val) >= len(counts)
         elif can_augment:
             X_train_all, y_train_all = _augment_rare_classes(X_train_all, y_train_all, data_is_df)
         state.sample_weight_all = sample_weight_full
@@ -1048,7 +1068,7 @@ class GenericTask(Task):
                     allow_label_overlap = False
                 # for classification, make sure the labels are complete in both
                 # training and validation data
-                stratify = y_train_all if split_type == "stratified" else None
+                stratify = y_train_all if stratify_holdout else None
                 X_train, X_val, y_train, y_val = self._train_test_split(
                     state, X_train_all, y_train_all, split_ratio=split_ratio, stratify=stratify
                 )
@@ -1101,6 +1121,8 @@ class GenericTask(Task):
                     state, X_train_all, y_train_all, split_ratio=split_ratio
                 )
         self._autofe_classes = set(np.unique(y_train_all)) if disjoint_autofe else None
+        if augment_training_only:
+            self._resampler = _TrainingPartitionAugmenter()
         self._resampler_classes = None
         if self.is_classification() and getattr(self, "_resampler", None) is not None:
             if self._autofe_classes is not None:
