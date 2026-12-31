@@ -1942,6 +1942,71 @@ class TestSklearnWrapper:
         wrapper = SklearnWrapper(LinearRegression, horizon=3, lags=2)
         wrapper.fit(X, y)
 
+    @pytest.mark.skipif(not _can_import("sklearn"), reason="sklearn not installed")
+    @pytest.mark.parametrize("pca_features", [False, True])
+    def test_every_step_uses_its_own_regressors(self, pca_features):
+        from sklearn.linear_model import LinearRegression
+
+        from flaml.automl.time_series.sklearn import SklearnWrapper
+
+        # The target depends only on the regressors of the same row, so no lag can predict it.
+        rng = np.random.default_rng(0)
+        X = pd.DataFrame({"a": rng.normal(size=68), "b": rng.integers(0, 5, 68)})
+        y = (2 * X["a"] - 3 * X["b"]).rename("target")
+        wrapper = SklearnWrapper(LinearRegression, horizon=3, lags=2, pca_features=pca_features)
+        wrapper.fit(X[:60], y[:60])
+        # 8 rows: two full blocks of 3 steps and a shorter one
+        preds = wrapper.predict(X[60:])
+        pd.testing.assert_index_equal(preds.index, y[60:].index)
+        np.testing.assert_allclose(preds, y[60:], atol=0.02)
+
+    @pytest.mark.skipif(not _can_import("sklearn"), reason="sklearn not installed")
+    def test_saved_model_without_target_regressors(self):
+        from sklearn.linear_model import LinearRegression
+
+        from flaml.automl.time_series.sklearn import SklearnWrapper, make_lag_features
+
+        rng = np.random.default_rng(0)
+        X = pd.DataFrame({"feat": rng.normal(size=60)})
+        y = (2 * X["feat"]).rename("target")
+        wrapper = SklearnWrapper(LinearRegression, horizon=3, lags=2).fit(X, y)
+        # Older versions fit every step on the lag features alone and saved no marker.
+        features = make_lag_features(X, y, 2)
+        for i, model in enumerate(wrapper.models):
+            model.fit(features[: len(X) - i - 2], y[i + 2 :])
+        del wrapper._target_regressors
+
+        future = pd.DataFrame({"feat": rng.normal(size=3)})
+        first = make_lag_features(pd.concat([X[-2:], future[:1]]), pd.Series([*y[-2:], None], name="target"), 2)
+        expected = [model.predict(first)[0] for model in wrapper.models]
+        np.testing.assert_allclose(wrapper.predict(future), expected)
+
+    @pytest.mark.skipif(not _can_import("lightgbm"), reason="lightgbm not installed")
+    def test_automl_forecast_follows_known_future_regressor(self):
+        import pickle
+
+        from flaml import AutoML
+
+        rng = np.random.default_rng(0)
+        promo = rng.integers(0, 2, 207).astype(float)
+        df = pd.DataFrame({"ds": pd.date_range("2020-01-01", periods=207), "promo": promo})
+        df["y"] = 10 + 100 * promo + rng.normal(size=207)
+        automl = AutoML()
+        automl.fit(
+            dataframe=df[:200],
+            label="y",
+            task="ts_forecast",
+            period=7,
+            estimator_list=["lgbm"],
+            max_iter=5,
+            verbose=0,
+        )
+        future = df.loc[200:, ["ds", "promo"]]
+        flipped = future.assign(promo=1 - future["promo"])
+        for model in (automl, pickle.loads(pickle.dumps(automl))):
+            effect = (model.predict(future) - model.predict(flipped)) * np.where(future["promo"] == 1, 1, -1)
+            assert (effect > 50).all(), effect.tolist()
+
 
 # ===================================================================
 # tft.py tests

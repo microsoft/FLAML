@@ -11,6 +11,7 @@ except ImportError:
     pd.Series = None
     DataFrame = Series = None
 
+import numpy as np
 from sklearn.decomposition import PCA
 from sklearn.preprocessing import StandardScaler
 
@@ -59,17 +60,29 @@ def make_lag_features(X: pd.DataFrame, y: pd.Series, lags: int):
     return X_out
 
 
+def _add_target_regressors(features, X: pd.DataFrame):
+    """Append the regressors X of the forecast rows to the lag features (a DataFrame, or an array after PCA)."""
+    if isinstance(features, pd.DataFrame):
+        X = X.set_axis([f"{c}_target" for c in X.columns], axis=1)
+        return pd.concat([features.reset_index(drop=True), X.reset_index(drop=True)], axis=1)
+    return np.hstack([features, X.to_numpy(dtype=float)])
+
+
 class SklearnWrapper:
     """Wrapper class for using sklearn-based models for time series forecasting.
 
     This wrapper automatically handles the transformation of time series data into
     a supervised learning format by creating lagged features. It trains separate
-    models for each step in the forecast horizon.
+    models for each step in the forecast horizon. Each model also uses the regressors
+    of the step it forecasts, which are known in advance.
 
     Users typically don't interact with this class directly - it's used internally
     by FLAML when sklearn-based estimators (lgbm, rf, xgboost, etc.) are selected
     for time series forecasting tasks.
     """
+
+    # Models saved by older versions were fit without the regressors of the forecast step.
+    _target_regressors = False
 
     def __init__(
         self,
@@ -96,6 +109,7 @@ class SklearnWrapper:
             kwargs.pop("is_retrain")
         self._X = X
         self._y = y
+        self._target_regressors = True
 
         fit_params = {**self.fit_params, **kwargs}
         X_feat = make_lag_features(X, y, self.lags)
@@ -108,12 +122,15 @@ class SklearnWrapper:
 
         for i, model in enumerate(self.models):
             offset = i + self.lags
+            X_step = X_trans[: max(len(X) - offset, 0)]
+            if i > 0:  # the lag features already hold the regressors of the first step
+                X_step = _add_target_regressors(X_step, X.iloc[offset:])
             if len(X) - offset > 2:
                 # series with length 2 will meet All features are either constant or ignored.
                 # TODO: see why the non-constant features are ignored. Selector?
-                model.fit(X_trans[: len(X) - offset], y[offset:], **fit_params)
+                model.fit(X_step, y[offset:], **fit_params)
             elif len(X) > offset and "catboost" not in str(model).lower():
-                model.fit(X_trans[: len(X) - offset], y[offset:], **fit_params)
+                model.fit(X_step, y[offset:], **fit_params)
             else:
                 print("[INFO]: Length of data should longer than period + lags.")
         return self
@@ -137,7 +154,12 @@ class SklearnWrapper:
             if self.pca_features:
                 features = self.pca.transform(self.norm.transform(features))
 
-            block = [model.predict(features)[0] for model in self.models]
+            block = []
+            for i, model in enumerate(self.models[: len(X) - start]):
+                step_features = features
+                if i > 0 and self._target_regressors:
+                    step_features = _add_target_regressors(features, X.iloc[start + i : start + i + 1])
+                block.append(model.predict(step_features)[0])
             predictions.extend(block)
             history = (history + block)[-self.lags :]
 
