@@ -3130,6 +3130,19 @@ class AutoML(BaseEstimator):
         self._min_sample_size_input = min_sample_size
         self._explicit_validation = X_val is not None
         self._n_splits = n_splits
+        if (
+            voting is not None
+            and task.is_classification()
+            and eval_method == "holdout"
+            and self._state.X_val is None
+            and self._split_type in ("uniform", "stratified")
+        ):
+            _, counts = np.unique(self._y_train_all, return_counts=True)
+            if np.any(counts < 2):
+                raise ValueError(
+                    "Caruana voting requires at least two rows per class for disjoint internal holdout "
+                    "partitions. Provide separate validation data or more observations for the rare class."
+                )
         self._prepare_data(eval_method, split_ratio, n_splits)
         if voting is not None and self._state.estimator_weights:
             raise ValueError("Caruana voting requires common sample_weight across learners.")

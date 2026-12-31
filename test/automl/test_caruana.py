@@ -105,6 +105,56 @@ def test_label_only_learner_falls_back_to_search_winner(monkeypatch):
     assert model.predict(X).shape == y.shape
 
 
+@pytest.mark.parametrize("split_type", ["uniform", "stratified"])
+def test_internal_caruana_holdout_rejects_singleton_class(split_type):
+    features = np.arange(82).reshape(41, 2)
+    labels = np.r_[np.tile([0, 1], 20), 2]
+    with pytest.raises(ValueError, match="Caruana voting requires at least two rows per class"):
+        AutoML().fit(
+            features,
+            labels,
+            task="classification",
+            metric="log_loss",
+            ensemble="caruana",
+            split_type=split_type,
+            eval_method="holdout",
+            estimator_list=["rf"],
+            max_iter=3,
+            n_jobs=1,
+            verbose=0,
+        )
+
+
+@pytest.mark.parametrize("ensemble", [False, "caruana"])
+def test_singleton_class_with_existing_single_model_or_explicit_validation(ensemble):
+    features = np.arange(82).reshape(41, 2)
+    labels = np.r_[np.tile([0, 1], 20), 2]
+    validation = {}
+    if ensemble == "caruana":
+        validation = {"X_val": np.arange(100, 136).reshape(18, 2), "y_val": np.tile([0, 1, 2], 6)}
+    automl = AutoML()
+    automl.fit(
+        features,
+        labels,
+        task="classification",
+        metric="log_loss",
+        ensemble=ensemble,
+        split_type="uniform",
+        eval_method="holdout",
+        estimator_list=["rf"],
+        max_iter=3,
+        n_jobs=1,
+        verbose=0,
+        auto_augment=False,
+        **validation,
+    )
+    assert automl.modelcount == 3
+    if ensemble == "caruana":
+        assert np.isfinite(automl.model.validation_loss_)
+    else:
+        assert isinstance(automl.model, RandomForestEstimator)
+
+
 def test_reversed_probability_columns(monkeypatch):
     original = RandomForestEstimator.predict_proba
     monkeypatch.setattr(RandomForestEstimator, "classes_", property(lambda self: self.model.classes_[::-1]))

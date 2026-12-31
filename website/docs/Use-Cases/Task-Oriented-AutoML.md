@@ -695,6 +695,8 @@ FLAML uses [ensemble selection with replacement](https://doi.org/10.1145/1015330
 
 **Supported settings.** Use local sequential trials, `retrain_full=True`, a built-in split strategy and the default fold aggregation. Voting uses the full training partition for each trial, disables automatic rare-class augmentation and keeps internal training and validation rows disjoint. As with stacking, automatic feature engineering is disabled. Pass a common `sample_weight` for all learners. Custom metrics, metric constraints, `pred_time_limit`, resampling with `resampler`, Ray and Spark are unsupported.
 
+For classification with an internal uniform or stratified holdout, Caruana needs at least two rows per class. A class represented by a single row cannot appear in both training and validation without reusing that row. Collect more observations for that class or supply a separate validation set through `X_val` and `y_val` with suitable class coverage.
+
 - Classification supports `accuracy`, `micro_f1`, `macro_f1` and `log_loss`. Binary tasks also support `f1`, `ap`, `roc_auc` and `roc_auc_weighted`. For multiclass AUC, use `roc_auc_ovr`, `roc_auc_ovo` or their weighted variants.
 - Regression supports `r2`, `mse`, `rmse`, `mae` and `mape`.
 
