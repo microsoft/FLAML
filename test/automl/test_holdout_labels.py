@@ -148,10 +148,10 @@ def test_public_probabilities_with_complete_class_set(monkeypatch, input_mode, r
     retrained_sizes = []
     original = AutoMLState._train_with_config
 
-    def recording(self, estimator, config, sample_size=None, is_retrain=False):
+    def recording(self, estimator, config, sample_size=None, is_retrain=False, **kwargs):
         if is_retrain:
             retrained_sizes.append(sample_size)
-        return original(self, estimator, config, sample_size, is_retrain)
+        return original(self, estimator, config, sample_size, is_retrain, **kwargs)
 
     monkeypatch.setattr(AutoMLState, "_train_with_config", recording)
     automl = AutoML()

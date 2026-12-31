@@ -451,15 +451,13 @@ class AutoMLState:
                     else self.groups[:sample_size]
                 )
         else:
-            sampled_X_train = self.X_train_all
-            sampled_y_train = self.y_train_all
-            if (
-                "sample_weight" in self.fit_kwargs
-            ):  # NOTE: _prepare_sample_train_data is before kwargs is updated to fit_kwargs_by_estimator
-                sampled_weight = self.sample_weight_all
-            if self.groups is not None:
-                groups = self.groups_all
+            return self._full_train_data()
         return sampled_X_train, sampled_y_train, sampled_weight, groups
+
+    def _full_train_data(self):
+        weight = self.sample_weight_all if "sample_weight" in self.fit_kwargs else None
+        groups = self.groups_all if self.groups is not None else None
+        return self.X_train_all, self.y_train_all, weight, groups
 
     # {estimator name: (training, full, validation) sample_weight} for the weights in fit_kwargs_by_estimator,
     # shuffled and split like the data
@@ -588,6 +586,8 @@ class AutoMLState:
         config_w_resource: dict,
         sample_size: Optional[int] = None,
         is_retrain: bool = False,
+        *,
+        train_full: bool = False,
     ):
         if sample_size is None:
             sample_size = config_w_resource.get("FLAML_sample_size", self.data_size_full)
@@ -597,15 +597,17 @@ class AutoMLState:
             estimator
         ).copy()  # NOTE: _train_with_config is after kwargs is updated to fit_kwargs_by_estimator
         sampling_state = self.with_estimator_weight(estimator)
-        if isinstance(self.X_train_all, TimeSeriesDataset) and sample_size > self.data_size[0]:
-            sampling_state = copy.copy(self)
-            sampling_state.X_train = self.X_train_all
-        (
-            sampled_X_train,
-            sampled_y_train,
-            sampled_weight,
-            groups,
-        ) = self.task.prepare_sample_train_data(sampling_state, sample_size)
+        # Independent rare-class augmentation can make the training split as large as
+        # or larger than the full data. A row count alone cannot identify a full refit.
+        if train_full and not isinstance(self.X_train_all, TimeSeriesDataset):
+            sampled_X_train, sampled_y_train, sampled_weight, groups = sampling_state._full_train_data()
+        else:
+            if isinstance(self.X_train_all, TimeSeriesDataset) and sample_size > self.data_size[0]:
+                sampling_state = copy.copy(self)
+                sampling_state.X_train = self.X_train_all
+            sampled_X_train, sampled_y_train, sampled_weight, groups = self.task.prepare_sample_train_data(
+                sampling_state, sample_size
+            )
         if isinstance(sampled_X_train, TimeSeriesDataset):
             sampled_X_train = copy.copy(sampled_X_train)
             sampled_X_train.test_data = sampled_X_train.train_data.iloc[:0].copy()

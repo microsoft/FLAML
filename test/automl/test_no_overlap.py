@@ -50,6 +50,42 @@ def test_strict_holdout_augments_only_training_rows(as_frame, split_type):
     assert set(map(tuple, fitted._fit_X)) == train
 
 
+@pytest.mark.parametrize("rows_per_class", [5, 10])
+@pytest.mark.parametrize("retrain_full", [False, True])
+def test_strict_holdout_refit_uses_full_data_after_augmentation(tmp_path, rows_per_class, retrain_full):
+    # After augmentation the training split has 40 or 48 rows, while the full data has 40.
+    X = np.arange(2 * rows_per_class, dtype=float).reshape(-1, 1)
+    y = np.repeat([0, 1], rows_per_class)
+    log = str(tmp_path / "training.log")
+    settings = dict(
+        task="classification",
+        eval_method="holdout",
+        split_type="stratified",
+        split_ratio=0.2,
+        allow_label_overlap=False,
+        auto_augment=True,
+        n_jobs=1,
+    )
+    automl = AutoML()
+    automl.fit(
+        X,
+        y,
+        estimator_list=["kneighbor"],
+        log_file_name=log,
+        keep_search_state=True,
+        retrain_full=retrain_full,
+        max_iter=2,
+        verbose=0,
+        **settings,
+    )
+    replay = AutoML()
+    replay.retrain_from_log(log, X_train=X, y_train=y, train_full=retrain_full, **settings)
+    state = automl._state
+    for fitted in (automl.model.estimator, replay.model.estimator):
+        np.testing.assert_array_equal(fitted._fit_X, state.X_train_all if retrain_full else state.X_train)
+        np.testing.assert_array_equal(fitted._y, state.y_train_all if retrain_full else state.y_train)
+
+
 @pytest.mark.parametrize("as_frame", [False, True])
 def test_sampled_strict_holdout_with_rare_class(as_frame):
     X = np.random.default_rng(42).normal(size=(1000, 4))
