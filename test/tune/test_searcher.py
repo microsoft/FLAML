@@ -539,3 +539,27 @@ def test_cfo_keeps_choice_of_feasible_low_cost_config():
     searcher.on_trial_complete("trial_0", {"loss": 1.0, "violation": 0.0, "config": config, "time_total_s": 1})
     assert not searcher._low_cost_start_infeasible
     assert [searcher._low_cost_start()[0]["algo"] for _ in range(5)] == ["a"] * 5
+
+
+def test_cfo_low_cost_config_nested_three_levels():
+    low_cost = {"a": {"b": {"flag": False, "x": 0.0}}}
+    searcher = CFO(
+        metric="loss",
+        mode="min",
+        space={"a": {"b": {"flag": False, "x": tune.uniform(0, 1)}}},
+        low_cost_partial_config=low_cost,
+        metric_constraints=[("cost", "<=", 0)],
+        seed=0,
+    )
+    feasible = 0
+    for i in range(40):
+        config = searcher.suggest(str(i))
+        if config is None:
+            continue
+        assert config["a"]["b"]["flag"] is False
+        ok = config["a"]["b"]["x"] >= 0.5
+        feasible += ok
+        searcher.on_trial_complete(str(i), {"config": config, "loss": 1.0, "cost": 0 if ok else 1})
+    assert feasible > 0
+    # the user's config is not changed
+    assert low_cost == {"a": {"b": {"flag": False, "x": 0.0}}}

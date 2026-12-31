@@ -307,7 +307,7 @@ def normalize(
             continue
         if not callable(getattr(domain, "get_sampler", None)):
             if recursive and isinstance(domain, dict):
-                config_norm[key] = normalize(value, domain, reference_config[key], {})
+                config_norm[key] = normalize(value, domain, reference_config[key], {}, recursive=True)
             else:
                 config_norm[key] = value
             continue
@@ -321,7 +321,11 @@ def normalize(
                     # low_cost_point list
                     norm = []
                     for i, cat in enumerate(domain.categories):
-                        norm.append(normalize(value[i], cat, reference_config[key][i], {}) if recursive else value[i])
+                        norm.append(
+                            normalize(value[i], cat, reference_config[key][i], {}, recursive=True)
+                            if recursive
+                            else value[i]
+                        )
                     if len(value) > len(domain.categories):
                         # the low cost index was appended to low_cost_point list
                         index = value[-1]
