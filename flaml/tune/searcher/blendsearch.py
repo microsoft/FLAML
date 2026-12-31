@@ -795,7 +795,7 @@ class BlendSearch(Searcher):
         normalized_config = normalize(config, subspace, config, {})
         for key in admissible_min:
             value = normalized_config[key]
-            if isinstance(admissible_max[key], list):
+            if isinstance(admissible_max[key], list) and hasattr(space[key], "categories"):
                 domain = space[key]
                 choice = indexof(domain, value)
                 self._update_admissible_region(
@@ -897,7 +897,8 @@ class BlendSearch(Searcher):
         for key in upper:
             ub = upper[key]
             if isinstance(ub, list):
-                choice = space[key].get("_choice_")
+                # a list is also possible as a fixed value
+                choice = isinstance(space[key], dict) and space[key].get("_choice_")
                 if choice:
                     self._expand_admissible_region(lower[key][choice], upper[key][choice], space[key])
             elif isinstance(ub, dict):

@@ -510,8 +510,8 @@ def _feasible_trials_of_cfo(space, low_cost_partial_config, evaluate, seed):
             lambda config: (config["x"], 1 - config["x"]),
         ),
         (
-            {"k": "hi", "n": None, "x": tune.uniform(0, 1)},
-            {"k": "hi", "n": None, "x": 0.0},
+            {"k": "hi", "n": None, "cb": [16], "x": tune.uniform(0, 1)},
+            {"k": "hi", "n": None, "cb": [16], "x": 0.0},
             lambda config: (config["x"], 1 - config["x"]),
         ),
         (
