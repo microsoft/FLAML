@@ -1840,6 +1840,8 @@ class LGBMEstimator(BaseEstimator):
     ITER_HP = "n_estimators"
     HAS_CALLBACK = True
     DEFAULT_ITER = 100
+    # number of iterations of the last fit if the time or memory limit stopped it, else None
+    limited_iter = None
 
     @classmethod
     def search_space(cls, data_size, **params):
@@ -1996,6 +1998,7 @@ class LGBMEstimator(BaseEstimator):
                     return time.time() - start_time
                 # when not trained, train at least one iter
                 self.params[self.ITER_HP] = max(max_iter, 1)
+        self.limited_iter = None
         if self.HAS_CALLBACK:
             kwargs_callbacks = kwargs.get("callbacks")
             if kwargs_callbacks:
@@ -2003,6 +2006,7 @@ class LGBMEstimator(BaseEstimator):
                 kwargs.pop("callbacks")
             else:
                 callbacks = self._callbacks(start_time, deadline, free_mem_ratio)
+            resource_limit = callbacks[-1] if callbacks else None
             if isinstance(self, XGBoostSklearnEstimator):
                 from xgboost import __version__
 
@@ -2017,6 +2021,9 @@ class LGBMEstimator(BaseEstimator):
                 self._model.set_params(callbacks=callbacks[:-1])
             else:
                 self._fit(X_train, y_train, callbacks=callbacks, **kwargs)
+            if isinstance(resource_limit, XGBoostResourceLimit) and resource_limit.limited_iter:
+                self.limited_iter = resource_limit.limited_iter
+                self.limited_iter = self.trained_iter  # fewer if the user's early stopping found a better iteration
             best_iteration = (
                 getattr(self._model.get_booster(), "best_iteration", None)
                 if isinstance(self, XGBoostSklearnEstimator)
@@ -2029,6 +2036,24 @@ class LGBMEstimator(BaseEstimator):
         train_time = time.time() - start_time
         return train_time
 
+    @property
+    def trained_iter(self):
+        """The number of iterations that the last fitted model predicts with.
+
+        A limit or the user's early stopping can make it smaller than the planned number.
+        """
+        booster = self._model.get_booster() if hasattr(self._model, "get_booster") else None
+        best_iteration = getattr(booster, "best_iteration", None)
+        if best_iteration is not None:  # XGBoost keeps the later trees, but doesn't predict with them
+            return int(best_iteration) + 1
+        if self.limited_iter:
+            return self.limited_iter
+        if hasattr(booster, "num_boosted_rounds"):  # not in XGBoost 1.3
+            return booster.num_boosted_rounds()
+        if hasattr(self._model, "booster_"):
+            return self._model.booster_.current_iteration()
+        return self.params.get(self.ITER_HP, self.DEFAULT_ITER)
+
     def _callbacks(self, start_time, deadline, free_mem_ratio) -> List[Callable]:
         return [partial(self._callback, start_time, deadline, free_mem_ratio)]
 
@@ -2039,10 +2064,12 @@ class LGBMEstimator(BaseEstimator):
         if env.iteration == 0:
             self._time_per_iter = now - start_time
         if now + self._time_per_iter > deadline:
+            self.limited_iter = env.iteration - env.begin_iteration + 1
             raise EarlyStopException(env.iteration, env.evaluation_result_list)
         if psutil is not None:
             mem = psutil.virtual_memory()
             if mem.available / mem.total < free_mem_ratio:
+                self.limited_iter = env.iteration - env.begin_iteration + 1
                 raise EarlyStopException(env.iteration, env.evaluation_result_list)
 
 
@@ -3393,9 +3420,14 @@ class BaseResourceLimit:
 
 
 class XGBoostResourceLimit(BaseResourceLimit, TrainingCallback):
+    limited_iter = None
+
     def after_iteration(self, model, epoch, evals_log) -> bool:
         now = time.time()
-        return not self.check_resource_limits(now, epoch, "xgb")
+        if self.check_resource_limits(now, epoch, "xgb"):
+            return False
+        self.limited_iter = epoch + 1
+        return True
 
 
 class CatBoostResourceLimit(BaseResourceLimit):

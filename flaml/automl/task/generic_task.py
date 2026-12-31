@@ -1252,12 +1252,16 @@ class GenericTask(Task):
         fit_kwargs: Optional[dict] = None,
         free_mem_ratio=0,
     ):
+        from flaml.automl.model import LGBMEstimator
+
         if fit_kwargs is None:
             fit_kwargs = {}
         if cv_score_agg_func is None:
             cv_score_agg_func = default_cv_score_agg_func
         val_loss_folds = []
         log_metric_folds = []
+        limited = False
+        n_iter_folds = []
         metric = None
         train_time = pred_time = 0
         total_fold_num = 0
@@ -1360,6 +1364,9 @@ class GenericTask(Task):
                 fit_kwargs["sample_weight"] = weight
             total_fold_num += 1
             val_loss_folds.append(val_loss_i)
+            if isinstance(estimator, LGBMEstimator) and estimator.HAS_CALLBACK:
+                limited = limited or bool(estimator.limited_iter)
+                n_iter_folds.append(estimator.trained_iter)
             log_metric_folds.append(metric_i)
             train_time += train_time_i
             pred_time += pred_time_i
@@ -1367,6 +1374,10 @@ class GenericTask(Task):
                 X_train.spark.unpersist()  # uncache data to free memory
                 X_val.spark.unpersist()  # uncache data to free memory
         val_loss, metric = cv_score_agg_func(val_loss_folds, log_metric_folds)
+        if limited:
+            # The time or memory limit stopped the training in some folds: record the average size of the models
+            # that were evaluated, for the retraining. The folds share the estimator, so do it after the last one.
+            estimator.limited_iter = round(np.mean(n_iter_folds))
         n = total_fold_num
         pred_time /= n
         return val_loss, metric, train_time, pred_time

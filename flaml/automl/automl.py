@@ -861,6 +861,12 @@ class AutoML(BaseEstimator):
             LightGBM instead of `max_bin`. Use the FLAML estimator's `config2params()`
             method to convert to the original model's parameters.
 
+            If the time or memory limit stopped the training of a LightGBM or XGBoost config,
+            `n_estimators` is the number of iterations that were trained. If the search space
+            doesn't allow that number, it's the lower bound of the range, or the number that the
+            search chose if `n_estimators` is fixed or a `choice`. Then only the final model and
+            the log file have the trained number.
+
         Example:
 
         ```python
@@ -1369,8 +1375,8 @@ class AutoML(BaseEstimator):
         """Retrain from log file.
 
         This function is intended to retrain the logged configurations.
-        NOTE: In some rare case, the last config is early stopped to meet time_budget and it's the best config.
-        But the logged config's ITER_HP (e.g., n_estimators) is not reduced.
+        NOTE: If the time or memory limit stopped the training of a LightGBM or XGBoost config, the logged
+        n_estimators is the number of iterations that were trained. Older logs have the original number.
 
         Args:
             log_file_name: A string of the log file name.
@@ -3727,7 +3733,7 @@ class AutoML(BaseEstimator):
                 search_state.trial_time,
                 self._state.time_from_start,
                 search_state.val_loss,
-                search_state.config,
+                search_state.evaluated_config,
                 estimator,
                 search_state.sample_size,
                 **({"training_info": training_info} if training_info is not None else {}),
@@ -3939,7 +3945,7 @@ class AutoML(BaseEstimator):
                 self._iter_per_learner[estimator] += 1
                 if self._improves_best(search_state):
                     best_config_sig = estimator + search_state.get_hist_config_sig(
-                        self.data_size_full, search_state.best_config
+                        self.data_size_full, search_state.best_evaluated_config
                     )
                     self._state.best_loss = search_state.best_loss
                     self._state.best_feasible = search_state.best_feasible
@@ -4031,7 +4037,7 @@ class AutoML(BaseEstimator):
                 state = self._search_states[self._best_estimator]
                 self._trained_estimator, retrain_time = self._state._train_with_config(
                     self._best_estimator,
-                    state.best_config,
+                    state.best_evaluated_config,
                     self.data_size_full,
                 )
                 logger.info(f"retrain {self._best_estimator} for {retrain_time:.1f}s")
@@ -4144,7 +4150,7 @@ class AutoML(BaseEstimator):
                         x[1].learner_class(
                             task=self._state.task,
                             n_jobs=self._state.n_jobs,
-                            **AutoMLState.sanitize(x[1].best_config),
+                            **AutoMLState.sanitize(x[1].best_evaluated_config),
                         ),
                     )
                     for x in search_states[:2]
@@ -4155,7 +4161,7 @@ class AutoML(BaseEstimator):
                         x[1].learner_class(
                             task=self._state.task,
                             n_jobs=self._state.n_jobs,
-                            **AutoMLState.sanitize(x[1].best_config),
+                            **AutoMLState.sanitize(x[1].best_evaluated_config),
                         ),
                     )
                     for x in search_states[2:]
@@ -4202,6 +4208,13 @@ class AutoML(BaseEstimator):
                 estimators = [(name, with_gpu_request(est, gpu_request(name))) for name, est in estimators]
                 # a user-supplied final_estimator is not one of the searched learners: it gets the global request
                 final_name = self._best_estimator if final_estimator is self._trained_estimator else None
+                if final_name and final_estimator is not None and self._selected.best_limited_iter:
+                    # the trained model has the original parameters: make the final learner as large as evaluated
+                    final_estimator = self._selected.learner_class(
+                        task=self._state.task,
+                        n_jobs=self._state.n_jobs,
+                        **AutoMLState.sanitize(self._selected.best_evaluated_config),
+                    )
                 final_estimator = with_gpu_request(final_estimator, gpu_request(final_name))
                 stacker = Stacker(
                     estimators,
@@ -4276,7 +4289,7 @@ class AutoML(BaseEstimator):
                         retrain_time,
                     ) = self._state._train_with_config(
                         self._best_estimator,
-                        state.best_config,
+                        state.best_evaluated_config,
                         self.data_size_full,
                         is_retrain=True,
                     )
