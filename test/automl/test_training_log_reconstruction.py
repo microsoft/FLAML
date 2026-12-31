@@ -87,14 +87,17 @@ def test_replay_updates_retained_model(tmp_path, model_history, retrain_full):
     y = X[:, 0] - X[:, 1]
     automl = AutoML(task="regression", estimator_list=["rf", "extra_tree"], max_iter=2, n_jobs=1, verbose=0)
     automl.fit(X, y, eval_method="holdout", model_history=model_history, retrain_full=retrain_full)
-    previous = automl._search_states["rf"].trained_estimator
+    previous = automl.model
+    previous_predictions = previous.predict(X)
     path = str(tmp_path / "training.log")
     with training_log_writer(path) as writer:
         writer.append(0, 0.1, 0.1, 0.1, 0.1, {"n_estimators": 7}, "rf", 80)
         writer.append(1, 0.1, 0.1, 0.2, 0.1, {"n_estimators": 5}, "extra_tree", 80)
 
     automl.retrain_from_log(path, X, y, task="regression", record_id=0, n_jobs=1)
+    np.testing.assert_array_equal(previous.predict(X), previous_predictions)
     replayed = automl.model
+    replayed_predictions = replayed.predict(X)
     automl.retrain_from_log(path, X, y, task="regression", record_id=1, n_jobs=1)
 
     retained = automl.best_model_for_estimator("rf")
@@ -102,9 +105,11 @@ def test_replay_updates_retained_model(tmp_path, model_history, retrain_full):
     assert retained.get_params()["n_estimators"] == 7
     if model_history:
         assert retained is replayed
-        assert previous.model is None
     else:
         assert retained.model is None
+
+    automl.retrain_from_log(path, X, y, task="regression", record_id=0, n_jobs=1)
+    np.testing.assert_array_equal(replayed.predict(X), replayed_predictions)
 
 
 class _SparkModel:

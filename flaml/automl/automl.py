@@ -4,6 +4,7 @@
 #  * project root for license information.
 from __future__ import annotations
 
+import copy
 import inspect
 import logging
 import os
@@ -1648,12 +1649,12 @@ class AutoML(BaseEstimator):
             )
             self.estimator_list = [estimator]
             self._search_states = {estimator: state}
-        if state.trained_estimator is not None and state.trained_estimator is not self._trained_estimator:
-            state.trained_estimator.cleanup()
         if getattr(self._state, "model_history", self._settings.get("model_history")):
             state.trained_estimator = self._trained_estimator
         elif state.trained_estimator is not None:
-            # best_model_for_estimator can return this unfitted learner for a later fit.
+            # Callers may still be using the previous model. Only clear the copy kept for refitting.
+            state.trained_estimator = copy.copy(state.trained_estimator)
+            state.trained_estimator._model = None
             state.trained_estimator.params = self._trained_estimator.params.copy()
         state.best_config = record.config
         state.best_loss = record.validation_loss
