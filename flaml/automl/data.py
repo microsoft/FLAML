@@ -1297,6 +1297,8 @@ def get_random_dataframe(n_rows: int = 200, ratio_none: float = 0.1, seed: int =
     def random_binary():
         return bytes(random.randint(0, 255) for _ in range(4)).hex() if random.random() > ratio_none else None
 
+    # A separate generator keeps the other columns the same as before for a given seed.
+    uuid_rng = random.Random(seed)
     data = {
         "timestamp": [
             datetime(2020, 1, 1) + timedelta(days=np.random.randint(0, 1000)) if np.random.rand() > ratio_none else None
@@ -1316,7 +1318,10 @@ def get_random_dataframe(n_rows: int = 200, ratio_none: float = 0.1, seed: int =
         "value": [round(np.random.normal(50, 15), 2) if np.random.rand() > ratio_none else None for _ in range(n_rows)],
         "tags": [random_tags() for _ in range(n_rows)],
         "rating": [random_decimal() for _ in range(n_rows)],
-        "uuid": [str(uuid.uuid4()) if np.random.rand() > ratio_none else None for _ in range(n_rows)],
+        "uuid": [
+            str(uuid.UUID(int=uuid_rng.getrandbits(128), version=4)) if np.random.rand() > ratio_none else None
+            for _ in range(n_rows)
+        ],
         "binary": [random_binary() for _ in range(n_rows)],
         "json_blob": [random_json_blob() for _ in range(n_rows)],
         "category": pd.Categorical(
