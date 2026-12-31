@@ -125,6 +125,50 @@ def test_internal_caruana_holdout_rejects_singleton_class(split_type):
         )
 
 
+@pytest.mark.parametrize(
+    "metric, class_counts",
+    [("auto", [199, 1]), ("auto", [197, 3]), ("ap", [197, 3]), ("roc_auc_ovr", [98, 99, 3])],
+)
+def test_caruana_stratified_cv_rejects_insufficient_class_support(metric, class_counts):
+    features = np.arange(400).reshape(200, 2)
+    labels = np.repeat(np.arange(len(class_counts)), class_counts)
+    with pytest.raises(ValueError, match="requires at least 5 rows per class for 5-fold stratified cross-validation"):
+        AutoML().fit(
+            features,
+            labels,
+            task="classification",
+            metric=metric,
+            ensemble="caruana",
+            eval_method="cv",
+            n_splits=5,
+            estimator_list=["rf"],
+            max_iter=2,
+            n_jobs=1,
+            verbose=0,
+        )
+
+
+@pytest.mark.parametrize("metric, rare_count", [("auto", 5), ("log_loss", 1)])
+def test_caruana_stratified_cv_accepts_supported_class_counts(metric, rare_count):
+    features = np.arange(400).reshape(200, 2)
+    labels = np.repeat([0, 1], [200 - rare_count, rare_count])
+    automl = AutoML()
+    automl.fit(
+        features,
+        labels,
+        task="classification",
+        metric=metric,
+        ensemble="caruana",
+        eval_method="cv",
+        n_splits=5,
+        estimator_list=["rf"],
+        max_iter=2,
+        n_jobs=1,
+        verbose=0,
+    )
+    assert np.isfinite(automl.model.validation_loss_)
+
+
 @pytest.mark.parametrize("ensemble", [False, "caruana"])
 def test_singleton_class_with_existing_single_model_or_explicit_validation(ensemble):
     features = np.arange(82).reshape(41, 2)

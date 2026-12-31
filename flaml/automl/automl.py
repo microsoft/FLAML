@@ -3171,6 +3171,17 @@ class AutoML(BaseEstimator):
             )
         if voting is not None:
             check_caruana_metric(metric, task)
+            if (
+                eval_method == "cv"
+                and self._split_type == "stratified"
+                and (metric.startswith("roc_auc") or metric == "ap")
+                and np.unique(self._y_train_all, return_counts=True)[1].min() < n_splits
+            ):
+                raise ValueError(
+                    f"Caruana voting with metric='{metric}' requires at least {n_splits} rows per class for "
+                    f"{n_splits}-fold stratified cross-validation. Use fewer folds if each class has at least "
+                    "two rows, choose metric='log_loss', or collect more observations for the rare class."
+                )
         self._state.metric = metric
 
         # TODO pull this to task

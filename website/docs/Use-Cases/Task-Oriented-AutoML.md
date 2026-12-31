@@ -697,6 +697,8 @@ FLAML uses [ensemble selection with replacement](https://doi.org/10.1145/1015330
 
 For classification with an internal uniform or stratified holdout, Caruana needs at least two rows per class. A class represented by a single row cannot appear in both training and validation without reusing that row. Collect more observations for that class or supply a separate validation set through `X_val` and `y_val` with suitable class coverage.
 
+For stratified cross-validation, Caruana requires at least `n_splits` rows per class when you use a ROC AUC metric or average precision (`ap`). This gives each validation fold examples of every class. For example, five-fold validation needs at least five rows per class. If you have fewer, reduce `n_splits` when every class has at least two rows, use `metric="log_loss"` if it fits your objective, or collect more observations for the rare class.
+
 - Classification supports `accuracy`, `micro_f1`, `macro_f1` and `log_loss`. Binary tasks also support `f1`, `ap`, `roc_auc` and `roc_auc_weighted`. For multiclass AUC, use `roc_auc_ovr`, `roc_auc_ovo` or their weighted variants.
 - Regression supports `r2`, `mse`, `rmse`, `mae` and `mape`.
 
