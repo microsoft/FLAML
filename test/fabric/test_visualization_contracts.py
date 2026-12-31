@@ -259,6 +259,25 @@ def test_auxiliary_score_does_not_replace_selected_objective():
     assert get_param_importance(analysis) == {"x": 1.0}
 
 
+def test_nested_metric_is_the_plotted_objective():
+    analysis = tune.run(
+        lambda config: {"val": {"loss": config["x"]}, "loss": 100 - config["x"]},
+        config={"x": tune.uniform(0.0, 1.0)},
+        points_to_evaluate=[{"x": 0.8}, {"x": 0.1}, {"x": 0.4}],
+        metric="val/loss",
+        mode="min",
+        num_samples=3,
+        use_ray=False,
+        mlflow_logging=False,
+        verbose=0,
+    )
+    assert analysis.best_config == {"x": 0.1}
+    figure = plot_optimization_history(analysis)
+    np.testing.assert_allclose(figure.data[0].y, [0.8, 0.1, 0.4])
+    np.testing.assert_allclose(figure.data[1].y, [0.8, 0.1, 0.1])
+    assert get_param_importance(analysis) == {"x": 1.0}
+
+
 def test_report_frame_preserves_none_and_absent_parameter_distinction(monkeypatch):
     import pandas as pd
 
