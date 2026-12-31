@@ -15,7 +15,15 @@ from sklearn.decomposition import PCA
 from sklearn.preprocessing import StandardScaler
 
 
-def make_lag_features(X: pd.DataFrame, y: pd.Series, lags: int):
+def _target_lag_name(X: pd.DataFrame, y: pd.Series) -> str:
+    """Name the lagged target, without reusing the name of a column in X."""
+    name = "lag_" + y.name
+    while name in X.columns:
+        name = "_" + name
+    return name
+
+
+def make_lag_features(X: pd.DataFrame, y: pd.Series, lags: int, lag_name: str = None):
     """Transform input data X, y into autoregressive form by creating `lags` columns.
 
     This function is called automatically by FLAML during the training process
@@ -34,6 +42,9 @@ def make_lag_features(X: pd.DataFrame, y: pd.Series, lags: int):
     lags : int
         Number of lagged time steps to use as features.
 
+    lag_name : str, optional
+        Column name of the lagged target. By default, a name that is not used in X.
+
     Returns
     -------
     pandas.DataFrame
@@ -45,7 +56,9 @@ def make_lag_features(X: pd.DataFrame, y: pd.Series, lags: int):
 
     # make sure we show y's _previous_ value to exclude data leaks
     X = X.reset_index(drop=True)
-    X["lag_" + y.name] = y.shift(1).values
+    if lag_name is None:
+        lag_name = _target_lag_name(X, y)
+    X[lag_name] = y.shift(1).values
 
     X_lag = X.copy()
     for i in range(0, lags):
@@ -98,7 +111,8 @@ class SklearnWrapper:
         self._y = y
 
         fit_params = {**self.fit_params, **kwargs}
-        X_feat = make_lag_features(X, y, self.lags)
+        self._lag_name = _target_lag_name(X, y)
+        X_feat = make_lag_features(X, y, self.lags, lag_name=self._lag_name)
         if self.pca_features:
             X_trans = self.norm.fit_transform(X_feat)
             self.pca = PCA(svd_solver="full", n_components=1 - 1e-6)
@@ -124,6 +138,8 @@ class SklearnWrapper:
         if y_train is None:
             y_train = self._y
 
+        # Models saved by older versions always used this name, even when it replaced a regressor.
+        lag_name = getattr(self, "_lag_name", "lag_" + self._y.name)
         # Each block needs only the previous lags and the next row's regressors.
         # Roll the forecast forward without allocating a call frame per horizon.
         Xall = pd.concat([X_train.tail(self.lags), X], ignore_index=True)
@@ -133,7 +149,7 @@ class SklearnWrapper:
             window = Xall.iloc[start : start + self.lags + 1]
             # make_lag_features shifts the target by one row before using it.
             target = pd.Series(history + [None], name=self._y.name)
-            features = make_lag_features(window, target, self.lags)
+            features = make_lag_features(window, target, self.lags, lag_name=lag_name)
             if self.pca_features:
                 features = self.pca.transform(self.norm.transform(features))
 
