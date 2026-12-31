@@ -245,6 +245,73 @@ def test_group_split_with_sample_weight_series_alignment():
     assert automl._state.weight_val is not None
 
 
+@pytest.mark.parametrize("as_frame", [False, True])
+@pytest.mark.parametrize("weighted", [False, True])
+def test_group_holdout_samples_are_not_in_caller_order(weighted, as_frame):
+    """Rows sorted by class: the first trials, on a sample, must see both classes."""
+    n = 2000
+    row = np.arange(n)
+    groups = np.repeat(np.arange(100), 20)
+    y = (groups >= 50).astype(int)
+    X = np.column_stack([row, np.random.default_rng(0).normal(size=n)])
+    if as_frame:
+        X, y = pd.DataFrame(X, columns=["row", "x"], index=row + 7), pd.Series(y, index=row + 7)
+    trials = []
+
+    def metric(X_val, y_val, estimator, labels, X_train, y_train, weight_val, weight_train, config, gv, gt):
+        for X_part, y_part, weight, group in (
+            (X_train, y_train, weight_train, gt),
+            (X_val, y_val, weight_val, gv),
+        ):
+            rows = np.asarray(X_part)[:, 0].astype(int)
+            np.testing.assert_array_equal(np.asarray(y_part), rows >= 1000)
+            np.testing.assert_array_equal(np.asarray(group), rows // 20)
+            if weighted:
+                np.testing.assert_array_equal(np.asarray(weight), rows + 1)
+        assert not set(np.asarray(gt)) & set(np.asarray(gv))
+        # the rows of a group stay together, except in a group cut by the sample size
+        assert (np.diff(np.asarray(gt)) != 0).sum() + 1 == len(np.unique(gt))
+        trials.append((len(y_train), np.mean(y_train)))
+        return 1 - estimator.score(X_val, y_val), {}
+
+    AutoML().fit(
+        X,
+        y,
+        task="classification",
+        metric=metric,
+        groups=groups,
+        split_type="group",
+        eval_method="holdout",
+        sample_weight=row + 1.0 if weighted else None,
+        estimator_list=["rf"],
+        min_sample_size=100,
+        max_iter=3,
+        n_jobs=1,
+        verbose=0,
+    )
+    assert trials[0][0] == 100
+    assert all(0 < positive < 1 for _, positive in trials), trials
+
+
+def test_group_holdout_leaves_ranking_order_alone():
+    groups = np.repeat(np.arange(40), 10)
+    rng = np.random.default_rng(0)
+    automl = AutoML()
+    automl.fit(
+        rng.random((400, 3)),
+        rng.integers(0, 3, 400),
+        task="rank",
+        groups=groups,
+        eval_method="holdout",
+        estimator_list=["lgbm"],
+        max_iter=1,
+        n_jobs=1,
+        verbose=0,
+        keep_search_state=True,
+    )
+    assert (np.diff(automl._state.groups) >= 0).all()
+
+
 def test_groups_for_classification_task():
     from sklearn.datasets import make_classification
 

@@ -1014,6 +1014,14 @@ class GenericTask(Task):
             elif split_type == "group":
                 gss = GroupShuffleSplit(n_splits=1, test_size=split_ratio, random_state=RANDOM_SEED)
                 for train_idx, val_idx in gss.split(X_train_all, y_train_all, state.groups_all):
+                    if not (is_spark_dataframe or self.is_rank()):
+                        # Trials on a sample use the first rows, so don't keep the caller's order. Move each run of
+                        # rows of one group as a whole: CatBoost stops early on the last rows, which should be of
+                        # other groups, and ndcg@k needs the rows of a group together.
+                        groups = np.asarray(state.groups_all)[train_idx]
+                        runs = np.cumsum(np.append(False, groups[1:] != groups[:-1]))
+                        order = shuffle(np.arange(runs[-1] + 1), random_state=RANDOM_SEED)
+                        train_idx = train_idx[np.argsort(order[runs], kind="stable")]
                     if data_is_df:
                         X_train = X_train_all.iloc[train_idx]
                         X_val = X_train_all.iloc[val_idx]
