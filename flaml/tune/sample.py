@@ -169,7 +169,7 @@ class LogUniform(Sampler):
         assert base > 0, "Base has to be strictly greater than 0"
         # The distribution is the same for base and 1 / base, but a base below 1 reverses the log bounds,
         # which numpy's Generator.uniform rejects.
-        self.base = 1 / base if base < 1 else base
+        self.base = min(1 / base, np.finfo(float).max) if base < 1 else base
 
     def __str__(self):
         return "LogUniform"
