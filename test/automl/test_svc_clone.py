@@ -1,3 +1,5 @@
+import pickle
+
 import numpy as np
 import pytest
 from sklearn.base import clone
@@ -5,7 +7,7 @@ from sklearn.datasets import make_classification
 from sklearn.ensemble import StackingClassifier
 from sklearn.linear_model import LogisticRegression
 
-from flaml.automl.model import SVCEstimator
+from flaml.automl.model import ElasticNetEstimator, SVCEstimator
 
 
 @pytest.mark.parametrize("random_state", [None, 7, np.int64(13), np.random.RandomState(17)])
@@ -49,3 +51,18 @@ def test_svc_stacking():
     stacking.fit(X, y)
     assert stacking.named_estimators_["svc"].model.random_state == 7
     assert stacking.predict(X).shape == y.shape
+
+
+@pytest.mark.parametrize("random_state", [10242048, 1234567])
+@pytest.mark.parametrize("cls, config", [(SVCEstimator, {"penalty": "l1"}), (ElasticNetEstimator, {})])
+def test_learners_can_be_cloned_in_another_process(cls, config, random_state):
+    # stacking with several jobs pickles the learners before it clones them
+    estimator = pickle.loads(pickle.dumps(cls(random_state=random_state, **config)))
+    cloned = clone(estimator)
+    assert cloned.get_params() == estimator.get_params()
+    assert cloned.get_params()["random_state"] == random_state
+
+
+def test_svc_l1_penalty_replaces_an_unsupported_loss():
+    assert SVCEstimator(penalty="l1", loss="hinge").get_params()["loss"] == "squared_hinge"
+    assert SVCEstimator(penalty="l2", loss="hinge").get_params()["loss"] == "hinge"
