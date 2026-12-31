@@ -27,7 +27,7 @@ except ImportError:
 try:
     from scipy.sparse import issparse, vstack
 except ImportError:
-    pass
+    issparse = None
 
 if TYPE_CHECKING:
     from flaml.automl.task import Task
@@ -247,12 +247,22 @@ def get_output_from_log(filename, time_budget):
 
 @_spark_ansi_guard
 def concat(X1, X2):
-    """concatenate two matrices vertically."""
+    """Stack rows, matching plain NumPy columns to DataFrame columns by position."""
+    if issparse is not None and issparse(X1) and issparse(X2):
+        # Mixed formats default to COO, which does not support row slicing.
+        return vstack((X1, X2), format=None if X1.format == X2.format else "csr")
+
     if type(X1) != type(X2):
         if isinstance(X2, (psDataFrame, psSeries)):
             X1 = ps.from_pandas(pd.DataFrame(X1))
         elif isinstance(X1, (psDataFrame, psSeries)):
             X2 = ps.from_pandas(pd.DataFrame(X2))
+        elif isinstance(X1, np.ndarray) and isinstance(X2, DataFrame) and X1.dtype.names is None:
+            X1 = pd.DataFrame(X1, columns=X2.columns)
+            for column in X2.select_dtypes(include="category").columns:
+                X1[column] = X1[column].astype("category")
+        elif isinstance(X2, np.ndarray) and isinstance(X1, DataFrame) and X2.dtype.names is None:
+            X2 = pd.DataFrame(X2, columns=X1.columns)
         else:
             X1 = pd.DataFrame(X1)
             X2 = pd.DataFrame(X2)
@@ -272,10 +282,7 @@ def concat(X1, X2):
             if len(cat_columns):
                 df[cat_columns] = df[cat_columns].astype("category")
         return df
-    if issparse(X1):
-        return vstack((X1, X2))
-    else:
-        return np.concatenate([X1, X2])
+    return np.concatenate([X1, X2])
 
 
 def _nat_aware_int_series(values: "pd.Series", index: "pd.Index") -> "pd.Series":

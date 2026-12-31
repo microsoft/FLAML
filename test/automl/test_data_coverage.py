@@ -76,9 +76,30 @@ class TestConcat:
         """Cover lines 216-217: type mismatch falls back to pd.DataFrame."""
         a = np.array([[1, 2], [3, 4]])
         b = pd.DataFrame({"x": [5], "y": [6]})
-        result = concat(a, b)
-        assert isinstance(result, pd.DataFrame)
-        assert len(result) == 3
+        pd.testing.assert_frame_equal(concat(a, b), pd.DataFrame({"x": [1, 3, 5], "y": [2, 4, 6]}))
+        pd.testing.assert_frame_equal(concat(b, a), pd.DataFrame({"x": [5, 1, 3], "y": [6, 2, 4]}))
+
+    def test_concat_mixed_sparse_formats(self):
+        a = csr_matrix([[1, 2], [3, 4]])
+        b = csr_matrix([[5, 6]]).tocsc()
+        for first, second in [(a, b), (b, a)]:
+            result = concat(first, second)
+            assert issparse(result)
+            np.testing.assert_array_equal(result.toarray(), np.vstack([first.toarray(), second.toarray()]))
+
+    def test_concat_mixed_sparse_formats_can_be_indexed(self):
+        a = csr_matrix([[1, 2], [3, 4]])
+        b = csr_matrix([[5, 6]]).tocsc()
+        for first, second in [(a, b), (b, a)]:
+            np.testing.assert_array_equal(concat(first, second)[:1].toarray(), first.toarray()[:1])
+
+    def test_concat_array_and_frame_keeps_categories(self):
+        frame = pd.DataFrame({"c": pd.Categorical(["a"])})
+        array = np.array([["b"]], dtype=object)
+        for first, second, expected in [(frame, array, ["a", "b"]), (array, frame, ["b", "a"])]:
+            result = concat(first, second)
+            assert isinstance(result["c"].dtype, pd.CategoricalDtype)
+            assert result["c"].tolist() == expected
 
     def test_concat_series(self):
         """Cover lines 219-226: concat two Series."""
