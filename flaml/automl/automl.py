@@ -1663,6 +1663,7 @@ class AutoML(BaseEstimator):
             best_estimator,
             best_config,
             sample_size=sample_size,
+            train_full=train_full,
         )[0]
         self._classes = self._state.native_classes
         logger.info("retrain from log succeeded")
@@ -4033,6 +4034,7 @@ class AutoML(BaseEstimator):
                     self._best_estimator,
                     state.best_config,
                     self.data_size_full,
+                    train_full=True,
                 )
                 logger.info(f"retrain {self._best_estimator} for {retrain_time:.1f}s")
                 self._retrained_config[best_config_sig] = state.best_config_train_time = retrain_time
@@ -4279,6 +4281,7 @@ class AutoML(BaseEstimator):
                         state.best_config,
                         self.data_size_full,
                         is_retrain=True,
+                        train_full=True,
                     )
                     logger.info(f"retrain {self._best_estimator} for {retrain_time:.1f}s")
                     state.best_config_train_time = retrain_time

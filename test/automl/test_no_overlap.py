@@ -1,9 +1,197 @@
 """Test to ensure correct label overlap handling for classification tasks"""
 import numpy as np
 import pandas as pd
+import pytest
 from sklearn.datasets import load_iris, make_classification
 
 from flaml import AutoML
+
+
+@pytest.mark.parametrize("as_frame", [False, True])
+@pytest.mark.parametrize("split_type", ["stratified", "uniform"])
+def test_strict_holdout_augments_only_training_rows(as_frame, split_type):
+    # Each feature vector identifies a distinct original observation.
+    X = np.random.default_rng(42).normal(size=(100, 4))
+    y = np.array([0] * 95 + [1] * 5)
+    if as_frame:
+        X, y = pd.DataFrame(X), pd.Series(y)
+
+    automl = AutoML()
+    automl.fit(
+        X,
+        y,
+        task="classification",
+        estimator_list=["kneighbor"],
+        metric="roc_auc",
+        eval_method="holdout",
+        split_type=split_type,
+        split_ratio=0.2,
+        allow_label_overlap=False,
+        auto_augment=True,
+        keep_search_state=True,
+        retrain_full=False,
+        max_iter=2,
+        n_jobs=1,
+        verbose=0,
+    )
+    state = automl._state
+    train = set(map(tuple, np.asarray(state.X_train)))
+    val = set(map(tuple, np.asarray(state.X_val)))
+    assert train.isdisjoint(val)
+    assert len(train | val) == len(X)
+    assert len(val) == len(state.y_val)
+    if split_type == "stratified":
+        assert len(val) == 20
+        assert np.sum(state.y_val == 1) == 1
+
+    # The learner should still receive extra copies of rare training rows.
+    fitted = automl.model.estimator
+    assert fitted.n_samples_fit_ > len(train)
+    assert set(map(tuple, fitted._fit_X)) == train
+
+
+@pytest.mark.parametrize("rows_per_class", [5, 10])
+@pytest.mark.parametrize("retrain_full", [False, True])
+def test_strict_holdout_refit_uses_full_data_after_augmentation(tmp_path, rows_per_class, retrain_full):
+    # After augmentation the training split has 40 or 48 rows, while the full data has 40.
+    X = np.arange(2 * rows_per_class, dtype=float).reshape(-1, 1)
+    y = np.repeat([0, 1], rows_per_class)
+    log = str(tmp_path / "training.log")
+    settings = dict(
+        task="classification",
+        eval_method="holdout",
+        split_type="stratified",
+        split_ratio=0.2,
+        allow_label_overlap=False,
+        auto_augment=True,
+        n_jobs=1,
+    )
+    automl = AutoML()
+    automl.fit(
+        X,
+        y,
+        estimator_list=["kneighbor"],
+        log_file_name=log,
+        keep_search_state=True,
+        retrain_full=retrain_full,
+        max_iter=2,
+        verbose=0,
+        **settings,
+    )
+    replay = AutoML()
+    replay.retrain_from_log(log, X_train=X, y_train=y, train_full=retrain_full, **settings)
+    state = automl._state
+    for fitted in (automl.model.estimator, replay.model.estimator):
+        np.testing.assert_array_equal(fitted._fit_X, state.X_train_all if retrain_full else state.X_train)
+        np.testing.assert_array_equal(fitted._y, state.y_train_all if retrain_full else state.y_train)
+
+
+@pytest.mark.parametrize("as_frame", [False, True])
+def test_sampled_strict_holdout_with_rare_class(as_frame):
+    X = np.random.default_rng(42).normal(size=(1000, 4))
+    y = np.array([0] * 995 + [1] * 5)
+    if as_frame:
+        X, y = pd.DataFrame(X), pd.Series(y)
+
+    automl = AutoML()
+    automl.fit(
+        X,
+        y,
+        task="classification",
+        estimator_list=["kneighbor"],
+        metric="roc_auc",
+        eval_method="holdout",
+        split_type="stratified",
+        split_ratio=0.2,
+        allow_label_overlap=False,
+        auto_augment=True,
+        sample=True,
+        min_sample_size=50,
+        keep_search_state=True,
+        retrain_full=False,
+        max_iter=2,
+        n_jobs=1,
+        verbose=0,
+    )
+    state = automl._state
+    train = set(map(tuple, np.asarray(state.X_train)))
+    val = set(map(tuple, np.asarray(state.X_val)))
+    assert val.isdisjoint(train)
+    assert automl.model is not None
+
+
+def test_strict_holdout_pipeline_accepts_weights():
+    from flaml.automl.pipeline import make_automl_pipeline
+
+    X = np.random.default_rng(0).normal(size=(200, 3))
+    y = np.array([0] * 194 + [1] * 6)
+    automl = AutoML()
+    automl.fit(
+        X,
+        y,
+        task="classification",
+        estimator_list=["rf"],
+        eval_method="holdout",
+        allow_label_overlap=False,
+        max_iter=2,
+        n_jobs=1,
+        verbose=0,
+    )
+    pipeline = make_automl_pipeline(automl, automl.model)
+    pipeline.fit(X, y, estimator__sample_weight=np.ones(len(y)))
+
+
+def test_strict_holdout_shuffles_augmented_rows():
+    X = np.random.default_rng(0).normal(size=(200, 3))
+    y = np.array([0] * 198 + [1] * 2)
+    automl = AutoML()
+    automl.fit(
+        X,
+        y,
+        task="classification",
+        estimator_list=["kneighbor"],
+        eval_method="holdout",
+        split_type="stratified",
+        split_ratio=0.5,
+        allow_label_overlap=False,
+        retrain_full=False,
+        max_iter=2,
+        n_jobs=1,
+        verbose=0,
+    )
+    # Inspect the order seen by the learner without requiring CatBoost.
+    # CatBoost uses the final 10% for early stopping on small datasets.
+    labels = automl.model.estimator._y
+    assert np.sum(labels == 1) >= 20
+    assert np.any(labels[int(0.9 * len(labels)) :] == 0)
+
+
+@pytest.mark.parametrize("minority_count", [1, 2])
+def test_strict_holdout_small_classes(minority_count):
+    # A one-row holdout cannot be stratified before augmentation.
+    X = np.arange(20).reshape(10, 2)
+    y = np.array([0] * (10 - minority_count) + [1] * minority_count)
+    automl = AutoML()
+    automl.fit(
+        X,
+        y,
+        task="classification",
+        estimator_list=["kneighbor"],
+        eval_method="holdout",
+        split_type="stratified",
+        split_ratio=0.1,
+        allow_label_overlap=False,
+        keep_search_state=True,
+        retrain_full=False,
+        max_iter=2,
+        n_jobs=1,
+        verbose=0,
+    )
+    state = automl._state
+    assert set(state.y_train) == set(state.y_val) == {0, 1}
+    overlap = set(map(tuple, np.asarray(state.X_train))) & set(map(tuple, np.asarray(state.X_val)))
+    # Only a singleton must be shared to keep both labels present.
+    assert len(overlap) == (1 if minority_count == 1 else 0)
 
 
 def test_allow_label_overlap_true():
