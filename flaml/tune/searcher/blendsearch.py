@@ -1376,6 +1376,8 @@ class BlendSearchTuner(BlendSearch, NNITuner):
                 sampler=self._gs._sampler,
             )
             self._gs.space = config
+            # Discard the space and constants prepared for the previous read-only searcher.
+            self._gs_thread_space = None
         self._init_search()
 
 

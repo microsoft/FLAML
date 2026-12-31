@@ -192,6 +192,34 @@ def test_custom_global_search_with_read_only_space(define_by_run, set_space_late
     assert space["rank"].categories == [4, 1, 3]
 
 
+def test_update_search_space_replaces_read_only_global_space():
+    pytest.importorskip("optuna")
+    from flaml.tune.searcher import BlendSearchTuner
+    from flaml.tune.searcher.suggestion import Searcher
+
+    class GlobalSearch(Searcher):
+        def __init__(self, space):
+            super().__init__(metric="loss", mode="min")
+            self._space = space
+            self._sampler = None
+
+        @property
+        def space(self):
+            return self._space
+
+    space = {"x": tune.uniform(0, 1), "fixed": 7}
+    tuner = BlendSearchTuner(metric="loss", mode="min", space=space, global_search_alg=GlobalSearch(space))
+    tuner.update_search_space(
+        {
+            "x": {"_type": "uniform", "_value": [0, 1]},
+            "fixed": {"_type": "uniform", "_value": [9, 10]},
+        }
+    )
+    assert 9 <= tuner.generate_parameters(0)["fixed"] <= 10
+    # While the initial trial is still running, the global search proposes the next point.
+    assert 9 <= tuner.generate_parameters(1)["fixed"] <= 10
+
+
 @pytest.mark.parametrize("copied", [False, True])
 @pytest.mark.parametrize("define_by_run", [False, True])
 def test_custom_global_search_uses_the_same_order(define_by_run, copied):
