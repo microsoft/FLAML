@@ -51,10 +51,12 @@ def _get_tune_df(analysis: ExperimentAnalysis):
     rows = []
     timing = []
     for trial in analysis.trials:
-        row = dict(trial.last_result) if isinstance(trial.last_result, dict) else {}
+        result = trial.last_result if isinstance(trial.last_result, dict) else {}
+        row = dict(result)
         if not isinstance(row.get("config"), dict):
             row["config"] = getattr(trial, "config", {}) or {}
-        row["score"] = row.get(metric, np.nan)
+        # a nested metric is named by its joined keys, as in ExperimentAnalysis.get_best_trial
+        row["score"] = flatten_dict(result).get(metric, np.nan)
         row.setdefault("time_total_s", np.nan)
         rows.append(row)
         timing.append(getattr(trial, "start_time", None))
