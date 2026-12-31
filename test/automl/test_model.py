@@ -1,5 +1,7 @@
 import inspect
 import os
+import subprocess
+import sys
 import threading
 from contextlib import contextmanager
 from datetime import datetime
@@ -199,6 +201,30 @@ def test_forked_process_does_not_keep_the_memory_limit():
         inherited.__exit__(None, None, None)
         assert os.waitpid(pid, 0)[1] == 0
     assert current() == original
+
+
+@pytest.mark.skipif(not hasattr(os, "fork"), reason="needs fork")
+def test_memory_limit_allows_a_large_address_space():
+    pytest.importorskip("psutil")
+    # in its own process: if OpenBLAS can't start its threads, it interrupts the process or waits forever
+    code = """
+import mmap, os
+import numpy as np
+from flaml.automl.model import LRL2Classifier
+
+X = np.random.RandomState(0).rand(200, 5)
+y = (X[:, 0] > 0.5).astype(int)
+# like large libraries, this takes address space but no memory
+reserved = mmap.mmap(-1, 2**42, flags=mmap.MAP_PRIVATE | mmap.MAP_ANONYMOUS, prot=mmap.PROT_READ)
+pid = os.fork()  # OpenBLAS stops its threads for a fork and starts them again later
+if pid == 0:
+    os._exit(0)
+os.waitpid(pid, 0)
+lr = LRL2Classifier()
+lr.fit(X, y)
+assert isinstance(lr.estimator, lr.estimator_class)
+"""
+    subprocess.run([sys.executable, "-c", code], check=True, timeout=120)
 
 
 @pytest.mark.skipif(CatBoostClassifier is None, reason="catboost is not installed")

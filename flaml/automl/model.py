@@ -630,7 +630,8 @@ class BaseEstimator(sklearn.base.ClassifierMixin, sklearn.base.BaseEstimator):
             try:
                 with limit_resource(
                     (
-                        mem.available * (1 - free_mem_ratio) + psutil.Process(os.getpid()).memory_info().rss
+                        # RLIMIT_AS limits the address space, which can be much larger than the memory in use
+                        mem.available * (1 - free_mem_ratio) + psutil.Process(os.getpid()).memory_info().vms
                         if mem is not None
                         else -1
                     ),
