@@ -21,6 +21,14 @@ from flaml.tune.sample import (
 )
 
 
+def test_log_sampling_with_base_below_one():
+    # The base does not change the distribution, so 0.5 has to give the same samples as 2.
+    for domain, args in ((loguniform, ()), (qloguniform, (0.5,)), (lograndint, ()), (qlograndint, (2,))):
+        expected = domain(2, 10, *args, base=2).sample(size=32, random_state=np.random.default_rng(123))
+        actual = domain(2, 10, *args, base=0.5).sample(size=32, random_state=np.random.default_rng(123))
+        np.testing.assert_allclose(actual, expected)
+
+
 def test_sampler():
     print(randn().sample(size=2))
     print(PolynomialExpansionSet(), BaseSampler())
