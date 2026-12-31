@@ -3871,7 +3871,7 @@ class AutoML(BaseEstimator):
                 self._iter_per_learner[estimator] += 1
                 if search_state.best_loss < self._state.best_loss:
                     best_config_sig = estimator + search_state.get_hist_config_sig(
-                        self.data_size_full, search_state.best_config
+                        self.data_size_full, search_state.best_evaluated_config
                     )
                     self._state.best_loss = search_state.best_loss
                     self._best_estimator = estimator

@@ -7,6 +7,7 @@ from sklearn.metrics import log_loss
 
 from flaml import AutoML, tune
 from flaml.automl.model import LGBMEstimator, XGBoostResourceLimit, XGBoostSklearnEstimator
+from flaml.automl.state import SearchState
 from flaml.automl.training_log import training_log_reader
 
 MANY = 5000  # far more trees than fit into the time limit
@@ -289,3 +290,65 @@ def test_cv_with_xgboost_without_num_boosted_rounds(monkeypatch, limited_folds, 
         verbose=0,
     )
     assert len(automl.model.estimator.get_booster().get_dump()) == expected
+
+
+def test_retrain_in_budget_when_only_the_evaluated_iterations_differ(monkeypatch):
+    lightgbm = pytest.importorskip("lightgbm")
+    trials = [(1, 0.4), (2, 0.5), (3, 0.2), (2, 0.3)]  # the trees and the loss: the first and the third are the best
+    n_trials = 0
+    retrained = []
+
+    class Limited(LGBMEstimator):
+        @classmethod
+        def search_space(cls, data_size, task, **params):
+            return {"n_estimators": {"domain": tune.randint(4, 100), "init_value": 4}}
+
+        def fit(self, X_train, y_train, budget=None, free_mem_ratio=0, **kwargs):
+            self.on_full_data = len(X_train) == 300
+            if self.on_full_data:
+                retrained.append(self.params["n_estimators"])
+            return super().fit(X_train, y_train, budget, free_mem_ratio, **kwargs)
+
+        def _callbacks(self, start_time, deadline, free_mem_ratio):
+            def stop(env):
+                if not self.on_full_data and env.iteration + 1 == trials[n_trials][0]:
+                    self.limited_iter = env.iteration + 1
+                    raise lightgbm.callback.EarlyStopException(env.iteration, env.evaluation_result_list)
+
+            return [stop]
+
+    def metric(*args, **kwargs):
+        nonlocal n_trials
+        loss = trials[n_trials][1]
+        n_trials += 1
+        return loss, {"loss": loss}
+
+    update = SearchState.update
+
+    # With these times, there is only time left for a trial or a retraining: it retrains after a trial that isn't better.
+    def update_with_long_trial(self, *args, **kwargs):
+        update(self, *args, **kwargs)
+        self.time2eval_best = 400
+
+    monkeypatch.setattr(SearchState, "update", update_with_long_trial)
+    monkeypatch.setattr(SearchState, "est_retrain_time", lambda self, sample_size: 300)
+    X, y = make_classification(300, 5, random_state=0)
+    automl = AutoML()
+    automl.add_learner("limited", Limited)
+    automl.fit(
+        X,
+        y,
+        task="classification",
+        metric=metric,
+        estimator_list=["limited"],
+        eval_method="holdout",
+        retrain_full="budget",
+        sample=False,
+        max_iter=len(trials),
+        time_budget=600,
+        verbose=0,
+    )
+    assert n_trials == len(trials)
+    assert automl.best_config["n_estimators"] == 4  # the lower bound, for both of the best trials
+    assert retrained == [1, 3]
+    assert n_trees(automl.model) == 3
