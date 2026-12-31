@@ -629,6 +629,17 @@ def test_sklearn_forecast_preserves_request_order_across_horizons():
     assert automl.predict(dated).index.freq == dated.index.freq
 
 
+def test_default_metric_for_forecasting_classes_is_accuracy():
+    rng = np.random.default_rng(0)
+    promo = rng.integers(0, 2, 80)
+    X = pd.DataFrame({"date": pd.date_range("2026-01-01", periods=80), "promo": promo})
+    y = pd.Series(np.where(rng.random(80) < 0.2, 1 - promo, promo), name="high_sales")
+    automl = AutoML(max_iter=2, verbose=0, mlflow_logging=False)
+    automl.fit(X, y, task="ts_forecast_classification", period=10, estimator_list=["rf"], eval_method="holdout")
+    assert automl._state.metric == "accuracy"
+    assert 0 <= automl.best_loss <= 1
+
+
 @pytest.mark.parametrize("period", [0, -1])
 def test_nonpositive_forecast_period_is_rejected_before_splitting(period):
     frame = pd.DataFrame({"date": pd.date_range("2026-01-01", periods=12), "target": np.arange(12.0)})

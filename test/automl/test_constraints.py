@@ -178,11 +178,10 @@ def _fit_with_metric(metric, metric_constraints, estimator_list=("lgbm",), **kwa
         task="classification",
         metric=metric,
         estimator_list=list(estimator_list),
-        eval_method="holdout",
         n_jobs=1,
         seed=1,
         metric_constraints=metric_constraints,
-        **{"verbose": 0, **kwargs},
+        **{"verbose": 0, "eval_method": "holdout", **kwargs},
     )
     return automl
 
@@ -709,6 +708,7 @@ def test_pred_time_constraint_reads_the_result():
         ("val_loss", "<=", np.array([float("nan")])),
         ("val_loss", "<=", np.array([0.5, 1.0])),
         ("val_loss", "<=", np.ma.masked),
+        ("val_loss", "<=", 1, "ignore"),
         None,
         {},
     ],
@@ -956,6 +956,48 @@ def test_missing_constraint_value_is_a_violation_in_search_and_selection(missing
     # change the coefficient for the measured ones, which is 1 after the feasible trial
     assert penalties[0] == penalties[3] > penalties[1] > penalties[4] == 5.0
     assert penalties[2] == 0
+
+
+@pytest.mark.parametrize("missing", MISSING, ids=["absent", "none", "nan", "masked", "array_of_none"])
+def test_missing_value_of_a_skipped_constraint_is_not_penalized(missing, caplog):
+    from flaml.automl.state import satisfies_metric_constraints
+    from flaml.tune.searcher.blendsearch import CFO
+
+    constraint = ("m", "<=", 0, "skip")
+    assert satisfies_metric_constraints(missing, [constraint])
+    for value in (5.0, "-1", np.array([-1, -1])):
+        assert not satisfies_metric_constraints({"m": value}, [constraint])
+    searcher = CFO(metric="loss", mode="min", space={"x": tune.uniform(-5, 5)}, metric_constraints=[constraint])
+    for i, (values, penalized) in enumerate([({"m": 5.0}, True), (missing, False)]):
+        result = {"loss": 1.0, "config": searcher.suggest(f"t{i}") or {"x": float(i)}, **values}
+        searcher.on_trial_complete(f"t{i}", result)
+        assert (result["loss_lagrange"] > 1.0) == penalized
+    assert searcher._metric_constraint_satisfied
+    assert not _warnings(caplog)
+
+
+@pytest.mark.parametrize("missing", [{}, {"gpu_memory": None}], ids=["absent", "none"])
+@pytest.mark.parametrize("eval_method", ["holdout", "cv"])
+@pytest.mark.parametrize("skip, best", [((), "rf"), (("skip",), "extra_tree")])
+def test_automl_constraint_that_only_one_learner_reports(skip, best, eval_method, missing):
+    def metric(X_val, y_val, estimator, *args, **kwargs):
+        if type(estimator).__name__ == "ExtraTreesEstimator":
+            return 0.1, dict(missing)
+        return 0.2, {"gpu_memory": 4}
+
+    constraints = [("gpu_memory", "<=", 8, *skip)]
+    automl = _fit_with_metric(
+        metric,
+        constraints,
+        ["rf", "extra_tree"],
+        eval_method=eval_method,
+        n_splits=3,
+        max_iter=4,
+        time_budget=-1,
+        learner_selector="roundrobin",
+    )
+    assert automl.best_estimator == best
+    assert automl.metric_constraints == constraints
 
 
 def _warnings(caplog):

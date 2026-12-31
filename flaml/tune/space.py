@@ -11,6 +11,7 @@ try:
 except (ImportError, AssertionError):
     from . import sample
     from .searcher.variant_generator import generate_variants
+import copy
 import logging
 from numbers import Number
 from typing import Any, Dict, Generator, List, Optional, Tuple, Union
@@ -203,6 +204,51 @@ def unflatten_hierarchical(config: Dict, space: Dict) -> Tuple[Dict, Dict]:
                             value = domain.cast(value)
             hier[key] = value
     return hier, subspace
+
+
+def copy_space(
+    space: Dict, low_cost_point: Dict, points_to_evaluate: Optional[List[Dict]] = None
+) -> Tuple[Dict, Dict, Optional[List[Dict]]]:
+    """Copy the parts of space and of the points in it which a search updates in place.
+
+    A search algorithm orders the choices in its own copy, so that the caller can use the same
+    space and points again. What the arguments share, such as a nested space or a list of
+    low-cost points, is also shared by the copies. Search domains in the points and choices
+    which are not nested spaces are not copied.
+
+    Returns:
+        The copies of space, low_cost_point and points_to_evaluate.
+    """
+    copies = {}
+
+    def copy_part(part):
+        if not isinstance(part, (dict, sample.Domain)):
+            return part
+        if id(part) not in copies:
+            copies[id(part)] = new = copy.copy(part)
+            if isinstance(part, dict):
+                for key, value in part.items():
+                    new[key] = copy_part(value)
+            elif isinstance(part, sample.Categorical):
+                new.categories = [copy_part(cat) if isinstance(cat, dict) else cat for cat in part.categories]
+        return copies[id(part)]
+
+    def copy_point(part):
+        if not isinstance(part, (dict, list)):
+            # a search domain which is part of the space has to match its copy there
+            return copies.get(id(part), part)
+        if id(part) not in copies:
+            copies[id(part)] = new = copy.copy(part)
+            for key, value in part.items() if isinstance(part, dict) else enumerate(part):
+                new[key] = copy_point(value)
+        return copies[id(part)]
+
+    new_space = copy_part(space)
+    for part in copies.values():
+        if isinstance(part, sample.Categorical):
+            # a choice which is also a hyperparameter elsewhere in the space has to match its copy
+            part.categories = [copies.get(id(cat), cat) for cat in part.categories]
+    return new_space, copy_point(low_cost_point), copy_point(points_to_evaluate)
 
 
 def add_cost_to_space(space: Dict, low_cost_point: Dict, choice_cost: Dict):

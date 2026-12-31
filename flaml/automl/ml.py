@@ -21,6 +21,7 @@ from flaml.automl.spark.utils import len_labels
 from flaml.automl.task.factory import task_factory
 from flaml.automl.task.task import Task
 from flaml.automl.time_series import TimeSeriesDataset
+from flaml.tune._objectives import _is_missing
 
 try:
     from xgboost import XGBClassifier
@@ -167,10 +168,14 @@ def metric_loss_score(
 
             if metric_name.startswith("seqeval"):
                 y_processed_true = [[labels[tr] for tr in each_list] for each_list in y_processed_true]
-            elif metric_name in ("pearsonr", "spearmanr"):
-                y_processed_true = (
-                    y_processed_true.to_list() if isinstance(y_processed_true, Series) else list(y_processed_true)
-                )
+            else:
+                # evaluate uses [0] to inspect inputs, which is a label lookup on a pandas Series.
+                if isinstance(y_processed_true, Series):
+                    y_processed_true = y_processed_true.to_list()
+                elif metric_name in ("pearsonr", "spearmanr"):
+                    y_processed_true = list(y_processed_true)
+                if isinstance(y_processed_predict, Series):
+                    y_processed_predict = y_processed_predict.to_list()
             score_dict = metric.compute(predictions=y_processed_predict, references=y_processed_true)
             if not isinstance(score_dict, dict):
                 # e.g. wer and cer return the score itself
@@ -273,6 +278,13 @@ def sklearn_metric_loss_score(
     """
 
     metric_name = metric_name.lower()
+    if (
+        metric_name.startswith("roc_auc")
+        and np.shape(y_predict)[1:] == (2,)
+        and np.shape(y_true)[1:] != (2,)  # multilabel targets have a column for each label
+    ):
+        # for two classes, roc_auc_score only accepts the scores of the second class
+        y_predict = np.asarray(y_predict)[:, 1]
 
     if "r2" == metric_name:
         score = 1.0 - r2_score(y_true, y_predict, sample_weight=sample_weight)
@@ -373,7 +385,7 @@ def to_numpy(x):
     if isinstance(x, (Series, DataFrame)):
         x = x.values
     else:
-        x = np.ndarray(x)
+        x = np.asarray(x)
 
     return x.reshape((-1, 1))
 
@@ -707,6 +719,9 @@ def multi_class_curves(
             "Pass one column for each class in y_true, in sorted class order."
         )
     y_true_binary = label_binarize(y_true, classes=classes)
+    if len(classes) == 2 and y_true_binary.shape[1] == 1:
+        # For binary labels, expand the single indicator for classes[1] unless already one-hot encoded.
+        y_true_binary = np.hstack((1 - y_true_binary, y_true_binary))
 
     curve_x, curve_y = {}, {}
     for i in range(len(classes)):
@@ -799,13 +814,20 @@ def default_cv_score_agg_func(val_loss_folds, log_metrics_folds):
         if metrics_to_log is None:
             metrics_to_log = single_fold
         elif isinstance(metrics_to_log, dict):
-            metrics_to_log = {k: metrics_to_log[k] + v for k, v in single_fold.items()}
+            # a metric without a value in one of the folds has no average: it stays None
+            folds = metrics_to_log, single_fold
+            metrics_to_log = {
+                k: None if any(_is_missing(fold.get(k)) for fold in folds) else metrics_to_log[k] + single_fold[k]
+                for k in {**metrics_to_log, **single_fold}
+            }
         else:
             metrics_to_log += single_fold
     if metrics_to_log:
         n = len(val_loss_folds)
         metrics_to_log = (
-            {k: v / n for k, v in metrics_to_log.items()} if isinstance(metrics_to_log, dict) else metrics_to_log / n
+            {k: None if _is_missing(v) else v / n for k, v in metrics_to_log.items()}
+            if isinstance(metrics_to_log, dict)
+            else metrics_to_log / n
         )
     return metric_to_minimize, metrics_to_log
 

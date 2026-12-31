@@ -39,8 +39,11 @@ def test_switch_classification_head_with_local_checkpoint(tmp_path, source_label
         torch.set_num_threads(previous_threads)
 
 
-@pytest.mark.parametrize("task,num_labels", [("seq-classification", 2), ("seq-regression", 1)])
-def test_offline_automl_fit_and_predict_with_local_checkpoint(tmp_path, task, num_labels):
+@pytest.mark.parametrize(
+    "task,num_labels,column",
+    [("seq-classification", 2, "text"), ("seq-classification", 2, 0), ("seq-regression", 1, "text")],
+)
+def test_offline_automl_fit_and_predict_with_local_checkpoint(tmp_path, task, num_labels, column):
     import numpy as np
     import pandas as pd
 
@@ -52,7 +55,7 @@ def test_offline_automl_fit_and_predict_with_local_checkpoint(tmp_path, task, nu
         checkpoint = tmp_path / "checkpoint"
         checkpoint.mkdir()
         create_local_checkpoint(checkpoint, 3)
-        X = pd.DataFrame({"text": ["hello world", "good example", "bad example", "hello example"] * 3})
+        X = pd.DataFrame({column: ["hello world", "good example", "bad example", "hello example"] * 3})
         y = np.array([0, 1, 0, 1] * 3) if num_labels == 2 else np.linspace(0.0, 1.0, len(X))
         automl = AutoML(
             estimator_list=["transformer"],

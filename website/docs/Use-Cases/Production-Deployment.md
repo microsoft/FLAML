@@ -89,7 +89,7 @@ If you do not need the data transformer (because your serving pipeline preproces
 FLAML applies two layers of preprocessing inside `automl.predict(X)`:
 
 1. **Task-level preprocessing** — handled by the internal `DataTransformer`: type coercions, NaN handling, categorical encoding, datetime expansion.
-1. **Estimator-level preprocessing** — handled by the estimator wrapper itself (e.g., `Normalizer` for the `SGDEstimator`, sparse-input conversion for XGBoost).
+1. **Estimator-level preprocessing** — handled by the estimator wrapper itself (e.g., `StandardScaler` for the `SGDEstimator`, sparse-input conversion for XGBoost).
 
 Calling `automl.predict(X)` chains both layers automatically. When you need to reach a single ensemble component or write a custom inference pipeline, call them explicitly:
 

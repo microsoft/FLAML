@@ -65,6 +65,7 @@ from flaml.fabric.logger import init_kusto_logger
 from flaml.fabric.telemetry import log_telemetry
 from flaml.tune._objectives import (
     _as_python_number,
+    _is_skip,
     _is_valid_score,
     _metric_constraint_violations,
     _real_kind,
@@ -224,7 +225,11 @@ def _select_training_log_record(log_file_name, record_id, time_budget, train_bes
             duration = record.wall_clock_time
             if not np.isfinite(record.validation_loss):
                 continue
-            if best is None or not train_best or record.is_better_than(best.validation_loss, best.sample_size):
+            if (
+                best is None
+                or not train_best
+                or record.is_better_than(best.validation_loss, best.sample_size, best.metric_constraints_satisfied)
+            ):
                 best = record
     if saw_record and best is None:
         raise ValueError("No finite validation-loss record is eligible for retraining.")
@@ -424,6 +429,10 @@ class AutoML(BaseEstimator):
                 a stack when at least two learners are available. A stacking
                 dict accepts 'passthrough', 'final_estimator' and 'n_jobs'.
                 A custom final estimator uses its supplied hyperparameters.
+                In a sequential internal holdout, omitting it with
+                retrain_full=False passes the fitted search winner to the
+                stacker. With retrain_full=True, scikit-learn supplies
+                LogisticRegression for classification or RidgeCV for regression.
                 The lowercase string `"caruana"` learns voting weights from
                 held-out predictions of local tabular classification or
                 regression trials. The equivalent dict is `{"method": "caruana"}`. Use
@@ -572,7 +581,10 @@ class AutoML(BaseEstimator):
                 in the following format: the first element of the 3-tuple is the name of the
                 metric, the second element is the inequality sign chosen from ">=" and "<=",
                 and the third element is the constraint value. E.g., `('val_loss', '<=', 0.1)`.
-                Note that all the metric names in metric_constraints need to be reported via
+                With "skip" as a fourth element, e.g., `('gpu_memory', '<=', 8, 'skip')`, the constraint
+                isn't checked for a trial that has no value or NaN for the metric. Otherwise, such a
+                trial doesn't satisfy the constraint.
+                Note that the metrics in metric_constraints need to be reported via
                 the metrics_to_log dictionary returned by a customized metric function.
                 The customized metric function shall be provided via the `metric` key word
                 argument of the fit() function or the automl constructor.
@@ -1408,7 +1420,9 @@ class AutoML(BaseEstimator):
             n_jobs: An integer of the number of threads for training | default=-1.
                 Use all available resources when n_jobs == -1.
             train_best: A boolean of whether to train the best config in the
-                time budget; if false, train the last config in the budget.
+                time budget, preferring trials that satisfied the original metric
+                constraints when recorded, then lower validation loss. If false,
+                train the last config in the budget.
             train_full: A boolean of whether to train on the full data. If true,
                 eval_method and sample_size in the log file will be ignored.
             record_id: the ID of the training log record from which the model will
@@ -2464,6 +2478,10 @@ class AutoML(BaseEstimator):
                 a stack when at least two learners are available. A stacking
                 dict accepts 'passthrough', 'final_estimator' and 'n_jobs'.
                 A custom final estimator uses its supplied hyperparameters.
+                In a sequential internal holdout, omitting it with
+                retrain_full=False passes the fitted search winner to the
+                stacker. With retrain_full=True, scikit-learn supplies
+                LogisticRegression for classification or RidgeCV for regression.
                 The lowercase string `"caruana"` learns voting weights from
                 held-out predictions of local tabular classification or
                 regression trials. The equivalent dict is `{"method": "caruana"}`. Use
@@ -2613,7 +2631,10 @@ class AutoML(BaseEstimator):
                 in the following format: the first element of the 3-tuple is the name of the
                 metric, the second element is the inequality sign chosen from ">=" and "<=",
                 and the third element is the constraint value. E.g., `('precision', '>=', 0.9)`.
-                Note that all the metric names in metric_constraints need to be reported via
+                With "skip" as a fourth element, e.g., `('gpu_memory', '<=', 8, 'skip')`, the constraint
+                isn't checked for a trial that has no value or NaN for the metric. Otherwise, such a
+                trial doesn't satisfy the constraint.
+                Note that the metrics in metric_constraints need to be reported via
                 the metrics_to_log dictionary returned by a customized metric function.
                 The customized metric function shall be provided via the `metric` key word argument
                 of the fit() function or the automl constructor.
@@ -2818,8 +2839,9 @@ class AutoML(BaseEstimator):
                     # the number that a 0-d or one-element array holds
                     threshold = _as_python_number(threshold)
                 valid = (
-                    len(constraint) == 3
+                    len(constraint) in (3, 4)
                     and constraint[1] in ("<=", ">=")
+                    and _is_skip(constraint[3:])
                     and _real_kind(_scalar(threshold)) == "number"
                 )
             except (TypeError, KeyError, IndexError):
@@ -2827,9 +2849,10 @@ class AutoML(BaseEstimator):
             if not valid:
                 raise ValueError(
                     "Each metric constraint must be a (metric, sign, threshold) tuple with sign '<=' or '>=' "
-                    f"and a numeric threshold other than NaN, got {constraint!r} in metric_constraints."
+                    "and a numeric threshold other than NaN, optionally with 'skip' as the fourth item, "
+                    f"got {constraint!r} in metric_constraints."
                 )
-            self._metric_constraints[i] = (*constraint[:2], threshold)
+            self._metric_constraints[i] = (*constraint[:2], threshold, *constraint[3:])
         if np.isfinite(pred_time_limit):
             self._metric_constraints.append(("pred_time", "<=", pred_time_limit))
         verbose = self._settings.get("verbose") if verbose is None else verbose
@@ -3493,17 +3516,17 @@ class AutoML(BaseEstimator):
                 result["val_loss"] = np.inf
                 return
         metrics = result.get("metric_for_logging")
-        for name, sign, threshold in self.metric_constraints:
+        for constraint in self.metric_constraints:
+            name, sign, threshold, *skip = constraint
             if (
                 name == "pred_time"
+                and not skip
                 and callable(self._state.metric)
                 and (not isinstance(metrics, dict) or name not in metrics)
             ):
                 result["val_loss"] = np.inf
                 return
-            violation = (
-                _metric_constraint_violations(result, [(name, sign, threshold)])[0] if sign in ("<=", ">=") else None
-            )
+            violation = _metric_constraint_violations(result, [constraint])[0] if sign in ("<=", ">=") else None
             if violation is None:
                 raise ValueError(f"Invalid or missing metric constraint: {name} {sign} {threshold}")
             if violation > 0:
@@ -3746,6 +3769,11 @@ class AutoML(BaseEstimator):
                 estimator,
                 search_state.sample_size,
                 **({"training_info": training_info} if training_info is not None else {}),
+                **(
+                    {"metric_constraints_satisfied": search_state.metric_constraints_satisfied}
+                    if search_state.metric_constraints
+                    else {}
+                ),
             )
 
     def _search_sequential(self, caruana=None):
@@ -4208,10 +4236,8 @@ class AutoML(BaseEstimator):
                     # the total degree of parallelization = parallelization degree per estimator * parallelization degree of ensemble
                 )
                 if isinstance(self._ensemble, dict):
-                    # Note: If a custom final_estimator is provided, it is used as-is without
-                    # hyperparameter tuning. The user is responsible for setting appropriate
-                    # parameters or using defaults. If not provided, the best model found
-                    # during the search (self._trained_estimator) is used.
+                    # Use the fitted winner if retained. After full retraining, None selects
+                    # scikit-learn's LogisticRegression for classification or RidgeCV for regression.
                     final_estimator = self._ensemble.get("final_estimator", self._trained_estimator)
                     passthrough = self._ensemble.get("passthrough", True)
                     ensemble_n_jobs = self._ensemble.get("n_jobs", ensemble_n_jobs)

@@ -60,13 +60,13 @@ The optimization metric is specified via the `metric` argument. It can be either
 
 - Built-in metric.
 
-  - 'accuracy': 1 - accuracy as the corresponding metric to minimize.
+  - 'accuracy': 1 - accuracy as the corresponding metric to minimize. Default metric for 'ts_forecast_classification'.
   - 'log_loss': default metric for multiclass classification.
   - 'r2': 1 - r2_score as the corresponding metric to minimize. Default metric for regression.
   - 'rmse': root mean squared error.
   - 'mse': mean squared error.
   - 'mae': mean absolute error.
-  - 'mape': mean absolute percentage error.
+  - 'mape': mean absolute percentage error. Default metric for the other time series forecasting tasks.
   - 'roc_auc': minimize 1 - roc_auc_score. Default metric for binary classification.
   - 'roc_auc_ovr': minimize 1 - roc_auc_score with `multi_class="ovr"`.
   - 'roc_auc_ovo': minimize 1 - roc_auc_score with `multi_class="ovo"`.
@@ -508,10 +508,13 @@ A trial with a missing or NaN value for a constrained metric doesn't satisfy the
 The constraints are checked only on the search trials:
 
 - The model retrained on the full data (`retrain_full=True`, the default) and the stacked model (`ensemble=True`) aren't checked against them.
-- `retrain_from_log` still picks the record with the lowest validation loss.
+- With `train_best=True`, `retrain_from_log` prefers configurations that satisfied the metric constraints during the original search, then the lowest validation loss. If none did, it uses the lowest loss. Logs created before feasibility was recorded retain their original loss-only ordering. Explicit `record_id` and `train_best=False` selection are unchanged.
 - With `max_iter` < 2, no search is run, so the constraints aren't checked.
 
 A constrained metric must be reported for every trial: a trial without it, or with a NaN value, doesn't satisfy the constraint.
+If only some trials report the metric, add `"skip"` as a fourth element, e.g., `("gpu_memory", "<=", 8, "skip")` when only some learners use a GPU. The constraint is then not checked for trials without a value.
+Check the name of the metric carefully in this case: a constraint on a metric that no trial reports is never checked.
+
 For example, `train_loss` is only reported with `log_training_metric=True` (or by a custom metric function):
 
 ```python
@@ -546,7 +549,7 @@ Set `ensemble=True` or pass a dictionary of stacking options. With at least two 
 
 During training, scikit-learn generates the inputs for the final estimator using cross-validation. Each base learner predicts a fold using a copy trained on the other folds. For classification, base learners with `predict_proba` supply class probabilities. The final estimator learns from those predictions and the known outcomes. When you call `predict_proba` on new rows, the fitted base learners provide the inputs for the fitted final estimator.
 
-- `final_estimator` lets you choose the model that combines the predictions. FLAML uses the parameters you specify on that estimator and its defaults for the remaining parameters.
+- `final_estimator` lets you choose the model that combines the predictions. Set the parameters when you construct the estimator. FLAML does not tune it.
 - `passthrough` controls whether the final estimator also uses the original features after FLAML prepares them. It defaults to `True`. If fitting with those columns raises a `ValueError`, FLAML retries with only the base learners' outputs. For example, a categorical feature can cause the first fit to fail.
 - `n_jobs` controls parallelism in the stacker.
 

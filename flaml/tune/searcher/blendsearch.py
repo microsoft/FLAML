@@ -4,6 +4,7 @@
 #  * project root for license information.
 import pickle
 import time
+from functools import partial
 from typing import Callable, Dict, List, Optional, Tuple, Union
 
 import numpy as np
@@ -33,7 +34,7 @@ from .._objectives import (
     _with_lexico_defaults,
 )
 from ..result import TIME_TOTAL_S
-from ..space import add_cost_to_space, define_by_run_func, indexof, is_constant, normalize
+from ..space import add_cost_to_space, copy_space, define_by_run_func, indexof, is_constant, normalize
 from ..trial import flatten_dict, unflatten_dict
 from .flow2 import FLOW2
 from .search_thread import SearchThread
@@ -74,7 +75,7 @@ class BlendSearch(Searcher):
         reduction_factor: Optional[float] = None,
         global_search_alg: Optional[Searcher] = None,
         config_constraints: Optional[List[Tuple[Callable[[dict], float], str, float]]] = None,
-        metric_constraints: Optional[List[Tuple[str, str, float]]] = None,
+        metric_constraints: Optional[List[Union[Tuple[str, str, float], Tuple[str, str, float, str]]]] = None,
         seed: Optional[int] = 20,
         cost_attr: Optional[str] = "auto",
         cost_budget: Optional[float] = None,
@@ -132,7 +133,8 @@ class BlendSearch(Searcher):
                 E.g., `[("precision", ">=", 0.9)]`. The sign can be ">=" or "<=".
                 A nested metric is named by its keys joined with "/", e.g., "val/precision".
                 A trial that reports NaN for a constrained metric, or no numeric value for it,
-                is treated as violating the constraint.
+                is treated as violating the constraint. With "skip" as the fourth item, e.g.,
+                `("gpu_memory", "<=", 8, "skip")`, the constraint isn't checked for such a trial.
             seed: An integer of the random seed.
             cost_attr: None or str to specify the attribute to evaluate the cost of different trials.
                 Default is "auto", which means that we will automatically choose the cost attribute to use (depending
@@ -188,6 +190,10 @@ class BlendSearch(Searcher):
         self._use_incumbent_result_in_evaluation = use_incumbent_result_in_evaluation
         self.lexico_objectives = _with_lexico_defaults(lexico_objectives)
         init_config = low_cost_partial_config or {}
+        if space:
+            space, init_config, points_to_evaluate = self._copy_space(
+                global_search_alg, space, init_config, points_to_evaluate
+            )
         if not init_config:
             logger.info(
                 "No low-cost partial config given to the search algorithm. "
@@ -258,6 +264,10 @@ class BlendSearch(Searcher):
         self._ls.lexico_objectives = self.lexico_objectives
         if global_search_alg is not None:
             self._gs = global_search_alg
+            if space and hasattr(self._gs, "space") and not callable(getattr(self._gs, "_space", None)):
+                # The global search has to see the choices in the same order as the local search.
+                # If it samples with a function, _copy_space has already done what is needed.
+                self._gs.space = space
         elif getattr(self, "__name__", None) != "CFO":
             # Use define-by-run for OptunaSearch when needed:
             # - Hierarchical/conditional spaces are best supported via define-by-run.
@@ -277,8 +287,6 @@ class BlendSearch(Searcher):
 
             self._use_define_by_run = use_define_by_run
             if use_define_by_run:
-                from functools import partial
-
                 gs_space = partial(define_by_run_func, space=space)
                 evaluated_rewards = None  # not supported by define-by-run
             else:
@@ -344,6 +352,27 @@ class BlendSearch(Searcher):
         if space is not None:
             self._init_search()
 
+    @staticmethod
+    def _copy_space(global_search, space, init_config, points_to_evaluate):
+        """Copy the space and the points in it, so that the caller can use them for another search.
+
+        The choices are sorted in place. A custom function as the global search samples from the
+        caller's space and needs the same order there. Nothing is copied in this case, unless the
+        function is a partial of define_by_run_func, which can use the copy instead.
+        """
+        gs_space = getattr(global_search, "_space", None)
+        if callable(gs_space) and not (
+            isinstance(gs_space, partial)
+            and gs_space.func is define_by_run_func
+            and gs_space.keywords.get("space") is space
+        ):
+            return space, init_config, points_to_evaluate
+        space, init_config, points_to_evaluate = copy_space(space, init_config, points_to_evaluate)
+        if callable(gs_space):
+            global_search._space = partial(gs_space, space=space)
+            global_search.space = space  # the search decodes the sampled choices with it
+        return space, init_config, points_to_evaluate
+
     def set_search_properties(
         self,
         metric: Optional[str] = None,
@@ -351,6 +380,11 @@ class BlendSearch(Searcher):
         config: Optional[Dict] = None,
         **spec,
     ) -> bool:
+        if config and not self._ls.space:
+            config, self._ls.init_config, self._points_to_evaluate = self._copy_space(
+                self._gs, config, self._ls.init_config, self._points_to_evaluate
+            )
+            self._ls.best_config = flatten_dict(self._ls.init_config)
         metric_changed = mode_changed = False
         if metric and self._metric != metric:
             metric_changed = True
@@ -382,9 +416,12 @@ class BlendSearch(Searcher):
                         seed=self._gs_seed,
                         sampler=self._gs._sampler,
                     )
+                    self._gs.space = config
                 else:
                     self._gs.set_search_properties(metric, mode, config)
-                self._gs.space = config
+                    if not (callable(getattr(self._gs, "_space", None)) and hasattr(self._gs, "space")):
+                        # a custom function that has a space keeps it, as in __init__
+                        self._gs.space = config
             self._init_search()
         else:
             if metric_changed or mode_changed:
@@ -600,7 +637,11 @@ class BlendSearch(Searcher):
         # feasible one when its objective is far better; _metric_target prefers the feasible one
         cap = self.penalty**2
         reported = {key: value for key, value in result.items() if not isinstance(value, _PlaceholderCost)}
-        for i, violation in enumerate(_metric_constraint_violations(reported, self._metric_constraints)):
+        constraints = self._metric_constraints
+        if reward_only:
+            # the other metrics are unknown here, not missing, so "skip" doesn't apply
+            constraints = [constraint[:3] for constraint in constraints]
+        for i, violation in enumerate(_metric_constraint_violations(reported, constraints)):
             if violation is None:
                 if reward_only:
                     # the result can still start a local search

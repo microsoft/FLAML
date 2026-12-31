@@ -127,6 +127,9 @@ def _restore_record_types(data):
 
 
 class TrainingLogRecord:
+    # Legacy records have no constraint information; keep their loss-only ordering.
+    metric_constraints_satisfied = True
+
     def __init__(
         self,
         record_id: int,
@@ -139,6 +142,7 @@ class TrainingLogRecord:
         learner: str,
         sample_size: int,
         training_info=None,
+        metric_constraints_satisfied=None,
     ):
         self.record_id = record_id
         self.iter_per_learner = iter_per_learner
@@ -151,14 +155,19 @@ class TrainingLogRecord:
         self.sample_size = sample_size
         if training_info is not None:
             self.training_info = training_info
+        if metric_constraints_satisfied is not None:
+            self.metric_constraints_satisfied = metric_constraints_satisfied
 
     def dump(self, fp: IO[str]):
         fp.write(str(self))
 
-    def is_better_than(self, loss, sample_size):
-        return np.isfinite(self.validation_loss) and (
-            self.validation_loss < loss
-            or self.validation_loss == loss
+    def is_better_than(self, loss, sample_size, metric_constraints_satisfied=True):
+        if not np.isfinite(self.validation_loss):
+            return False
+        if self.metric_constraints_satisfied != metric_constraints_satisfied:
+            return self.metric_constraints_satisfied
+        return self.validation_loss < loss or (
+            self.validation_loss == loss
             and sample_size is not None
             and self.sample_size is not None
             and self.sample_size > sample_size
@@ -184,6 +193,7 @@ class TrainingLogWriter:
         self.file = None
         self.current_best_loss_record_id = None
         self.current_best_loss = float("+inf")
+        self.current_best_feasible = False
         self.current_sample_size = None
         self.current_record_id = 0
 
@@ -226,6 +236,7 @@ class TrainingLogWriter:
         learner,
         sample_size,
         training_info=None,
+        metric_constraints_satisfied=None,
     ):
         if self.file is None:
             raise OSError("Call open() to open the output file first.")
@@ -242,12 +253,14 @@ class TrainingLogWriter:
             learner,
             int(sample_size) if sample_size is not None else None,
             training_info,
+            metric_constraints_satisfied,
         )
-        is_best = record.is_better_than(self.current_best_loss, self.current_sample_size)
+        is_best = record.is_better_than(self.current_best_loss, self.current_sample_size, self.current_best_feasible)
         self.file.write(str(record) + "\n")
         self.file.flush()
         if is_best:
             self.current_best_loss = record.validation_loss
+            self.current_best_feasible = record.metric_constraints_satisfied
             self.current_sample_size = record.sample_size
             self.current_best_loss_record_id = self.current_record_id
         self.current_record_id += 1
