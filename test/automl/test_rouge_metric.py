@@ -115,6 +115,24 @@ def test_huggingface_metrics_accept_series_labels(metric_modules, metric_name, r
         assert metric.compute.call_args.kwargs["predictions"] is predictions
 
 
+def test_seqeval_accepts_series_predictions_and_labels(metric_modules):
+    _, evaluate_module = metric_modules
+    metric = Mock()
+    metric.compute.return_value = {"overall_f1": 0.75}
+    evaluate_module.load = Mock(return_value=metric)
+
+    predictions = [["B-PER", "O"], ["O", "B-LOC"]]
+    y_pred = pd.Series(predictions, index=[81, 80])
+    y_true = pd.Series([[1, 0], [2, 0]], index=y_pred.index)
+    labels = ["O", "B-PER", "B-LOC"]
+
+    assert metric_loss_score("seqeval:overall_f1", y_pred, y_true, labels=labels) == pytest.approx(0.25)
+    actual = metric.compute.call_args.kwargs
+    assert isinstance(actual["predictions"], list)
+    assert isinstance(actual["references"], list)
+    metric.compute.assert_called_once_with(predictions=predictions, references=[["B-PER", "O"], ["B-LOC", "O"]])
+
+
 @pytest.mark.parametrize("metric_name, is_min", [("wer", True), ("cer", True), ("ter", True), ("chrf", False)])
 def test_huggingface_metric_direction(metric_name, is_min):
     assert is_min_metric(metric_name) == is_min
