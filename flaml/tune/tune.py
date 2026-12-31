@@ -1573,7 +1573,7 @@ def run(
                             raise
                         logger.exception("Failed to complete an errored trial.")
                 num_failures = 0
-                if trial_to_run.last_result is None:
+                if result is None and trial_to_run.last_result is None:
                     # application stops tuning by returning None
                     # TODO document this feature when it is finalized
                     break
