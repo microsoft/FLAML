@@ -60,13 +60,13 @@ The optimization metric is specified via the `metric` argument. It can be either
 
 - Built-in metric.
 
-  - 'accuracy': 1 - accuracy as the corresponding metric to minimize.
+  - 'accuracy': 1 - accuracy as the corresponding metric to minimize. Default metric for 'ts_forecast_classification'.
   - 'log_loss': default metric for multiclass classification.
   - 'r2': 1 - r2_score as the corresponding metric to minimize. Default metric for regression.
   - 'rmse': root mean squared error.
   - 'mse': mean squared error.
   - 'mae': mean absolute error.
-  - 'mape': mean absolute percentage error.
+  - 'mape': mean absolute percentage error. Default metric for the other time series forecasting tasks.
   - 'roc_auc': minimize 1 - roc_auc_score. Default metric for binary classification.
   - 'roc_auc_ovr': minimize 1 - roc_auc_score with `multi_class="ovr"`.
   - 'roc_auc_ovo': minimize 1 - roc_auc_score with `multi_class="ovo"`.

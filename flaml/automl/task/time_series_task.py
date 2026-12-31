@@ -554,7 +554,8 @@ class TimeSeriesTask(Task):
     def default_metric(self, metric: str) -> str:
         assert self.is_ts_forecast(), "If this is not a TS forecasting task, this code should never have been called"
         if metric == "auto":
-            return "mape"
+            # a percentage error of class labels has no meaning, and it explodes when the true label is 0
+            return "accuracy" if self.is_classification() else "mape"
         else:
             return metric
 
