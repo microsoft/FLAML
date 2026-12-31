@@ -4,6 +4,7 @@ import threading
 from contextlib import contextmanager
 from datetime import datetime
 from test.conftest import CatBoostClassifier
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
@@ -199,6 +200,30 @@ def test_forked_process_does_not_keep_the_memory_limit():
         inherited.__exit__(None, None, None)
         assert os.waitpid(pid, 0)[1] == 0
     assert current() == original
+
+
+def test_memory_limit_is_based_on_the_address_space(monkeypatch):
+    import flaml.automl.model as model_module
+
+    limits = []
+
+    @contextmanager
+    def record_limit(memory_limit, time_limit):
+        limits.append(memory_limit)
+        yield
+
+    # the address space is much larger than the memory in use, like with large libraries
+    memory_info = SimpleNamespace(rss=10, vms=1000)
+    psutil = SimpleNamespace(
+        virtual_memory=lambda: SimpleNamespace(available=100),
+        Process=lambda pid: SimpleNamespace(memory_info=lambda: memory_info),
+    )
+    monkeypatch.setattr(model_module, "psutil", psutil)
+    monkeypatch.setattr(model_module, "resource", object())  # it doesn't exist on Windows
+    monkeypatch.setattr(model_module, "limit_resource", record_limit)
+    X = np.random.RandomState(0).rand(20, 2)
+    LRL2Classifier().fit(X, (X[:, 0] > 0.5).astype(int), free_mem_ratio=0.5)
+    assert limits == [1050]
 
 
 @pytest.mark.skipif(CatBoostClassifier is None, reason="catboost is not installed")
