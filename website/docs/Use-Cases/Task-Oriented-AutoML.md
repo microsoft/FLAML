@@ -533,15 +533,30 @@ automl.fit(
 
 By default, `AutoML.fit()` returns the best individual model found during the search. For tabular classification and regression, you can also combine several models.
 
-| Argument passed to `fit()` | How FLAML predicts |
-| --- | --- |
-| `ensemble=False` (default) | Use the individual trial with the best validation result. |
-| `ensemble=True` | Fit a stacker that learns how to use the predictions of eligible learners. |
-| `ensemble="caruana"` | Learn weights from validation predictions and average the selected models. Multiple configurations of the same learner can contribute. |
+| Argument passed to `fit()` | How FLAML predicts                                                                                                                     |
+| -------------------------- | -------------------------------------------------------------------------------------------------------------------------------------- |
+| `ensemble=False` (default) | Use the individual trial with the best validation result.                                                                              |
+| `ensemble=True`            | Fit a stacker that learns how to use the predictions of eligible learners.                                                             |
+| `ensemble="caruana"`       | Learn weights from validation predictions and average the selected models. Multiple configurations of the same learner can contribute. |
 
 `False` and `True` are Python booleans. Write them without quotes. Caruana is a named method. Write its name as the lowercase Python string `"caruana"` or `'caruana'`. Both quote styles represent the same value. The equivalent dictionary form, `ensemble={"method": "caruana"}`, lets you add voting options such as `max_candidates` or `iterations`. A dictionary with stacking options such as `final_estimator` uses the existing stacking interface.
 
 Each `fit()` produces one predictor. To compare stacking and voting, create two `AutoML` instances and fit them on the same training rows using the same metric and search budget. Set `ensemble=True` on one and `ensemble="caruana"` on the other. Each fit runs its own search. Compare predictions from the two fitted objects on the same held-out rows. If you use those scores to pick an ensemble, reserve a separate test set to estimate the selected ensemble's performance.
+
+#### Choosing an ensemble
+
+**Try Caruana first when you need good probability estimates for a multiclass task, your training budget is tight, or you want several configurations of the same learner to contribute.** Caruana reuses the validation predictions from the search. It can give some weight to a model that does well on one set of records and more weight to another model that does well elsewhere. In the independent benchmark below, the faster selection step left time to try more configurations, and the vote often achieved lower multiclass log loss than either stack. If the models make similar errors, or one configuration is already much better on your data, the average may offer little benefit.
+
+**Compare with native stacking when you have several eligible learner families and can afford its extra fits.** A stack trains a final model that learns how to use the base learners' outputs. If the original features pass through to that final model, it can also use information directly from those features. Native stacking is a useful candidate for binary classification, regression, and cases where you have a fixed number of trials and can spend more time on the ensemble. When the classification stack's logistic regression reaches its iteration limit, try the [standardized logistic pipeline](#standardizing-the-inputs-of-a-classification-stack). Judge it by held-out predictive quality and training cost. In the benchmark, the pipeline eliminated convergence warnings, and held-out results varied by dataset.
+
+**Use the single search winner when serving latency or model size matters, or when the ensembles fall short of the improvement your application needs.** Evaluate these choices on the same held-out rows using the metric you care about. If you have a training deadline, measure the whole `fit()`, including ensemble selection and final training. If predictions need to be fast, measure them on representative requests. Use a separate test set after deciding which predictor to deploy.
+
+| Situation                                                                | What to try                                                                                                                                                    |
+| ------------------------------------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Multiclass probability estimates with limited training time              | Compare `ensemble="caruana"` and the single model first. Include the native stack if training time permits.                                                    |
+| Several eligible learner families and time for extra fits                | Compare `ensemble=True` and Caruana. For binary ranking use a metric such as ROC AUC. For regression use an error metric in your target's units, such as RMSE. |
+| Logistic meta-estimator raises a convergence warning                     | Supply `StandardScaler()` and `LogisticRegression(max_iter=2000)` as a pipeline in the stacking dictionary, then compare the scores.                           |
+| Serving latency, deployment size, or reproducible gains are the priority | Keep `ensemble=False` unless an ensemble meets your application's quality and resource targets.                                                                |
 
 #### Stacking
 
@@ -682,6 +697,24 @@ FLAML uses [ensemble selection with replacement](https://doi.org/10.1145/1015330
 
 - Classification supports `accuracy`, `micro_f1`, `macro_f1` and `log_loss`. Binary tasks also support `f1`, `ap`, `roc_auc` and `roc_auc_weighted`. For multiclass AUC, use `roc_auc_ovr`, `roc_auc_ovo` or their weighted variants.
 - Regression supports `r2`, `mse`, `rmse`, `mae` and `mape`.
+
+Acceleration is automatic for eligible unweighted `roc_auc`, `log_loss`, and `rmse` inputs. FLAML evaluates promising additions with the same metric used by the search, keeping the same selection rule and tie order. The ordinary scorer handles weighted validation, other supported metrics, and inputs outside the accelerated calculations' assumptions. The log-loss acceleration requires scikit-learn 1.7 or later.
+
+#### Benchmark evidence
+
+A separate FLAML 3.1.0 study tested accelerated Caruana, native stacking, stacking with standardized logistic regression and other controls on 50 public datasets that had been screened against 149 previously used tasks. The 50 tasks include 24 multiclass problems, 14 binary problems and 12 regression problems. Sources include OpenML, UCI, Rdatasets and other public sources. Examples include Fashion-MNIST garment classification, Portuguese hotel cancellations and Taipei property prices. The study used two test folds and three search seeds per dataset. All methods shared a controlled search over Random Forest, Extra Trees and LightGBM. [Dataset register](https://github.com/lucazav/flaml-ensemble-testing/blob/f040e0c/results/prospective/SOURCES.md) · [Study protocol](https://github.com/lucazav/flaml-ensemble-testing/blob/f040e0c/benchmarks/prospective/PROTOCOL.md)
+
+| Accelerated Caruana compared with              | 15 trials, wins / ties / losses | Matched total training time, wins / ties / losses |
+| ---------------------------------------------- | ------------------------------- | ------------------------------------------------- |
+| Best individual model                          | 31 / 16 / 3                     | 35 / 13 / 2                                       |
+| Native stacking                                | 18 / 11 / 21                    | 24 / 9 / 17                                       |
+| Standardized stacking, 38 classification tasks | 16 / 9 / 13                     | 20 / 6 / 12                                       |
+
+Each dataset contributes one result after averaging the six test scores. A win requires an AUC increase greater than 0.001 or a reduction in log loss or RMSE greater than 1%. A loss uses the opposite threshold. Smaller changes count as practical ties. These Caruana comparisons are descriptive. The study matched measured training stages over all six fits of each dataset. An individual fit can take substantially longer than its paired comparison. [Complete results and timing checks](https://github.com/lucazav/flaml-ensemble-testing/blob/f040e0c/results/prospective/REPORT.md)
+
+At matched time on the 24 multiclass tasks, mean log loss was **0.80976** for accelerated Caruana, **0.85629** for native stacking and **0.84027** for standardized stacking. Lower is better. The vote won 13 times against each stack, with five ties and six losses in each comparison. On the 14 binary tasks, the vote had seven wins against each stack, with seven losses against native stacking and one tie and six losses against standardized stacking. On the 12 regression tasks, the vote won four, tied four and lost four against native stacking. The classification stack with a scaler and a limit of 2,000 iterations produced no convergence warnings, compared with 83 of 228 classification fits for the native stack. It won 13, tied ten and lost 15 against the native stack at matched training time. Scaling and the iteration limit changed together.
+
+With 15 trials, both versions of Caruana selected the same weights and candidate sequences in all 300 benchmark cases. The accelerated research implementation reduced total fit time from 94.45 to 72.80 seconds on the study machine. With matched time across the same panel, the accelerated vote averaged 32.59 trials per fit, compared with 23.62 for original Caruana and 15 for native stacking. The panel covers 201 to 9,275 rows per dataset. Check the trade-offs on your own data, especially for large datasets and when groups or dates determine how to split records. [Full tables, including training cost](https://github.com/lucazav/flaml-ensemble-testing/blob/f040e0c/results/prospective/TABLES.md)
 
 ### Resampling strategy
 

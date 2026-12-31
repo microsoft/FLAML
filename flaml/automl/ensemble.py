@@ -12,6 +12,7 @@ from sklearn.ensemble import VotingClassifier, VotingRegressor
 from sklearn.preprocessing import LabelEncoder
 from sklearn.utils import Bunch
 
+from flaml.automl._ensemble_fast import candidate_screen, distinct_predictions
 from flaml.automl.logger import logger
 from flaml.automl.ml import _align_class_probabilities, _eval_estimator, is_min_metric, metric_loss_score
 
@@ -45,7 +46,7 @@ class _Candidate:
     predictions: np.ndarray
 
 
-def _select(predictions, score, iterations):
+def _select(predictions, score, iterations, *, metric=None, folds=(), classes=None):
     """Maximize a signed score, breaking ties by individual rank, then trial order."""
     scores = [score(prediction) for prediction in predictions]
     ranked = sorted((i for i, value in enumerate(scores) if np.isfinite(value)), key=scores.__getitem__, reverse=True)
@@ -67,13 +68,33 @@ def _select(predictions, score, iterations):
 
     best_score = evaluate(total, size)
     best_size = size
+    representatives, screen = ranked, None
+    if (
+        metric in {"roc_auc", "log_loss", "rmse"}
+        and size < iterations
+        and len(ranked) > 1
+        and all(weight is None for _, weight in folds)
+        and all(predictions[i].dtype == np.float64 and predictions[i].flags.c_contiguous for i in ranked)
+    ):
+        representatives, positions = distinct_predictions(predictions, ranked)
+        screen = candidate_screen([predictions[i] for i in representatives], metric, folds, classes, iterations)
+        if screen is not None:
+            counts = np.zeros(len(representatives))
+            for index in picks:
+                counts[positions[index]] += 1
+        else:
+            representatives = ranked
     for count in range(size + 1, iterations + 1):
         next_score, choice = -np.inf, ranked[0]
-        for index in ranked:
+        contenders = range(len(representatives)) if screen is None else screen(total, count, counts)
+        for position in contenders:
+            index = representatives[position]
             value = evaluate(total + predictions[index], count)
             if value > next_score:
                 next_score, choice = value, index
         picks.append(choice)
+        if screen is not None:
+            counts[positions[choice]] += 1
         total += predictions[choice]
         if next_score > best_score:
             best_score, best_size = next_score, count
@@ -236,7 +257,14 @@ class CaruanaSelection:
 
     def fit(self, state):
         """Refit each distinct selected configuration once, using the usual FLAML training path."""
-        weights, score = _select([candidate.predictions for candidate in self.candidates], self._score, self.iterations)
+        weights, score = _select(
+            [candidate.predictions for candidate in self.candidates],
+            self._score,
+            self.iterations,
+            metric=self.metric,
+            folds=self.folds,
+            classes=self.classes,
+        )
         members = [(self.candidates[i].learner, self.candidates[i].config) for i in weights]
         self.candidates.clear()
         self.folds.clear()

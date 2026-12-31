@@ -259,3 +259,54 @@ def test_incompatible_settings(options, message):
     X, y = load_iris(return_X_y=True)
     with pytest.raises(ValueError, match=message):
         AutoML(ensemble="caruana", max_iter=5, estimator_list=["rf"], verbose=0).fit(X, y, **options)
+
+
+@pytest.mark.parametrize("metric,n_classes", [("log_loss", 4), ("roc_auc", 2), ("rmse", 0)])
+@pytest.mark.parametrize("n_trials", [18, 68])
+def test_accelerated_selection_matches_native_scoring(metric, n_classes, n_trials):
+    from flaml.automl.ml import is_min_metric, metric_loss_score
+
+    rng = np.random.default_rng(42)
+    classes = np.arange(n_classes) if n_classes else None
+    size = 194
+    if n_classes:
+        y = rng.integers(n_classes, size=size)
+        library = rng.integers(0, 5, size=(n_trials, size, n_classes)).astype(float)
+        library[:, :, 0] += 1
+        library /= library.sum(axis=2, keepdims=True)
+    else:
+        y = rng.normal(size=size)
+        library = y + rng.normal(size=(n_trials, size))
+    # Keep duplicate candidates in the initial group, even though their later
+    # additions can be scored together. Use uneven validation folds.
+    library[:2] = library[2]
+    folds = [(y[:69], None), (y[69:], None)]
+
+    def score(p):
+        values = p[:, 1] if metric == "roc_auc" else p
+        a = metric_loss_score(metric, values[:69], y[:69], classes, None)
+        b = metric_loss_score(metric, values[69:], y[69:], classes, None)
+        loss = (a + b) / 2
+        return -loss if is_min_metric(metric) else 1 - loss
+
+    predictions = list(library)
+    actual = _select(predictions, score, 15, metric=metric, folds=folds, classes=classes)
+    expected = _select(predictions, score, 15)
+    assert actual == expected
+    assert list(actual[0]) == list(expected[0])
+
+
+def test_rmse_acceleration_checks_fewer_candidates():
+    predictions = [np.full(200, value, dtype=float) for value in range(1, 21)]
+    target = np.zeros(200)
+    calls = 0
+
+    def score(p):
+        nonlocal calls
+        calls += 1
+        return -np.sqrt(((p - target) ** 2).mean())
+
+    expected = _select(predictions, score, 15)
+    reference_calls, calls = calls, 0
+    assert _select(predictions, score, 15, metric="rmse", folds=[(target, None)]) == expected
+    assert calls < reference_calls // 2
