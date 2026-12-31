@@ -8,8 +8,6 @@ from pyspark.ml.evaluation import (
     RankingEvaluator,
     RegressionEvaluator,
 )
-from sklearn.metrics import f1_score
-from sklearn.preprocessing import MultiLabelBinarizer
 
 from flaml.automl.spark import F, T, _spark_ansi_guard, psDataFrame, psSeries, sparkDataFrame
 
@@ -40,15 +38,30 @@ def _compute_label_from_probability(df, probability_col, prediction_col):
 
 
 def _f1_score(df, label_col, prediction_col, average, weight_col=None):
-    """The F1 score of scikit-learn, computed from the weight of each distinct (label, prediction) pair."""
-    weight = F.count(F.lit(1)) if weight_col is None else F.sum(weight_col)
-    pairs = df.groupBy(label_col, prediction_col).agg(weight.alias("weight")).toPandas()
-    y_true, y_pred = pairs[label_col], pairs[prediction_col]
-    if isinstance(df.schema[label_col].dataType, T.ArrayType):
-        # multilabel
-        binarizer = MultiLabelBinarizer().fit([*y_true, *y_pred])
-        y_true, y_pred = binarizer.transform(y_true), binarizer.transform(y_pred)
-    return f1_score(y_true, y_pred, sample_weight=pairs["weight"], average=average)
+    """The F1 score of scikit-learn, computed from the counts of each class.
+
+    The columns contain a class per row, or an array of classes for multilabel data.
+    """
+    label, prediction = (
+        F.col(col) if isinstance(df.schema[col].dataType, T.ArrayType) else F.array(F.col(col).cast("double"))
+        for col in (label_col, prediction_col)
+    )
+    weight = F.lit(1.0) if weight_col is None else F.col(weight_col)
+    rows = df.select(label.alias("l"), prediction.alias("p"), weight.alias("w"))
+    rows = rows.withColumn("class", F.explode(F.array_union("l", "p")))
+    in_label, in_prediction = (F.array_contains(col, F.col("class")).cast("double") for col in ("l", "p"))
+    counts = (
+        rows.groupBy("class")
+        .agg(
+            F.sum(F.col("w") * in_label * in_prediction).alias("both"),
+            F.sum(F.col("w") * (in_label + in_prediction)).alias("total"),
+        )
+        .toPandas()
+    )
+    if average == "micro":
+        counts = counts[["both", "total"]].sum().to_frame().T
+    # a class without any weight has a score of 0, like in scikit-learn
+    return float((2 * counts["both"] / counts["total"]).fillna(0).mean())
 
 
 def string_to_array(s):

@@ -961,6 +961,16 @@ def test_spark_f1_of_predicted_classes(metric_name, weighted):
     assert loss == pytest.approx(expected)
 
 
+@pytest.mark.parametrize("metric_name", ["micro_f1", "macro_f1"])
+def test_spark_f1_of_one_label(metric_name):
+    """A row without labels is not one more class if the multilabel data has only one label."""
+    data = SparkSession.builder.getOrCreate().createDataFrame(
+        [([], [0.0]), ([], [])], "prediction array<double>, label array<double>"
+    )
+    dataset = to_pandas_on_spark(data)
+    assert spark_metric_loss_score(metric_name, dataset["prediction"], dataset["label"]) == 1.0
+
+
 if __name__ == "__main__":
     # test_with_parameters_spark()
     # test_get_n_cpus_spark()
