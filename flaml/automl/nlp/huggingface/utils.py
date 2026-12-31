@@ -62,7 +62,7 @@ def tokenize_seq2seq(X, Y, tokenizer, task=None, hf_args=None):
     model_outputs = None
     if Y is not None:
         model_outputs = tokenize_onedataframe(
-            Y.to_frame(),
+            pd.DataFrame(Y, index=X.index),
             tokenizer=tokenizer,
             task=task,
             hf_args=hf_args,
@@ -138,9 +138,9 @@ def tokenize_text_tokclassification(X, Y, tokenizer, hf_args=None):
             b_to_i_label.append(idx)
 
     if Y is not None:
-        X_and_Y = pd.concat([X, Y.to_frame()], axis=1)
-        X_key = list(X.keys())[0]
-        Y_key = list(Y.to_frame().keys())[0]
+        # X and Y may have no column names, or the same one
+        X_key, Y_key = "tokens", "labels"
+        X_and_Y = pd.DataFrame({X_key: X.iloc[:, 0], Y_key: Y})
         # tokenize_and_align_labels is only called by the token-classification task
         _, tokenized_column_names = tokenize_and_align_labels(
             X_and_Y.iloc[0],
@@ -212,7 +212,7 @@ def tokenize_onedataframe(
     prefix_str=None,
 ):
     _, tokenized_column_names = tokenize_row(
-        dict(X.iloc[0]),
+        X.iloc[0],
         tokenizer,
         prefix=(prefix_str,) if task == SUMMARIZATION else None,
         task=task,
