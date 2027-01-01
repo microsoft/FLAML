@@ -5,7 +5,6 @@ import numpy as np
 from pyspark.ml.evaluation import (
     BinaryClassificationEvaluator,
     MulticlassClassificationEvaluator,
-    MultilabelClassificationEvaluator,
     RankingEvaluator,
     RegressionEvaluator,
 )
@@ -36,6 +35,39 @@ def _compute_label_from_probability(df, probability_col, prediction_col):
     # Create a new column 'prediction' based on the maximum probability value
     df = df.withColumn(prediction_col, max_index_expr.cast("double"))
     return df
+
+
+def _f1_score(df, label_col, prediction_col, average, weight_col=None):
+    """The F1 score of scikit-learn, computed from the counts of each class.
+
+    The columns contain a class per row, or an array of classes for multilabel data.
+    """
+    label, prediction = F.col(label_col), F.col(prediction_col)
+    label_type, prediction_type = df.schema[label_col].dataType, df.schema[prediction_col].dataType
+    if not isinstance(label_type, T.ArrayType):
+        both_integers = all(isinstance(t, T.IntegralType) for t in (label_type, prediction_type))
+        if label_type != prediction_type and not both_integers:
+            # e.g. integer labels, while Spark's classifiers predict doubles
+            label, prediction = label.cast("double"), prediction.cast("double")
+        label, prediction = F.array(label), F.array(prediction)
+    weight = F.lit(1.0) if weight_col is None else F.col(weight_col)
+    rows = df.select(label.alias("l"), prediction.alias("p"), weight.alias("w"))
+    rows = rows.withColumn("class", F.explode(F.array_union("l", "p")))
+    in_label, in_prediction = (F.array_contains(col, F.col("class")).cast("double") for col in ("l", "p"))
+    counts = (
+        rows.groupBy("class")
+        .agg(
+            F.sum(F.col("w") * in_label * in_prediction).alias("both"),
+            F.sum(F.col("w") * (in_label + in_prediction)).alias("total"),
+        )
+        .toPandas()
+    )
+    if counts.empty:
+        return 0.0  # multilabel data without any label
+    if average == "micro":
+        counts = counts[["both", "total"]].sum().to_frame().T
+    # a class without any weight has a score of 0, like in scikit-learn
+    return float((2 * counts["both"] / counts["total"]).fillna(0).mean())
 
 
 def string_to_array(s):
@@ -167,20 +199,9 @@ def spark_metric_loss_score(
             predictionCol=prediction_col,
             **kwargs,
         )
-    elif metric_name == "micro_f1":
-        evaluator = MultilabelClassificationEvaluator(
-            metricName="microF1Measure",
-            labelCol=label_col,
-            predictionCol=prediction_col,
-            **kwargs,
-        )
-    elif metric_name == "macro_f1":
-        evaluator = MultilabelClassificationEvaluator(
-            metricName="f1MeasureByLabel",
-            labelCol=label_col,
-            predictionCol=prediction_col,
-            **kwargs,
-        )
+    elif metric_name in ("micro_f1", "macro_f1"):
+        average = metric_name[: -len("_f1")]
+        return 1 - _f1_score(df, label_col, prediction_col, average, kwargs.get("weightCol"))
     elif metric_name == "ap":
         evaluator = RankingEvaluator(
             metricName="meanAveragePrecision",
