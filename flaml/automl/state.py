@@ -548,6 +548,20 @@ class AutoMLState:
                 training_labels=getattr(state, "holdout_labels", None),
             )
         except ValueError as exc:
+            # A learner that needs two classes fails with its own message, which doesn't say where the rows come from.
+            if (
+                state.task.is_classification()
+                and not state.task.is_token_classification()  # its labels are lists
+                and isinstance(sampled_y_train, (np.ndarray, Series))
+                and len(np.unique(sampled_y_train)) == 1
+            ):
+                if sample_size < state.data_size[0]:
+                    reason = f"the first {sample_size} training rows, which this trial samples, all have the same label"
+                    advice = "set sample=False or a larger min_sample_size"
+                else:
+                    reason = "all training rows have the same label"
+                    advice = "check the labels, or with group splits use groups that leave two classes in training"
+                raise ValueError(f"{estimator} could not be trained: {reason}. To fix this, {advice}.") from exc
             if parse_autofe_config is None:
                 raise
             from flaml.fabric.autofe import AutoFEIncompatibleDataError
