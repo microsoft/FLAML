@@ -32,10 +32,10 @@ RUN sudo pip install --timeout 120 --retries 10 -e .[test,notebook]
 # Install precommit hooks
 RUN pre-commit install
 
-# For docs (skipped - not needed for development; uncomment if you work on the website)
-# RUN sudo npm install --global yarn
-# RUN sudo pip install pydoc-markdown
-# RUN cd website && yarn install --frozen-lockfile --ignore-engines
+# For docs / website
+RUN sudo npm install --global yarn
+RUN sudo pip install pydoc-markdown
+RUN cd website && yarn install --frozen-lockfile --ignore-engines
 
 # override default image starting point
 CMD ["/bin/bash"]
