@@ -531,31 +531,98 @@ automl.fit(
 
 ### Ensemble
 
-Set `ensemble=True` to build a stacking ensemble after the model search. To choose the final estimator or control whether the stacker receives the original features, pass a dictionary with the following keys.
+By default, `AutoML.fit()` returns the best individual model found during the search. For tabular classification and regression, you can also combine several models.
 
-- `final_estimator` specifies the estimator instance. FLAML does not tune its hyperparameters. Set them when you create the instance.
-- `passthrough` controls whether to include the original features alongside the base models' predictions. It defaults to `True`.
+| Argument passed to `fit()` | How FLAML predicts                                                                                                                     |
+| -------------------------- | -------------------------------------------------------------------------------------------------------------------------------------- |
+| `ensemble=False` (default) | Use the individual trial with the best validation result.                                                                              |
+| `ensemble=True`            | Fit a stacker that learns how to use the predictions of eligible learners.                                                             |
+| `ensemble="caruana"`       | Learn weights from validation predictions and average the selected models. Multiple configurations of the same learner can contribute. |
 
-If you omit `final_estimator`, the choice depends on whether FLAML retains the fitted search winner. For example, in a sequential search with an internal holdout, the two settings of `retrain_full` give different results.
+`False` and `True` are Python booleans. Write them without quotes. Caruana is a named method. Write its name as the lowercase Python string `"caruana"` or `'caruana'`. Both quote styles represent the same value. The equivalent dictionary form, `ensemble={"method": "caruana"}`, lets you add voting options such as `max_candidates` or `iterations`. A dictionary with stacking options such as `final_estimator` uses the existing stacking interface.
 
-- With `retrain_full=True` (the default), scikit-learn uses `LogisticRegression` for classification or `RidgeCV` for regression.
-- With `retrain_full=False`, FLAML passes the fitted search winner to the stacker, which clones it and fits it on the stacking features.
+Each `fit()` produces one predictor. To compare stacking and voting, create two `AutoML` instances and fit them on the same training rows using the same metric and search budget. Set `ensemble=True` on one and `ensemble="caruana"` on the other. Each fit runs its own search. Compare predictions from the two fitted objects on the same held-out rows. If you use those scores to pick an ensemble, reserve a separate test set to estimate the selected ensemble's performance.
 
-For example,
+#### Choosing an ensemble
+
+**Try Caruana first when you need good probability estimates for a multiclass task, your training budget is tight, or you want several configurations of the same learner to contribute.** Caruana reuses the validation predictions from the search. It can give some weight to a model that does well on one set of records and more weight to another model that does well elsewhere. In the independent benchmark below, the faster selection step left time to try more configurations, and the vote often achieved lower multiclass log loss than either stack. If the models make similar errors, or one configuration is already much better on your data, the average may offer little benefit.
+
+**Compare with native stacking when you have several eligible learner families and can afford its extra fits.** A stack trains a final model that learns how to use the base learners' outputs. If the original features pass through to that final model, it can also use information directly from those features. Native stacking is a useful candidate for binary classification, regression, and cases where you have a fixed number of trials and can spend more time on the ensemble. When the classification stack's logistic regression reaches its iteration limit, try the [standardized logistic pipeline](#standardizing-the-inputs-of-a-classification-stack). Judge it by held-out predictive quality and training cost. In the benchmark, the pipeline eliminated convergence warnings, and held-out results varied by dataset.
+
+**Use the single search winner when serving latency or model size matters, or when the ensembles fall short of the improvement your application needs.** Evaluate these choices on the same held-out rows using the metric you care about. If you have a training deadline, measure the whole `fit()`, including ensemble selection and final training. If predictions need to be fast, measure them on representative requests. Use a separate test set after deciding which predictor to deploy.
+
+| Situation                                                                | What to try                                                                                                                                                    |
+| ------------------------------------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Multiclass probability estimates with limited training time              | Compare `ensemble="caruana"` and the single model first. Include the native stack if training time permits.                                                    |
+| Several eligible learner families and time for extra fits                | Compare `ensemble=True` and Caruana. For binary ranking use a metric such as ROC AUC. For regression use an error metric in your target's units, such as RMSE. |
+| Logistic meta-estimator raises a convergence warning                     | Supply `StandardScaler()` and `LogisticRegression(max_iter=2000)` as a pipeline in the stacking dictionary, then compare the scores.                           |
+| Serving latency, deployment size, or reproducible gains are the priority | Keep `ensemble=False` unless an ensemble meets your application's quality and resource targets.                                                                |
+
+#### Stacking
+
+Set `ensemble=True` or pass a dictionary of stacking options. With at least two eligible learners, FLAML selects a tuned configuration from each learner it includes. It then fits a **final estimator**, a second model that learns how to use their predictions.
+
+During training, scikit-learn generates the inputs for the final estimator using cross-validation. Each base learner predicts a fold using a copy trained on the other folds. For classification, base learners with `predict_proba` supply class probabilities. The final estimator learns from those predictions and the known outcomes. When you call `predict_proba` on new rows, the fitted base learners provide the inputs for the fitted final estimator.
+
+- `final_estimator` lets you choose the model that combines the predictions. Set the parameters when you construct the estimator. FLAML does not tune it.
+- `passthrough` controls whether the final estimator also uses the original features after FLAML prepares them. It defaults to `True`. If fitting with those columns raises a `ValueError`, FLAML retries with only the base learners' outputs. For example, a categorical feature can cause the first fit to fail.
+- `n_jobs` controls parallelism in the stacker.
+
+If you omit `final_estimator`, FLAML passes the individual estimator retained after the search to scikit-learn. In a local sequential holdout fit with an internal validation split and `retrain_full=True`, FLAML can defer fitting the individual winner and pass `None` instead. In that case, scikit-learn supplies its default final estimator, `LogisticRegression` for classification or `RidgeCV` for regression. With `retrain_full=False` in the same setup, FLAML can pass the retained winner. To see the actual final estimator on a fitted stack, inspect `automl.model.final_estimator_`. To choose one directly, pass it in the dictionary.
+
+##### Standardizing the inputs of a classification stack
+
+Use the existing `ensemble['final_estimator']` option to standardize a classification stack. Pass a scikit-learn pipeline with a scaler and a classifier. The first step below, `StandardScaler`, learns the mean and standard deviation of each input column from the rows used to fit the final estimator. It subtracts the mean and divides by the standard deviation for columns with nonzero variance. The same fitted transformation is applied to new rows. The second step, logistic regression, learns to predict class probabilities from those transformed inputs.
+
+For example, the final estimator might see candidate probabilities between 0 and 1 and an annual spending column in thousands of dollars when `passthrough=True`. Bringing them onto comparable numerical scales can help the logistic regression solver fit its coefficients. It also changes how the penalty on large coefficients applies in the original units. The scaler is part of the final estimator, so the base learners still train on the inputs FLAML normally gives them. With `passthrough=False`, the scaler sees only the base learners' outputs.
+
+The example compares two explicit final estimators on the same held-out rows. The second fit changes two settings. It adds the scaler and gives the logistic regression solver up to 2,000 iterations to converge. The bare `LogisticRegression()` uses the scikit-learn default limit of 100. A solver iteration is an update while fitting the final estimator. It is separate from an AutoML search trial, which evaluates a candidate model configuration.
 
 ```python
-automl.fit(
-    X_train,
-    y_train,
-    task="classification",
-    ensemble={
-        "final_estimator": LogisticRegression(),  # Uses default LogisticRegression parameters
-        "passthrough": False,
-    },
+from sklearn.datasets import load_wine
+from sklearn.linear_model import LogisticRegression
+from sklearn.metrics import log_loss
+from sklearn.model_selection import train_test_split
+from sklearn.pipeline import make_pipeline
+from sklearn.preprocessing import StandardScaler
+
+from flaml import AutoML
+
+X, y = load_wine(return_X_y=True, as_frame=True)
+X_train, X_test, y_train, y_test = train_test_split(
+    X, y, test_size=0.25, stratify=y, random_state=42
 )
+for name, final_estimator in (
+    ("Logistic regression", LogisticRegression()),
+    (
+        "Standardized logistic regression",
+        make_pipeline(StandardScaler(), LogisticRegression(max_iter=2000)),
+    ),
+):
+    automl = AutoML()
+    automl.fit(
+        X_train,
+        y_train,
+        task="classification",
+        metric="log_loss",
+        estimator_list=["rf", "extra_tree", "lgbm"],
+        learner_selector="roundrobin",
+        eval_method="holdout",
+        retrain_full=True,
+        max_iter=15,
+        n_jobs=1,
+        seed=42,
+        ensemble={"final_estimator": final_estimator, "passthrough": True, "n_jobs": 1},
+    )
+    probabilities = automl.predict_proba(X_test)
+    print(name, log_loss(y_test, probabilities, labels=automl.classes_))
+    print("Final estimator", automl.model.final_estimator_)
+    print("Uses original features", automl.model.passthrough)
 ```
 
-Or with custom parameters:
+A convergence warning means the solver did not reach its stopping criterion. Use the same held-out rows and metric to compare the resulting probabilities, even when both fits finish without warnings.
+
+The final estimator can also be another type of classifier. This example uses a CatBoost classifier with explicit parameters.
 
 ```python
 from catboost import CatBoostClassifier
@@ -572,6 +639,96 @@ automl.fit(
     },
 )
 ```
+
+#### Caruana weighted voting
+
+Use `ensemble="caruana"` to combine models whose predictions are useful on different examples. Suppose two LightGBM configurations estimate whether a subscriber will cancel. One gives 40% to someone who cancels and 20% to someone who stays. The other gives 90% and 60%, respectively. With a 50% decision threshold, each model gets one of the two decisions wrong, on a different row. Their equal-weight average gives 65% and 40%, enough to get both decisions right in this example. FLAML uses validation data to decide which candidates to include and what weight each receives.
+
+For classification, the fitted vote averages the class probabilities and predicts the class with the highest combined probability. For regression, it averages the numerical predictions.
+
+```python
+from sklearn.datasets import load_iris
+from sklearn.metrics import log_loss
+from sklearn.model_selection import train_test_split
+
+from flaml import AutoML
+
+X, y = load_iris(return_X_y=True, as_frame=True)
+X_train, X_test, y_train, y_test = train_test_split(
+    X, y, test_size=0.2, stratify=y, random_state=42
+)
+automl = AutoML()
+automl.fit(
+    X_train,
+    y_train,
+    task="classification",
+    metric="log_loss",
+    estimator_list=["rf", "extra_tree", "lgbm"],
+    max_iter=15,
+    ensemble="caruana",
+    eval_method="cv",
+    n_splits=3,
+    n_jobs=1,
+    seed=42,
+)
+
+print("Best individual validation loss", automl.best_loss)
+print("Vote validation loss", automl.model.validation_loss_)
+for name, weight in zip(automl.model.named_estimators_, automl.model.weights):
+    print(name, weight)
+probabilities = automl.predict_proba(X_test)
+print("Test log loss", log_loss(y_test, probabilities, labels=automl.classes_))
+```
+
+For regression, use `task="regression"` with a metric such as `"rmse"` and call `automl.predict(X_test)`. To adjust the two limits, pass `ensemble={"method": "caruana", "max_candidates": 20, "iterations": 10}`. Both values must be positive integers.
+
+FLAML uses [ensemble selection with replacement](https://doi.org/10.1145/1015330.1015432) with an initial group of high-scoring trials.
+
+1. During search, keep validation predictions for up to `max_candidates` valid trials (default 50), ranked by validation loss. Each prediction comes from a model trained with that row held out. With cross-validation, FLAML scores each fold separately and averages the fold losses.
+1. Start with up to five candidates within 5% of the best individual score. The initial group uses at most half the selection steps, rounded down, with a minimum of one.
+1. At each step, try adding each candidate and keep the addition that gives the best combined score. A candidate can be picked repeatedly. The initial group counts toward `iterations` (default 15), capped at `max_iter`. These steps reuse stored predictions and cost no additional search trials.
+1. Keep the earliest group with the best combined score. If a candidate appears three times in a group of ten, it receives a weight of 0.3. FLAML refits each distinct selected configuration once on the training data. A separately supplied validation set stays outside these fits.
+
+For probability metrics, Caruana matches each column to its class label before ranking trials. For example, if one classifier lists the classes as `[1, 0]` and another uses `[0, 1]`, the probability of class 1 comes from different columns. Caruana puts both in the same order, converts them to double precision and normalizes each row to sum to one. It uses this convention during search, selection and prediction. This matters for log loss because the penalty for a confident mistake depends on how close to zero the scoring library allows a probability to be. A separate single-model search using the learner's original precision can report a different loss for the same trial.
+
+`automl.best_estimator`, `best_config` and `best_loss` describe the individual search winner. The fitted vote supplies predictions, even if its validation loss exceeds the winner's. A vote can also contain a single model. Classification requires `predict_proba` for voting. If a search finds an individual winner but no valid candidates for voting, FLAML logs a warning and returns the winner. Use a separate test set to estimate performance on new data.
+
+**Resources.** A larger candidate limit keeps more predictions in memory. For classification, storage grows with the number of validation rows, candidates and classes. The search time budget excludes final selection and refitting. Each selected member adds prediction work at inference time.
+
+**Supported settings.** Use local sequential trials, `retrain_full=True`, a built-in split strategy and the default fold aggregation. Voting uses the full training partition for each trial, disables automatic rare-class augmentation and keeps internal training and validation rows disjoint. As with stacking, automatic feature engineering is disabled. Pass a common `sample_weight` for all learners. Custom metrics, metric constraints, `pred_time_limit`, resampling with `resampler`, Ray and Spark are unsupported.
+
+**Choosing a metric and a split**
+
+- Classification supports `accuracy`, `micro_f1`, `macro_f1` and `log_loss`. Binary tasks also support `f1`, `ap`, `roc_auc` and `roc_auc_weighted`. For multiclass AUC, use `roc_auc_ovr`, `roc_auc_ovo` or their weighted variants.
+- Regression supports `r2`, `mse`, `rmse`, `mae` and `mape`. R² needs at least two validation rows in each fold or holdout. For smaller validation sets, reduce the number of folds or choose an error metric such as `rmse`.
+
+Caruana checks the following conditions before starting the search or opening the training log. If a check fails, `fit()` raises a `ValueError` explaining what to change.
+
+For classification, the training dataset must contain at least two classes. An internal uniform or stratified holdout needs at least two rows per class so that each class can appear on both sides without duplicating an observation. You can also supply separate validation data through `X_val` and `y_val`.
+
+ROC AUC and average precision (`ap`) require all classes in both the training and validation portions of every split. When scoring with sample weights, each class needs at least one validation row with positive weight. For stratified cross-validation, each class needs at least `n_splits` rows. For example, five folds need at least five rows per class. For time-based and grouped splits, even 20 positive examples can all fall in one month or one group. Check the actual distribution across folds. Keep time and group boundaries intact when changing the split.
+
+If you want to measure probability quality, `log_loss` can score a validation fold that lacks a class. The learner still needs suitable training data. For example, if there is only one positive example, the fold that holds it out leaves only negatives for training. Random Forest (`rf`) can fit that fold. Logistic regression (`lrl1` or `lrl2`), `sgd` and `svc` require at least two training classes per fold. Check this requirement for custom learners as well.
+
+For multiclass ROC AUC with per-row scoring weights, use a one-vs-rest metric such as `roc_auc_ovr`. The one-vs-one metrics `roc_auc_ovo` and `roc_auc_ovo_weighted` cannot score per-row weights. The word “weighted” in `roc_auc_ovo_weighted` refers to how class pairs contribute to the average.
+
+Acceleration is automatic for eligible unweighted `roc_auc`, `log_loss`, and `rmse` inputs. FLAML evaluates promising additions with the same metric used by the search, keeping the same selection rule and tie order. The ordinary scorer handles weighted validation, other supported metrics, and inputs outside the accelerated calculations' assumptions. The log-loss acceleration requires scikit-learn 1.7 or later.
+
+#### Benchmark evidence
+
+A separate FLAML 3.1.0 study tested accelerated Caruana, native stacking, stacking with standardized logistic regression and other controls on 50 public datasets that had been screened against 149 previously used tasks. The 50 tasks include 24 multiclass problems, 14 binary problems and 12 regression problems. Sources include OpenML, UCI, Rdatasets and other public sources. Examples include Fashion-MNIST garment classification, Portuguese hotel cancellations and Taipei property prices. The study used two test folds and three search seeds per dataset. All methods shared a controlled search over Random Forest, Extra Trees and LightGBM. [Dataset register](https://github.com/lucazav/flaml-ensemble-testing/blob/f040e0c/results/prospective/SOURCES.md) · [Study protocol](https://github.com/lucazav/flaml-ensemble-testing/blob/f040e0c/benchmarks/prospective/PROTOCOL.md)
+
+| Accelerated Caruana compared with              | 15 trials, wins / ties / losses | Matched total training time, wins / ties / losses |
+| ---------------------------------------------- | ------------------------------- | ------------------------------------------------- |
+| Best individual model                          | 31 / 16 / 3                     | 35 / 13 / 2                                       |
+| Native stacking                                | 18 / 11 / 21                    | 24 / 9 / 17                                       |
+| Standardized stacking, 38 classification tasks | 16 / 9 / 13                     | 20 / 6 / 12                                       |
+
+Each dataset contributes one result after averaging the six test scores. A win requires an AUC increase greater than 0.001 or a reduction in log loss or RMSE greater than 1%. A loss uses the opposite threshold. Smaller changes count as practical ties. These Caruana comparisons are descriptive. The study matched measured training stages over all six fits of each dataset. An individual fit can take substantially longer than its paired comparison. [Complete results and timing checks](https://github.com/lucazav/flaml-ensemble-testing/blob/f040e0c/results/prospective/REPORT.md)
+
+At matched time on the 24 multiclass tasks, mean log loss was **0.80976** for accelerated Caruana, **0.85629** for native stacking and **0.84027** for standardized stacking. Lower is better. The vote won 13 times against each stack, with five ties and six losses in each comparison. On the 14 binary tasks, the vote had seven wins against each stack, with seven losses against native stacking and one tie and six losses against standardized stacking. On the 12 regression tasks, the vote won four, tied four and lost four against native stacking. The classification stack with a scaler and a limit of 2,000 iterations produced no convergence warnings, compared with 83 of 228 classification fits for the native stack. It won 13, tied ten and lost 15 against the native stack at matched training time. Scaling and the iteration limit changed together.
+
+With 15 trials, both versions of Caruana selected the same weights and candidate sequences in all 300 benchmark cases. The accelerated research implementation reduced total fit time from 94.45 to 72.80 seconds on the study machine. With matched time across the same panel, the accelerated vote averaged 32.59 trials per fit, compared with 23.62 for original Caruana and 15 for native stacking. The panel covers 201 to 9,275 rows per dataset. Check the trade-offs on your own data, especially for large datasets and when groups or dates determine how to split records. [Full tables, including training cost](https://github.com/lucazav/flaml-ensemble-testing/blob/f040e0c/results/prospective/TABLES.md)
 
 ### Resampling strategy
 

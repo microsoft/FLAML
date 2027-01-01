@@ -43,6 +43,7 @@ except ImportError:
 # from mlflow.store.tracking import SEARCH_MAX_RESULTS_THRESHOLD
 from sklearn.pipeline import Pipeline
 
+from flaml.automl.ensemble import CaruanaSelection
 from flaml.automl.logger import logger
 from flaml.automl.pipeline import make_automl_pipeline
 from flaml.automl.spark import DataFrame, Series, psDataFrame, psSeries
@@ -1191,9 +1192,10 @@ class MLflowIntegration:
             f"start logging no {automl._track_iter} automl state {estimator} at timestamp {_st}, "
             f"Trial-state logging started: iteration={automl._track_iter}, timestamp={_st}"
         )
-        automl_metric_name = (
-            automl._state.metric if isinstance(automl._state.metric, str) else automl._state.error_metric
-        )
+        metric = automl._state.metric
+        if isinstance(metric, CaruanaSelection):
+            metric = metric.metric
+        automl_metric_name = metric if isinstance(metric, str) else automl._state.error_metric
         if automl._state.error_metric.startswith("1-"):
             automl_metric_value = 1 - search_state.val_loss
         else:
