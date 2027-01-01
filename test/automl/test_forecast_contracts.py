@@ -557,6 +557,60 @@ def test_panel_group_keys_must_exist_and_be_nonmissing(invalid):
         automl.fit(dataframe=frame, label="target", task="ts_forecast_panel", period=2, group_ids=["store"])
 
 
+@pytest.mark.parametrize("future_value", [-1000.0, 1000.0])
+def test_forecast_explicit_validation_uses_training_feature_statistics(future_value):
+    train = pd.DataFrame({"date": pd.date_range("2026-01-01", periods=30), "x": np.arange(30.0)})
+    train.loc[0, "x"] = np.nan
+    train["constant"] = 1.0
+    future = pd.DataFrame(
+        {
+            "date": pd.date_range("2026-01-31", periods=3),
+            "x": [future_value, np.nan, future_value],
+            "constant": [1.0, 2.0, 3.0],
+        }
+    )
+    automl = AutoML(estimator_list=["rf"], max_iter=1, n_jobs=1, verbose=0, mlflow_logging=False, featurization="off")
+    automl.fit(
+        X_train=train,
+        y_train=pd.Series(np.arange(30.0), name="target"),
+        X_val=future,
+        y_val=pd.Series([30.0, 31.0, 32.0], name="target"),
+        task="ts_forecast",
+        period=3,
+        eval_method="holdout",
+        retrain_full=False,
+        keep_search_state=True,
+    )
+
+    # Both partitions start at index 0. Impute each using only the training median.
+    data = automl._state.X_val
+    assert data.train_data["x"].iloc[0] == 15.0
+    assert data.test_data["x"].tolist() == [future_value, 15.0, future_value]
+    assert "constant" not in data.train_data
+    assert "constant" not in data.test_data
+    assert pd.isna(train.loc[0, "x"]) and pd.isna(future.loc[1, "x"])
+
+
+def test_forecast_validation_categories_do_not_change_training_codes():
+    from flaml.automl.task.factory import task_factory
+
+    train = pd.DataFrame({"ds": pd.date_range("2026-01-01", periods=6), "promo": ["b", "c"] * 3, "target": range(6)})
+    future = pd.DataFrame(
+        {"ds": pd.to_datetime(["2026-01-08", "2026-01-07"]), "promo": ["a", "b"], "target": [7, 6]},
+        index=[9, 4],
+    )
+    dataset = TimeSeriesDataset(train, "ds", "target", test_data=future)
+    task = task_factory("ts_forecast")
+    state = SimpleNamespace(fit_kwargs={})
+    automl = SimpleNamespace(_state=state, _featurization="off")
+    with pytest.warns(UserWarning, match="unseen at fit time"):
+        task.validate_data(automl, state, dataset, None, None, "target")
+
+    assert state.X_train.train_data["promo"].cat.categories.tolist() == ["b", "c", "__NAN__"]
+    assert state.X_val.test_data["promo"].tolist() == ["__NAN__", "b"]
+    pd.testing.assert_series_equal(state.X_val.test_data["target"], future["target"])
+
+
 @pytest.mark.parametrize("featurization", ["off", "auto"])
 def test_forecast_explicit_validation_normalizes_timestamp_strings(featurization):
     frame = pd.DataFrame(

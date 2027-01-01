@@ -214,6 +214,20 @@ class TimeSeriesTask(Task):
             # The fitted trial preprocessor owns both feature statistics and target encoding.
             data = pre_data
             automl._transformer.label_transformer = None
+        elif self.is_ts_forecastregression() and pre_data.test_data is not None and len(pre_data.test_data):
+            # An explicit holdout must not influence feature selection, category codes or imputation.
+            train_features = pre_data.X_train
+            Xt, yt = automl._transformer.fit_transform(train_features, pre_data.y_train)
+            Xv, yv = automl._transformer.transform(
+                pre_data.X_val.reindex(columns=train_features.columns), pre_data.y_val
+            )
+            data = TimeSeriesDataset(
+                train_data=pd.concat([Xt, yt], axis=1),
+                time_col=pre_data.time_col,
+                target_names=pre_data.target_names,
+                time_idx=pre_data.time_idx,
+                test_data=pd.concat([Xv, yv], axis=1),
+            )
         else:
             from flaml.automl.time_series.ts_data import _concat_panel_frames
 
