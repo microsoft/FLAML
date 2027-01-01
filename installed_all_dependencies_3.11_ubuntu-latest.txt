@@ -12,7 +12,7 @@ argon2-cffi-bindings==26.2.0
 arrow==1.4.0
 asttokens==3.0.2
 async-lru==2.5.0
-attrs==26.1.0
+attrs==26.2.0
 babel==2.19.0
 beautifulsoup4==4.15.0
 cachetools==5.5.2
@@ -43,7 +43,7 @@ distlib==0.4.5
 evaluate==0.4.6
 execnet==2.1.2
 executing==2.3.0
-fastapi==0.170.8
+fastapi==0.170.9
 fastjsonschema==2.22.3
 filelock==4.7.0
 -e git+https://github.com/microsoft/FLAML@f1395741b240422da5792660051b4bac93113c03#egg=FLAML
@@ -202,7 +202,7 @@ safetensors==0.8.0
 scikit-base==1.0.2
 scikit-learn==1.8.0
 scipy==1.17.1
-Send2Trash==2.2.0
+Send2Trash==2.3.0
 seqeval==1.2.2
 shellingham==1.5.4
 six==1.17.0
