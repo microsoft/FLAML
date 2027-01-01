@@ -1881,6 +1881,33 @@ def test_one_element_arrays_are_read_as_numbers(dtype):
     assert violations(1, ">=", 1) == [0]
 
 
+@pytest.mark.parametrize("search_alg", ["BlendSearch", "CFO", "CFOCat", "RandomSearch"])
+def test_search_alg_by_name(search_alg, monkeypatch):
+    from flaml import tune
+    from flaml.tune.searcher import blendsearch, cfo_cat
+
+    searcher_class = getattr(cfo_cat if search_alg == "CFOCat" else blendsearch, search_alg)
+    created = []
+    init = searcher_class.__init__
+
+    def record(self, *args, **kwargs):
+        created.append(type(self))
+        init(self, *args, **kwargs)
+
+    monkeypatch.setattr(searcher_class, "__init__", record)
+    analysis = tune.run(
+        lambda config: {"loss": (config["x"] - 1) ** 2 + (config["c"] != "b")},
+        config={"x": tune.uniform(-5, 5), "c": tune.choice(["a", "b", "c"])},
+        metric="loss",
+        mode="min",
+        num_samples=5,
+        search_alg=search_alg,
+        use_ray=False,
+    )
+    assert created == [searcher_class]
+    assert len(analysis.trials) == 5
+
+
 if __name__ == "__main__":
     test_nested_run()
     test_nested_space()

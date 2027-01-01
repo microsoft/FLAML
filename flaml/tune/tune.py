@@ -1074,6 +1074,7 @@ def run(
     _run_context.get()["cleanup"] = cleanup_mlflow
 
     from .searcher.blendsearch import CFO, BlendSearch, RandomSearch
+    from .searcher.cfo_cat import CFOCat
 
     if search_alg is None or isinstance(search_alg, str):
         if isinstance(search_alg, str):
@@ -1082,7 +1083,7 @@ def run(
                 "CFO",
                 "CFOCat",
                 "RandomSearch",
-            ], f"search_alg={search_alg} is not recognized. 'BlendSearch', 'CFO', 'CFOcat' and 'RandomSearch' are supported."
+            ], f"search_alg={search_alg} is not recognized. 'BlendSearch', 'CFO', 'CFOCat' and 'RandomSearch' are supported."
 
         flaml_scheduler_resource_attr = (
             flaml_scheduler_min_resource
