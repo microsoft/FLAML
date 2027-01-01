@@ -12,12 +12,24 @@ from .suggest import preprocess_and_suggest_hyperparams
 DEFAULT_LOCATION = "default_location"
 
 
+def _read_params(estimator):
+    """Get the params of an estimator without drawing from its random_state, which xgboost's get_params does."""
+    if "random_state" not in vars(estimator):
+        return estimator.get_params(deep=False)
+    view = copy(estimator)
+    view.random_state = None
+    params = view.get_params(deep=False)
+    if "random_state" in params:
+        params["random_state"] = estimator.random_state
+    return params
+
+
 class _EstimatorSnapshot:
     """The params of a nested estimator, which can be edited in place through the reference kept to it."""
 
     def __init__(self, estimator):
         self.estimator = estimator
-        self.params = _snapshot(estimator.get_params(deep=False))
+        self.params = _snapshot(_read_params(estimator))
 
 
 def _snapshot(value):
@@ -34,7 +46,7 @@ def _snapshot(value):
 def _is_same(a, b):
     """Check whether two param values are the same, nan included."""
     if isinstance(b, _EstimatorSnapshot):
-        return a is b.estimator and _is_same(a.get_params(deep=False), b.params)
+        return a is b.estimator and _is_same(_read_params(a), b.params)
     if a is b:
         return True
     if type(a) is not type(b):
@@ -99,7 +111,7 @@ def flamlize_estimator(super_class, name: str, task: str, alternatives=None):
             super().__init__(**params)
             # compare with the params at init until the first fit, to notice the attributes edited before it
             try:
-                self._params_before_fit = self._read_params()
+                self._params_before_fit = _read_params(self)
             except AttributeError:  # a subclass sets its own params after calling this
                 return
             self._params_after_fit = _snapshot(self._params_before_fit)
@@ -118,20 +130,9 @@ def flamlize_estimator(super_class, name: str, task: str, alternatives=None):
                 self._params_after_fit = {k: v for k, v in self._params_after_fit.items() if k not in changed}
             return self
 
-        def _read_params(self):
-            """Get the current params without drawing from random_state, which xgboost's get_params does."""
-            if "random_state" not in vars(self):
-                return self.get_params(deep=False)
-            view = copy(self)
-            view.random_state = None
-            params = view.get_params(deep=False)
-            if "random_state" in params:
-                params["random_state"] = self.random_state
-            return params
-
         def _get_own_params(self):
             """Get the params without the changes made by fit, and the ones the user changed after it."""
-            params = self._read_params()
+            params = _read_params(self)
             if self._params_after_fit is None:
                 return params, {}
             edited = _get_changed(params, self._params_after_fit)
@@ -221,12 +222,12 @@ def flamlize_estimator(super_class, name: str, task: str, alternatives=None):
                 return self._fit_suggested(X, y, own_params, *args, **params)
             finally:
                 self._params_before_fit = own_params
-                self._params_after_fit = _snapshot(self._read_params())
+                self._params_after_fit = _snapshot(_read_params(self))
 
         def _fit_suggested(self, X, y, own_params, *args, **params):
             hyperparams, estimator_name, X, y_transformed = self.suggest_hyperparams(X, y)
             # undo the changes of an earlier fit, they belong to its suggestion
-            current_params = self._read_params()
+            current_params = _read_params(self)
             for k in current_params.keys() - own_params.keys():
                 vars(self).pop(k, None)
                 for extra_params in ("kwargs", "_other_params"):  # xgboost, lightgbm

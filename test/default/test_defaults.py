@@ -375,6 +375,28 @@ def test_flamlized_xgb_random_state():
 
 
 @needs_clone_hook
+def test_flamlized_nested_xgb_random_state():
+    import xgboost
+
+    def nested():
+        return xgboost.XGBClassifier(n_estimators=2, random_state=np.random.RandomState(0))
+
+    class WithSuggestedXGB(flamlize_estimator(BaggingClassifier, "rf", "classification")):
+        def suggest_hyperparams(self, X, y):
+            self._feature_transformer = self._label_transformer = None
+            return {"estimator": nested(), **self._params}, "rf", X, y
+
+    X, y = load_iris(return_X_y=True)
+    estimator = WithSuggestedXGB(n_estimators=2, random_state=0).fit(X, y)
+    native = BaggingClassifier(estimator=nested(), n_estimators=2, random_state=0).fit(X, y)
+    # the nested get_params draws a seed from the random state, fit must not call it more than bagging does
+    assert estimator.estimator.random_state.randint(1000) == native.estimator.random_state.randint(1000)
+    # and the suggested nested estimator must not look edited by the user
+    cloned = clone(estimator)
+    assert cloned.estimator is None and cloned._params == {"n_estimators": 2, "random_state": 0}
+
+
+@needs_clone_hook
 def test_flamlized_clone_nested_estimator():
     nested = DecisionTreeClassifier().fit([[0], [1]], [0, 1])
     estimator = flamlize_estimator(BaggingClassifier, "rf", "classification")(estimator=nested)
