@@ -155,6 +155,30 @@ def test_flaml_scheduler():
     print("FLAML scheduler, test error", abs(10 / 2 - best_config["z"] / 2))
 
 
+def test_flaml_scheduler_without_min_resource():
+    """The minimal resource is derived from max_resource when it is not given."""
+    resources = []
+
+    def evaluate(config):
+        resources.append(config["n"])
+        return {"loss": (config["x"] - 3) ** 2}
+
+    tune.run(
+        evaluate,
+        config={"x": tune.uniform(0, 10)},
+        metric="loss",
+        mode="min",
+        num_samples=3,
+        resource_attr="n",
+        max_resource=10240,
+        scheduler="flaml",
+        use_ray=False,
+        verbose=0,
+    )
+    # the first trial starts at max_resource / 4**5, 4 being the default reduction factor
+    assert resources[0] == 10
+
+
 if __name__ == "__main__":
     test_no_scheduler()
     test_asha_scheduler()

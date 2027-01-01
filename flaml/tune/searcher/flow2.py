@@ -273,7 +273,7 @@ class FLOW2(Searcher):
 
     def _min_resource(self) -> float:
         """automatically decide minimal resource"""
-        return self.max_resource / np.pow(self.resource_multiple_factor, 5)
+        return self.max_resource / self.resource_multiple_factor**5
 
     def _round(self, resource) -> float:
         """round the resource to self.max_resource if close to it"""
