@@ -354,7 +354,7 @@ class CaruanaSelection:
         return -loss if is_min_metric(self.metric) else 1 - loss
 
     def fit(self, state):
-        """Refit each distinct selected configuration once, using the usual FLAML training path."""
+        """Refit each distinct selected configuration once and combine the weights of repeated trials."""
         weights, score = _select(
             [candidate.predictions for candidate in self.candidates],
             self._score,
@@ -368,21 +368,24 @@ class CaruanaSelection:
         self.folds.clear()
         state.time_budget = -1
         estimators = []
-        for i, (learner, config) in enumerate(members):
+        merged_weights = {}
+        for i, ((learner, config), weight) in enumerate(zip(members, weights.values())):
             first = members.index((learner, config))
-            if first == i:
-                estimator, _ = state._train_with_config(learner, config, state.data_size_full, is_retrain=True)
-            else:
-                estimator = estimators[first][1]
+            if first != i:
+                merged_weights[first] += weight
+                continue
+            estimator, _ = state._train_with_config(learner, config, state.data_size_full, is_retrain=True)
             estimators.append((f"{learner}_{i}", estimator))
+            merged_weights[i] = weight
 
         # VotingClassifier.fit would clone and train every member a second time.
+        vote_weights = list(merged_weights.values())
         if self.classes is not None:
-            vote = _Classifier(estimators, voting="soft", weights=list(weights.values()))
+            vote = _Classifier(estimators, voting="soft", weights=vote_weights)
             vote.le_ = LabelEncoder().fit(self.classes)
             vote.classes_ = vote.le_.classes_
         else:
-            vote = _Regressor(estimators, weights=list(weights.values()))
+            vote = _Regressor(estimators, weights=vote_weights)
         vote.estimators_ = [estimator for _, estimator in estimators]
         vote.named_estimators_ = Bunch(**dict(estimators))
         vote.validation_loss_ = -score if is_min_metric(self.metric) else 1 - score

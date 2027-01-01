@@ -1,6 +1,7 @@
 """Tests for weighted voting over FLAML validation predictions."""
 
 import pickle
+from unittest.mock import Mock, call
 
 import numpy as np
 import pytest
@@ -29,6 +30,71 @@ def test_initial_group_respects_margin_and_limit():
     weights, _ = _select(predictions, lambda p: p[0], 15)
     assert list(weights) == list(range(5))
     assert _select(predictions, lambda p: p[0], 1) == ({0: 1.0}, 1.0)
+
+
+@pytest.mark.parametrize("task, metric", [("classification", "log_loss"), ("regression", "rmse")])
+def test_fitted_vote_combines_weights_for_duplicate_configurations(monkeypatch, task, metric):
+    state = AutoMLState()
+    state.task = task_factory(task, None, None)
+    state.log_training_metric = False
+    state.metric = metric
+    state.kf = None
+    X = np.arange(6).reshape(3, 2)
+    state.data_size_full = len(X)
+    classification = task == "classification"
+    state.y_train_all = np.array(["a", "b", "c"]) if classification else np.arange(len(X))
+    library = CaruanaSelection(state, iterations=10, max_candidates=4)
+
+    first = {"n_estimators": 4, "max_depth": 2}
+    second = {"n_estimators": 6, "max_depth": 2}
+    duplicate = {"max_depth": 2, "n_estimators": 4}
+    members = [("rf", first), ("rf", second), ("rf", duplicate), ("extra_tree", first)]
+    original_weights = {0: 0.1, 1: 0.2, 2: 0.3, 3: 0.4}
+    if classification:
+        probabilities = np.array([[0.7, 0.2, 0.1], [0.2, 0.7, 0.1], [0.1, 0.3, 0.6]])
+        predictions = [np.roll(probabilities, i, axis=1) for i in range(3)]
+    else:
+        predictions = [np.array([0.0, 3.1, 1.4]), np.array([-1.0, 2.2, 0.7]), np.array([4.3, 1.6, -0.5])]
+    member_indices = [0, 1, 0, 2]
+    for (learner, config), index in zip(members, member_indices):
+        library.pending = [predictions[index]]
+        library.add_trial(learner, config, loss=0.25)
+
+    monkeypatch.setattr("flaml.automl.ensemble._select", lambda *args, **kwargs: (original_weights, -0.25))
+    models = [
+        Mock(
+            classes_=library.classes, predict_proba=Mock(return_value=prediction), predict=Mock(return_value=prediction)
+        )
+        for prediction in predictions
+    ]
+    retrain = Mock(side_effect=[(model, 0) for model in models])
+    monkeypatch.setattr(state, "_train_with_config", retrain)
+
+    vote = library.fit(state)
+
+    assert retrain.call_args_list == [
+        call("rf", first, len(X), is_retrain=True),
+        call("rf", second, len(X), is_retrain=True),
+        call("extra_tree", first, len(X), is_retrain=True),
+    ]
+    assert list(vote.named_estimators_) == ["rf_0", "rf_1", "extra_tree_3"]
+    assert vote.estimators_ == models
+    assert vote.weights == pytest.approx([0.4, 0.2, 0.4])
+    assert vote.validation_loss_ == pytest.approx(0.25)
+
+    expected = np.average([predictions[i] for i in member_indices], axis=0, weights=list(original_weights.values()))
+    if classification:
+        np.testing.assert_allclose(vote.predict_proba(X), expected, rtol=1e-14, atol=1e-14)
+        for model in models:
+            model.predict_proba.assert_called_once_with(X)
+            model.predict_proba.reset_mock()
+        np.testing.assert_array_equal(vote.predict(X), vote.classes_[expected.argmax(axis=1)])
+        for model in models:
+            model.predict_proba.assert_called_once_with(X)
+    else:
+        np.testing.assert_allclose(vote.predict(X), expected, rtol=1e-14, atol=1e-14)
+        for model in models:
+            model.predict.assert_called_once_with(X)
 
 
 def test_mean_of_weighted_fold_losses_and_invalid_trials():
