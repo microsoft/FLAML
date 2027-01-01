@@ -14,6 +14,7 @@ except (ImportError, AssertionError):
 import copy
 import logging
 from numbers import Number
+from statistics import NormalDist
 from typing import Any, Dict, Generator, List, Optional, Tuple, Union
 
 import numpy as np
@@ -93,6 +94,10 @@ def define_by_run_func(trial, space: Dict, path: str = "") -> Optional[Dict[str,
                     trial.suggest_float(key, domain.lower, domain.upper, step=quantize)
                 else:
                     trial.suggest_float(key, domain.lower, domain.upper)
+            elif isinstance(sampler, sample.Normal):
+                # Optuna has no normal distribution: suggest the quantile, which unflatten_hierarchical
+                # turns into the value. The quantiles 0 and 1 would be infinite values.
+                trial.suggest_float(key, 1e-6, 1 - 1e-6)
             else:
                 raise ValueError(
                     "Optuna search does not support parameters of type "
@@ -194,10 +199,14 @@ def unflatten_hierarchical(config: Dict, space: Dict) -> Tuple[Dict, Dict]:
                         value = domain.categories[value]
                         if isinstance(value, dict):
                             continue
-                    elif isinstance(sampler, sample.Quantized):
-                        q = sampler.q
-                        sampler = sampler.sampler
-                        if isinstance(sampler, sample.LogUniform):
+                    else:
+                        q = None
+                        if isinstance(sampler, sample.Quantized):
+                            q = sampler.q
+                            sampler = sampler.sampler
+                        if isinstance(sampler, sample.Normal):
+                            value = NormalDist(sampler.mean, sampler.sd).inv_cdf(value)
+                        if q and isinstance(sampler, (sample.LogUniform, sample.Normal)):
                             value = np.round(value / q) * q
                             if isinstance(domain, sample.Integer):
                                 value = _clip_to_integer_grid(value, domain, q)

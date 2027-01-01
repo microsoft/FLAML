@@ -1,3 +1,6 @@
+import numpy as np
+import pytest
+
 from flaml import CFO, BlendSearch, tune
 
 
@@ -23,10 +26,10 @@ def test_define_by_run():
         "qloguniform": tune.qloguniform(1e-4, 1e-1, 5e-5),
         # Sample a random float from a normal distribution with
         # mean=10 and sd=2
-        # "randn": tune.randn(10, 2),
+        "randn": tune.randn(10, 2),
         # Sample a random float from a normal distribution with
         # mean=10 and sd=2, rounding to increments of 0.2
-        # "qrandn": tune.qrandn(10, 2, 0.2),
+        "qrandn": tune.qrandn(10, 2, 0.2),
         # Sample a integer uniformly between -9 (inclusive) and 15 (exclusive)
         "randint": tune.randint(-9, 15),
         # Sample a random uniformly between -21 (inclusive) and 12 (inclusive (!))
@@ -74,6 +77,50 @@ def test_define_by_run():
         mode="max",
     )
     tune.run(lambda config: {"metric": 1}, search_alg=bs)
+
+
+@pytest.mark.parametrize("nested", [False, True])
+@pytest.mark.parametrize("searcher", ["string", "instance", "instance with space"])
+def test_blendsearch_with_normal_distributions(searcher, nested):
+    space = {"x": tune.randn(10, 2), "q": tune.qrandn(-1, 3, 0.5)}
+    if nested:
+        space = {"c": tune.choice([{"k": 0, **space}, {"k": 1, **space}])}
+    kwargs = {"metric": "loss", "mode": "min"}
+    search_alg = {
+        "string": lambda: "BlendSearch",
+        "instance": lambda: BlendSearch(),
+        "instance with space": lambda: BlendSearch(space=space, **kwargs),
+    }[searcher]()
+
+    def evaluate(config):
+        config = config.get("c", config)
+        return {"loss": (config["x"] - 12) ** 2 + (config["q"] - 2) ** 2}
+
+    analysis = tune.run(evaluate, config=space, num_samples=60, search_alg=search_alg, use_ray=False, **kwargs)
+    configs = [trial.config.get("c", trial.config) for trial in analysis.trials]
+    assert len(configs) == 60
+    assert all(config["q"] % 0.5 == 0 for config in configs)
+    assert analysis.best_result["loss"] < 1
+
+
+def test_define_by_run_samples_normal_distributions():
+    import optuna
+
+    from flaml.tune.space import define_by_run_func, unflatten_hierarchical
+
+    space = {"x": tune.randn(10, 2), "nested": {"q": tune.qrandn(-1, 3, 0.5)}}
+    study = optuna.create_study(sampler=optuna.samplers.RandomSampler(seed=0))
+    x, q = [], []
+    for _ in range(1000):
+        trial = study.ask()
+        define_by_run_func(trial, space)
+        params = {"x": trial.params["x"], "nested": {"q": trial.params["nested/q"]}}
+        config, _ = unflatten_hierarchical(params, space)
+        x.append(config["x"])
+        q.append(config["nested"]["q"])
+    assert np.mean(x) == pytest.approx(10, abs=0.3) and np.std(x) == pytest.approx(2, abs=0.2)
+    assert np.mean(q) == pytest.approx(-1, abs=0.4) and np.std(q) == pytest.approx(3, abs=0.3)
+    assert all(value % 0.5 == 0 for value in q)
 
 
 def test_grid():
