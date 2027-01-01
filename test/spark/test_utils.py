@@ -978,6 +978,15 @@ def test_spark_f1_corner_cases(metric_name, rows, schema, expected):
     assert spark_metric_loss_score(metric_name, dataset["prediction"], dataset["label"]) == expected
 
 
+def test_spark_macro_f1_of_mixed_integer_types():
+    """As doubles, the labels 2**53 and 2**53 + 1 would be one class."""
+    data = pd.DataFrame({"prediction": [0, 1, 1], "label": [0, 2**53, 2**53 + 1]})
+    dataset = to_pandas_on_spark(
+        SparkSession.builder.getOrCreate().createDataFrame(data, "prediction int, label bigint")
+    )
+    assert spark_metric_loss_score("macro_f1", dataset["prediction"], dataset["label"]) == 0.75
+
+
 if __name__ == "__main__":
     # test_with_parameters_spark()
     # test_get_n_cpus_spark()

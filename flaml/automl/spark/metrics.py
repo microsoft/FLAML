@@ -45,7 +45,8 @@ def _f1_score(df, label_col, prediction_col, average, weight_col=None):
     label, prediction = F.col(label_col), F.col(prediction_col)
     label_type, prediction_type = df.schema[label_col].dataType, df.schema[prediction_col].dataType
     if not isinstance(label_type, T.ArrayType):
-        if label_type != prediction_type:
+        both_integers = all(isinstance(t, T.IntegralType) for t in (label_type, prediction_type))
+        if label_type != prediction_type and not both_integers:
             # e.g. integer labels, while Spark's classifiers predict doubles
             label, prediction = label.cast("double"), prediction.cast("double")
         label, prediction = F.array(label), F.array(prediction)
