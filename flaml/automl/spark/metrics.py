@@ -42,10 +42,13 @@ def _f1_score(df, label_col, prediction_col, average, weight_col=None):
 
     The columns contain a class per row, or an array of classes for multilabel data.
     """
-    label, prediction = (
-        F.col(col) if isinstance(df.schema[col].dataType, T.ArrayType) else F.array(F.col(col).cast("double"))
-        for col in (label_col, prediction_col)
-    )
+    label, prediction = F.col(label_col), F.col(prediction_col)
+    label_type, prediction_type = df.schema[label_col].dataType, df.schema[prediction_col].dataType
+    if not isinstance(label_type, T.ArrayType):
+        if label_type != prediction_type:
+            # e.g. integer labels, while Spark's classifiers predict doubles
+            label, prediction = label.cast("double"), prediction.cast("double")
+        label, prediction = F.array(label), F.array(prediction)
     weight = F.lit(1.0) if weight_col is None else F.col(weight_col)
     rows = df.select(label.alias("l"), prediction.alias("p"), weight.alias("w"))
     rows = rows.withColumn("class", F.explode(F.array_union("l", "p")))
@@ -58,6 +61,8 @@ def _f1_score(df, label_col, prediction_col, average, weight_col=None):
         )
         .toPandas()
     )
+    if counts.empty:
+        return 0.0  # multilabel data without any label
     if average == "micro":
         counts = counts[["both", "total"]].sum().to_frame().T
     # a class without any weight has a score of 0, like in scikit-learn

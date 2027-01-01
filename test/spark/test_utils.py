@@ -962,13 +962,20 @@ def test_spark_f1_of_predicted_classes(metric_name, weighted):
 
 
 @pytest.mark.parametrize("metric_name", ["micro_f1", "macro_f1"])
-def test_spark_f1_of_one_label(metric_name):
-    """A row without labels is not one more class if the multilabel data has only one label."""
-    data = SparkSession.builder.getOrCreate().createDataFrame(
-        [([], [0.0]), ([], [])], "prediction array<double>, label array<double>"
-    )
-    dataset = to_pandas_on_spark(data)
-    assert spark_metric_loss_score(metric_name, dataset["prediction"], dataset["label"]) == 1.0
+@pytest.mark.parametrize(
+    "rows, schema, expected",
+    [
+        # a row without labels is not one more class if the multilabel data has only one label
+        ([([], [0.0]), ([], [])], "prediction array<double>, label array<double>", 1.0),
+        ([([], []), ([], [])], "prediction array<double>, label array<double>", 1.0),
+        ([("a", "a"), ("b", "b")], "prediction string, label string", 0.0),
+        # as doubles, both labels would be 2**53
+        ([(2**53, 2**53 + 1)], "prediction bigint, label bigint", 1.0),
+    ],
+)
+def test_spark_f1_corner_cases(metric_name, rows, schema, expected):
+    dataset = to_pandas_on_spark(SparkSession.builder.getOrCreate().createDataFrame(rows, schema))
+    assert spark_metric_loss_score(metric_name, dataset["prediction"], dataset["label"]) == expected
 
 
 if __name__ == "__main__":
