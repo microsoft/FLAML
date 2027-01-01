@@ -1,6 +1,8 @@
 # basic setup
-FROM mcr.microsoft.com/devcontainers/python:3.10
-RUN apt-get update && apt-get -y update
+# Pinned to bookworm: the default (trixie) image no longer ships openjdk-17
+FROM mcr.microsoft.com/devcontainers/python:1-3.10-bookworm
+# Remove broken Yarn apt repo (missing GPG key) before updating
+RUN rm -f /etc/apt/sources.list.d/yarn.list && apt-get update
 RUN apt-get install -y sudo git npm
 
 # Install Spark
@@ -24,17 +26,17 @@ RUN cd /home/flaml-dev && git clone https://github.com/microsoft/FLAML.git
 WORKDIR /home/flaml-dev/FLAML
 
 # Install FLAML (Note: extra components can be installed if needed)
-RUN sudo pip install -e .[test,notebook]
+# Longer timeout + retries: test extras include very large wheels (xgboost, catboost)
+RUN sudo pip install --timeout 120 --retries 10 -e .[test,notebook]
 
 # Install precommit hooks
 RUN pre-commit install
 
-# For docs
+# For docs / website
 RUN sudo npm install --global yarn
 RUN sudo pip install pydoc-markdown
-RUN cd website
-RUN yarn install --frozen-lockfile --ignore-engines
+RUN cd website && yarn install --frozen-lockfile --ignore-engines
 
 # override default image starting point
-CMD /bin/bash
+CMD ["/bin/bash"]
 ENTRYPOINT []
