@@ -231,7 +231,15 @@ def flamlize_estimator(super_class, name: str, task: str, alternatives=None):
                 vars(self).pop(k, None)
                 for extra_params in ("kwargs", "_other_params"):  # xgboost, lightgbm
                     vars(self).get(extra_params, {}).pop(k, None)
-            super().set_params(**{**_get_changed(own_params, current_params), **hyperparams})
+            # xgboost passes the params to the booster of the earlier fit, which is about to be replaced,
+            # and it can refuse them, e.g. binary:logistic next to the base scores of a multiclass fit
+            has_booster = "_Booster" in vars(self)
+            booster = vars(self).pop("_Booster", None)
+            try:
+                super().set_params(**{**_get_changed(own_params, current_params), **hyperparams})
+            finally:
+                if has_booster:
+                    self._Booster = booster
             self._original_classes = None
 
             # Transform eval_set if present
