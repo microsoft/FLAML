@@ -581,3 +581,37 @@ def test_nested_low_cost_config_per_branch(searcher_class, ordered):
         if config is not None:
             assert config["g"]["m"]["kind"] in ("a", "b")
             searcher.on_trial_complete(str(i), {"config": config, "loss": float(i % 3)})
+
+
+@pytest.mark.parametrize("fixed", ["s", (1, 2), None, [16]])
+def test_blendsearch_nested_fixed_values_in_global_search(fixed):
+    searcher = BlendSearch(
+        metric="loss",
+        mode="min",
+        space={"a": {"b": {"fixed": fixed, "x": tune.uniform(0, 1)}}},
+        low_cost_partial_config={"a": {"b": {"fixed": fixed, "x": 0.0}}},
+        seed=0,
+    )
+    for i in range(30):
+        config = searcher.suggest(str(i))
+        if config is not None:
+            assert config["a"]["b"]["fixed"] == fixed
+            searcher.on_trial_complete(str(i), {"config": config, "loss": float(i % 3)})
+
+
+def test_blendsearch_choices_nested_in_a_choice():
+    inner = tune.choice([{"kind": "c", "p": tune.uniform(0, 1)}, {"kind": "d", "q": tune.uniform(0, 1)}])
+    searcher = BlendSearch(
+        metric="loss",
+        mode="min",
+        space={"m": tune.choice([{"kind": "a", "n": inner}, {"kind": "b", "r": tune.uniform(0, 1)}])},
+        low_cost_partial_config={
+            "m": [{"kind": "a", "n": [{"kind": "c", "p": 0.0}, {"kind": "d", "q": 0.0}, 0]}, {"kind": "b", "r": 0.0}, 0]
+        },
+        seed=0,
+    )
+    for i in range(30):
+        config = searcher.suggest(str(i))
+        if config is not None:
+            assert config["m"]["kind"] in ("a", "b")
+            searcher.on_trial_complete(str(i), {"config": config, "loss": float(i % 3)})

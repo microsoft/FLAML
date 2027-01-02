@@ -1213,8 +1213,10 @@ class BlendSearch(Searcher):
             if key in config:
                 value = normalized_config[key]
                 if isinstance(lb, list):
-                    domain = space[key]
-                    index = indexof(domain, value)
+                    if not hasattr(space[key], "categories"):
+                        continue  # a fixed list
+                    index = indexof(space[key], value)
+                    domain = space[key].categories[index]
                     nestedspace = subspace[key]
                     lb = lb[index]
                     ub = upper[key][index]
@@ -1228,7 +1230,9 @@ class BlendSearch(Searcher):
                     valid = self._valid(value, domain, nestedspace, lb, ub)
                     if not valid:
                         return False
-                elif value + self._ls.STEPSIZE < lower[key] or value > upper[key] + self._ls.STEPSIZE:
+                elif isinstance(lower[key], (int, float)) and (  # not a fixed value such as a string
+                    value + self._ls.STEPSIZE < lower[key] or value > upper[key] + self._ls.STEPSIZE
+                ):
                     return False
         return True
 
