@@ -2536,6 +2536,38 @@ class LRL1Classifier(SKLearnEstimator):
         assert self._task.is_classification(), "LogisticRegression for classification task only"
         self.estimator_class = LogisticRegression
 
+    def fit(self, X_train, y_train, budget=None, free_mem_ratio=0, **kwargs):
+        """Train the model, keeping to ``budget`` seconds when one is given.
+
+        ``limit_resource`` can't stop saga: its epochs run in compiled code, so the
+        SIGALRM is only handled after the fit returns. Instead, one epoch is timed
+        and the fit continues, with ``warm_start``, for as many epochs as fit in
+        the rest of the budget. When the whole fit fits, the model is trained from
+        scratch as without a budget, so the result does not depend on timing.
+        """
+        if budget is None:
+            return super().fit(X_train, y_train, budget=budget, free_mem_ratio=free_mem_ratio, **kwargs)
+        start_time = time.time()
+        kwargs.pop("is_retrain", None)
+        kwargs.pop("groups", None)  # as in BaseEstimator._fit, groups only matter for ranking
+        X_train = self._fit_preprocess(X_train)
+        max_iter = self.params.get("max_iter", 100)
+        model = self.estimator_class(**{**self.params, "max_iter": 1, "warm_start": True})
+        model.fit(X_train, y_train, **kwargs)
+        epoch_time = time.time() - start_time
+        remaining = budget - epoch_time
+        if remaining >= epoch_time * max_iter:
+            model = self.estimator_class(**self.params)
+            model.fit(X_train, y_train, **kwargs)
+        else:
+            epochs = min(max_iter - 1, int(remaining / epoch_time)) if epoch_time > 0 else 0
+            if epochs > 0:
+                model.set_params(max_iter=epochs)
+                model.fit(X_train, y_train, **kwargs)
+            model.set_params(max_iter=max_iter, warm_start=self.params.get("warm_start", False))
+        self._model = model
+        return time.time() - start_time
+
 
 class LRL2Classifier(SKLearnEstimator):
     """The class for tuning Logistic Regression with L2 regularization."""

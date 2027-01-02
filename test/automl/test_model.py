@@ -11,7 +11,7 @@ import scipy.sparse
 from pandas import DataFrame
 from sklearn.datasets import make_classification, make_regression
 from sklearn.dummy import DummyClassifier
-from sklearn.linear_model import SGDRegressor
+from sklearn.linear_model import LogisticRegression, SGDRegressor
 from sklearn.metrics import log_loss, mean_squared_error, r2_score
 from sklearn.preprocessing import Normalizer
 from sklearn.utils.estimator_checks import check_estimator
@@ -39,6 +39,73 @@ def test_lrl2():
     lr.predict(X)
     lr.fit(X, y)
     assert np.mean(lr.predict(X) == y) > 0.8
+
+
+class _FakeClock:
+    """Stands in for the time module in flaml.automl.model."""
+
+    def __init__(self):
+        self.now = 0.0
+
+    def time(self):
+        return self.now
+
+
+def _slow_logistic_regression(clock, seconds_per_epoch, calls):
+    """A LogisticRegression whose fit moves the fake clock on by max_iter epochs."""
+
+    class SlowLogisticRegression(LogisticRegression):
+        def fit(self, X, y, sample_weight=None):
+            calls.append((self.max_iter, self.warm_start, sample_weight is not None))
+            clock.now += seconds_per_epoch * self.max_iter
+            return super().fit(X, y, sample_weight=sample_weight)
+
+    return SlowLogisticRegression
+
+
+@pytest.mark.parametrize("budget, epochs", [(2.0, 19), (0.35, 3), (0.05, 1), (-1.0, 1)])
+def test_lrl1_keeps_to_budget(monkeypatch, budget, epochs):
+    """saga ignores the SIGALRM until it returns, so lrl1 must stop itself (#1612)."""
+    import flaml.automl.model as model_module
+
+    clock, calls = _FakeClock(), []
+    monkeypatch.setattr(model_module, "time", clock)
+    X, y = make_classification(n_samples=200, n_features=8, random_state=0)
+    weight = np.linspace(0.5, 2.0, len(y))
+    lr = LRL1Classifier(task="classification")
+    lr.estimator_class = _slow_logistic_regression(clock, 0.1, calls)
+    train_time = lr.fit(X, y, budget=budget, sample_weight=weight)
+
+    # One timed epoch, then as many more as fit in the budget, never over it
+    # by more than that first epoch. Training costs 10 s without a budget here.
+    assert calls[0] == (1, True, True)
+    assert sum(max_iter for max_iter, _, _ in calls) == epochs
+    assert all(warm_start and has_weight for _, warm_start, has_weight in calls)
+    assert train_time == pytest.approx(0.1 * epochs)
+    assert train_time <= max(budget, 0.1) + 1e-9
+    # A real, fitted model comes out, with the parameters it was given.
+    assert type(lr.model).__name__ == "SlowLogisticRegression"
+    assert lr.model.max_iter == 100 and lr.model.warm_start is False
+    assert lr.predict(X).shape == y.shape
+
+
+def test_lrl1_budget_that_fits_trains_as_without_one(monkeypatch):
+    """When the whole fit fits in the budget, the model doesn't depend on timing."""
+    import flaml.automl.model as model_module
+
+    clock, calls = _FakeClock(), []
+    monkeypatch.setattr(model_module, "time", clock)
+    X, y = make_classification(n_samples=200, n_features=8, n_classes=3, n_informative=4, random_state=0)
+    budgeted = LRL1Classifier(task="classification")
+    budgeted.estimator_class = _slow_logistic_regression(clock, 0.1, calls)
+    budgeted.fit(X, y, budget=20.0)
+    assert [max_iter for max_iter, _, _ in calls] == [1, 100]
+    assert calls[1][1] is False  # trained from scratch
+
+    plain = LRL1Classifier(task="classification")
+    plain.fit(X, y)
+    np.testing.assert_array_equal(budgeted.model.coef_, plain.model.coef_)
+    np.testing.assert_array_equal(budgeted.model.intercept_, plain.model.intercept_)
 
 
 @pytest.mark.parametrize(
