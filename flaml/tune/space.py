@@ -14,6 +14,7 @@ except (ImportError, AssertionError):
 import copy
 import logging
 from numbers import Number
+from statistics import NormalDist
 from typing import Any, Dict, Generator, List, Optional, Tuple, Union
 
 import numpy as np
@@ -93,6 +94,12 @@ def define_by_run_func(trial, space: Dict, path: str = "") -> Optional[Dict[str,
                     trial.suggest_float(key, domain.lower, domain.upper, step=quantize)
                 else:
                     trial.suggest_float(key, domain.lower, domain.upper)
+            elif isinstance(sampler, sample.Normal):
+                # Optuna has no normal distribution: suggest the quantile, which unflatten_hierarchical
+                # turns into the value. The quantiles 0 and 1 would be infinite values.
+                # The suffix needs to be removed from the final config. It tells the quantile
+                # from a value which a custom function suggests.
+                trial.suggest_float(key + "_quantile_", 1e-6, 1 - 1e-6)
             else:
                 raise ValueError(
                     "Optuna search does not support parameters of type "
@@ -183,6 +190,9 @@ def unflatten_hierarchical(config: Dict, space: Dict) -> Tuple[Dict, Dict]:
         else:
             if key.endswith("_choice_"):
                 key = key[:-8]
+            is_quantile = key.endswith("_quantile_") and key not in space
+            if is_quantile:
+                key = key[: -len("_quantile_")]
             domain = space.get(key)
             if domain is not None:
                 if isinstance(domain, dict):
@@ -194,10 +204,14 @@ def unflatten_hierarchical(config: Dict, space: Dict) -> Tuple[Dict, Dict]:
                         value = domain.categories[value]
                         if isinstance(value, dict):
                             continue
-                    elif isinstance(sampler, sample.Quantized):
-                        q = sampler.q
-                        sampler = sampler.sampler
-                        if isinstance(sampler, sample.LogUniform):
+                    else:
+                        q = None
+                        if isinstance(sampler, sample.Quantized):
+                            q = sampler.q
+                            sampler = sampler.sampler
+                        if is_quantile:
+                            value = NormalDist(sampler.mean, sampler.sd).inv_cdf(value)
+                        if q and (is_quantile or isinstance(sampler, sample.LogUniform)):
                             value = np.round(value / q) * q
                             if isinstance(domain, sample.Integer):
                                 value = _clip_to_integer_grid(value, domain, q)

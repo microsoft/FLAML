@@ -403,9 +403,11 @@ class BlendSearch(Searcher):
                 add_cost_to_space(config, self._ls.init_config, self._cat_hp_cost)
             self._ls.set_search_properties(metric, mode, config)
             if self._gs is not None:
-                if getattr(self._ls, "hierarchical", False) and hasattr(self, "_gs_seed"):
-                    # A hierarchical space needs define-by-run, which is not supported via
-                    # set_search_properties. Rebuild the default global search as __init__ does.
+                # the local search has no keys without a space
+                has_normal = bool(config) and len(self._ls._bounded_keys) < len(self._ls._tunable_keys)
+                if (getattr(self._ls, "hierarchical", False) or has_normal) and hasattr(self, "_gs_seed"):
+                    # A space with nested choices or normal distributions needs define-by-run, which is not
+                    # supported via set_search_properties. Rebuild the default global search as __init__ does.
                     from functools import partial
 
                     self._use_define_by_run = True
