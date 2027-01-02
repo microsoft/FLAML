@@ -184,6 +184,19 @@ class TestSklearnMetricLossScore:
         y_pred = np.array([[0.9, 0.2], [0.3, 0.4], [0.2, 0.8], [0.1, 0.6]])
         assert sklearn_metric_loss_score(metric, y_pred, y_true) == pytest.approx(0.25)
 
+    def test_binary_ap_with_two_probability_columns(self):
+        y_true = np.array([0, 1, 0, 1])
+        scores = np.array([0.2, 0.9, 0.6, 0.4])
+        proba = np.column_stack([1 - scores, scores])
+        expected = metric_loss_score("ap", scores, y_true)
+        assert metric_loss_score("ap", proba, y_true) == pytest.approx(expected)
+
+    def test_ap_with_two_labels(self):
+        y_true = np.array([[1, 0], [0, 1], [1, 1], [0, 0]])
+        y_pred = np.array([[0.9, 0.2], [0.3, 0.4], [0.2, 0.8], [0.1, 0.6]])
+        expected = np.mean([metric_loss_score("ap", y_pred[:, i], y_true[:, i]) for i in range(2)])
+        assert metric_loss_score("ap", y_pred, y_true) == pytest.approx(expected)
+
     def test_roc_auc_value_error(self):
         """Cover roc_auc branch (line 242): roc_auc with valid input."""
         y_true = [0, 1, 0, 1]
