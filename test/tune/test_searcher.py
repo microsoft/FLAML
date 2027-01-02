@@ -4,6 +4,9 @@ from time import sleep
 import numpy as np
 import pytest
 
+from flaml import tune
+from flaml.tune.searcher.blendsearch import CFO, BlendSearch
+
 try:
     from ray import __version__ as ray_version
 
@@ -467,3 +470,148 @@ def test_optuna_points_to_evaluate_with_dict_choice():
 
 if __name__ == "__main__":
     test_unresolved_search_space(None)
+
+
+def _feasible_trials_of_cfo(space, low_cost_partial_config, evaluate, seed):
+    np.random.seed(seed)
+    searcher = CFO(
+        metric="loss",
+        mode="min",
+        space=space,
+        low_cost_partial_config=low_cost_partial_config,
+        metric_constraints=[("violation", "<=", 0.5)],
+        seed=seed,
+    )
+    feasible = 0
+    for i in range(40):
+        config = searcher.suggest(f"trial_{i}")
+        if config is not None:
+            loss, violation = evaluate(config)
+            searcher.on_trial_complete(
+                f"trial_{i}",
+                {"loss": loss, "violation": violation, "config": config, "time_total_s": 1},
+            )
+            feasible += violation <= 0.5
+    return feasible
+
+
+@pytest.mark.parametrize("seed", range(5))
+@pytest.mark.parametrize(
+    "space,low_cost_partial_config,evaluate",
+    [
+        (
+            {"algo": tune.choice(["a", "b", "c"]), "x": tune.uniform(0, 1)},
+            {"algo": "a", "x": 0.0},
+            lambda config: (config["x"], float(config["algo"] == "a")),
+        ),
+        (
+            {"algo": tune.choice(["a", "b", "c"]), "x": tune.uniform(0, 1)},
+            {"algo": "a", "x": 0.0},
+            lambda config: (config["x"], 1 - config["x"]),
+        ),
+        (
+            {"k": "hi", "n": None, "cb": [16], "x": tune.uniform(0, 1)},
+            {"k": "hi", "n": None, "cb": [16], "x": 0.0},
+            lambda config: (config["x"], 1 - config["x"]),
+        ),
+        (
+            {"model": tune.choice(["none", {"p": tune.uniform(0, 1)}]), "x": tune.uniform(0, 1)},
+            {"model": "none", "x": 0.0},
+            lambda config: (config["x"], float(config["model"] == "none")),
+        ),
+    ],
+    ids=["choice", "number", "fixed values", "choice with a dictionary"],
+)
+def test_cfo_leaves_infeasible_low_cost_config(space, low_cost_partial_config, evaluate, seed):
+    assert _feasible_trials_of_cfo(space, low_cost_partial_config, evaluate, seed) > 0
+
+
+def test_cfo_keeps_choice_of_feasible_low_cost_config():
+    searcher = CFO(
+        metric="loss",
+        mode="min",
+        space={"algo": tune.choice(["a", "b", "c"]), "x": tune.uniform(0, 1)},
+        low_cost_partial_config={"algo": "a", "x": 0.0},
+        metric_constraints=[("violation", "<=", 0.5)],
+        seed=1,
+    )
+    config = searcher.suggest("trial_0")
+    searcher.on_trial_complete("trial_0", {"loss": 1.0, "violation": 0.0, "config": config, "time_total_s": 1})
+    assert not searcher._low_cost_start_infeasible
+    assert [searcher._low_cost_start()[0]["algo"] for _ in range(5)] == ["a"] * 5
+
+
+def test_cfo_low_cost_config_nested_three_levels():
+    low_cost = {"a": {"b": {"flag": False, "x": 0.0}}}
+    searcher = CFO(
+        metric="loss",
+        mode="min",
+        space={"a": {"b": {"flag": False, "x": tune.uniform(0, 1)}}},
+        low_cost_partial_config=low_cost,
+        metric_constraints=[("cost", "<=", 0)],
+        seed=0,
+    )
+    feasible = 0
+    for i in range(40):
+        config = searcher.suggest(str(i))
+        if config is None:
+            continue
+        assert config["a"]["b"]["flag"] is False
+        ok = config["a"]["b"]["x"] >= 0.5
+        feasible += ok
+        searcher.on_trial_complete(str(i), {"config": config, "loss": 1.0, "cost": 0 if ok else 1})
+    assert feasible > 0
+    # the user's config is not changed
+    assert low_cost == {"a": {"b": {"flag": False, "x": 0.0}}}
+
+
+@pytest.mark.parametrize("ordered", [False, True])
+@pytest.mark.parametrize("searcher_class", [CFO, BlendSearch])
+def test_nested_low_cost_config_per_branch(searcher_class, ordered):
+    branches = [{"kind": "a", "p": tune.uniform(0, 1)}, {"kind": "b", "q": tune.uniform(0, 1)}]
+    searcher = searcher_class(
+        metric="loss",
+        mode="min",
+        space={"g": {"m": tune.choice(branches, order=ordered)}},
+        low_cost_partial_config={"g": {"m": [{"kind": "a", "p": 0.0}, {"kind": "b", "q": 0.0}]}},
+        seed=0,
+    )
+    for i in range(10):
+        config = searcher.suggest(str(i))
+        if config is not None:
+            assert config["g"]["m"]["kind"] in ("a", "b")
+            searcher.on_trial_complete(str(i), {"config": config, "loss": float(i % 3)})
+
+
+@pytest.mark.parametrize("fixed", ["s", (1, 2), None, [16]])
+def test_blendsearch_nested_fixed_values_in_global_search(fixed):
+    searcher = BlendSearch(
+        metric="loss",
+        mode="min",
+        space={"a": {"b": {"fixed": fixed, "x": tune.uniform(0, 1)}}},
+        low_cost_partial_config={"a": {"b": {"fixed": fixed, "x": 0.0}}},
+        seed=0,
+    )
+    for i in range(30):
+        config = searcher.suggest(str(i))
+        if config is not None:
+            assert config["a"]["b"]["fixed"] == fixed
+            searcher.on_trial_complete(str(i), {"config": config, "loss": float(i % 3)})
+
+
+def test_blendsearch_choices_nested_in_a_choice():
+    inner = tune.choice([{"kind": "c", "p": tune.uniform(0, 1)}, {"kind": "d", "q": tune.uniform(0, 1)}])
+    searcher = BlendSearch(
+        metric="loss",
+        mode="min",
+        space={"m": tune.choice([{"kind": "a", "n": inner}, {"kind": "b", "r": tune.uniform(0, 1)}])},
+        low_cost_partial_config={
+            "m": [{"kind": "a", "n": [{"kind": "c", "p": 0.0}, {"kind": "d", "q": 0.0}, 0]}, {"kind": "b", "r": 0.0}, 0]
+        },
+        seed=0,
+    )
+    for i in range(30):
+        config = searcher.suggest(str(i))
+        if config is not None:
+            assert config["m"]["kind"] in ("a", "b")
+            searcher.on_trial_complete(str(i), {"config": config, "loss": float(i % 3)})
