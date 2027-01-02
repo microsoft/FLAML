@@ -114,13 +114,38 @@ def test_define_by_run_samples_normal_distributions():
     for _ in range(1000):
         trial = study.ask()
         define_by_run_func(trial, space)
-        params = {"x": trial.params["x"], "nested": {"q": trial.params["nested/q"]}}
+        params = {
+            "x_quantile_": trial.params["x_quantile_"],
+            "nested": {"q_quantile_": trial.params["nested/q_quantile_"]},
+        }
         config, _ = unflatten_hierarchical(params, space)
         x.append(config["x"])
         q.append(config["nested"]["q"])
     assert np.mean(x) == pytest.approx(10, abs=0.3) and np.std(x) == pytest.approx(2, abs=0.2)
     assert np.mean(q) == pytest.approx(-1, abs=0.4) and np.std(q) == pytest.approx(3, abs=0.3)
     assert all(value % 0.5 == 0 for value in q)
+
+
+def test_custom_global_search_suggests_values_of_normal_distributions():
+    from flaml.tune.searcher.suggestion import OptunaSearch
+
+    def suggest(trial):
+        trial.suggest_float("x", 20, 30)
+        trial.suggest_float("y", 0.4, 0.6)
+
+    space = {"x": tune.randn(10, 2), "y": tune.randn(0.5, 2)}
+    global_search = OptunaSearch(space=suggest, metric="loss", mode="min")
+    global_search.space = space
+    searcher = BlendSearch(space=space, metric="loss", mode="min", global_search_alg=global_search)
+    thread = searcher._search_thread_pool[0]
+    for i in range(5):
+        config = thread.suggest(str(i))
+        # these are values, not quantiles
+        assert 20 <= config["x"] <= 30 and 0.4 <= config["y"] <= 0.6
+
+
+def test_set_search_properties_with_an_empty_space():
+    assert BlendSearch().set_search_properties("loss", "min", {})
 
 
 def test_grid():
