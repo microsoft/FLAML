@@ -476,6 +476,25 @@ class AutoMLState:
         state.fit_kwargs = {**self.fit_kwargs, "sample_weight": weight}
         return state
 
+    def _get_single_class_hint(self, sampled_y_train, sample_size) -> Optional[str]:
+        """Explain why the training rows of a trial have one class, which not all learners accept."""
+        if (
+            not self.task.is_classification()
+            or self.task.is_token_classification()  # its labels are lists
+            or not isinstance(sampled_y_train, (np.ndarray, Series))
+            or len(np.unique(sampled_y_train)) != 1
+        ):
+            return None
+        if sample_size < self.data_size[0] and len(np.unique(self.y_train)) > 1:
+            return (
+                f"the first {sample_size} training rows, which this trial samples, all have the same label. "
+                "If this is the cause, set sample=False or a larger min_sample_size."
+            )
+        return (
+            "all training rows have the same label. If this is the cause, check the labels, "
+            "or with group splits use groups that leave two classes in training."
+        )
+
     @staticmethod
     def _compute_with_config_base(
         config_w_resource: dict,
@@ -548,26 +567,17 @@ class AutoMLState:
                 training_labels=getattr(state, "holdout_labels", None),
             )
         except ValueError as exc:
-            # A learner that needs two classes fails with its own message, which doesn't say where the rows come from.
-            if (
-                state.task.is_classification()
-                and not state.task.is_token_classification()  # its labels are lists
-                and isinstance(sampled_y_train, (np.ndarray, Series))
-                and len(np.unique(sampled_y_train)) == 1
-            ):
-                if sample_size < state.data_size[0]:
-                    reason = f"the first {sample_size} training rows, which this trial samples, all have the same label"
-                    advice = "set sample=False or a larger min_sample_size"
-                else:
-                    reason = "all training rows have the same label"
-                    advice = "check the labels, or with group splits use groups that leave two classes in training"
-                raise ValueError(f"{estimator} could not be trained: {reason}. To fix this, {advice}.") from exc
-            if parse_autofe_config is None:
-                raise
-            from flaml.fabric.autofe import AutoFEIncompatibleDataError
+            is_autofe_rejection = False
+            if parse_autofe_config is not None:
+                from flaml.fabric.autofe import AutoFEIncompatibleDataError
 
-            if not isinstance(exc, AutoFEIncompatibleDataError):
-                raise
+                is_autofe_rejection = isinstance(exc, AutoFEIncompatibleDataError)
+            if not is_autofe_rejection:
+                hint = state._get_single_class_hint(sampled_y_train, sample_size)
+                if hint is None:
+                    raise
+                # The error can have another cause, e.g. a custom metric, so keep its message.
+                raise ValueError(f"{exc}\nNote for {estimator}: {hint}") from exc
             logger.warning("AutoFE candidate rejected for %s: %s", estimator, exc)
             trained_estimator, val_loss, pred_time = None, np.inf, 0.0
             metric_for_logging = {"val_loss": np.inf}
