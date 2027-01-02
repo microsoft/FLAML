@@ -1158,6 +1158,10 @@ class DataTransformer:
                     if "__NAN__" not in current_categories:
                         X[column] = X[column].cat.add_categories("__NAN__")
                     X[column] = X[column].fillna("__NAN__")
+                elif X[column].hasnans:
+                    # A fitted categorical feature can arrive as numeric, e.g. an all-missing batch.
+                    # Cast before filling because nullable numeric dtypes reject a string sentinel.
+                    X[column] = X[column].astype(object).fillna("__NAN__")
             if cat_columns:
                 X[cat_columns] = X[cat_columns].astype("category")
                 # Pin codes to the categories seen at fit time so they do not

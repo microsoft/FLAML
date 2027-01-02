@@ -134,6 +134,19 @@ def test_timedelta_features_are_used_in_seconds(missing):
     pd.testing.assert_frame_equal(X, original)
 
 
+@pytest.mark.parametrize("dtype", ["float64", "Int64"])
+def test_missing_category_keeps_its_fitted_code_in_numeric_batches(dtype):
+    X = pd.DataFrame({"tier": pd.Categorical([1, 2, None] * 2)})
+    transformer = DataTransformer()
+    fitted, _ = transformer.fit_transform(X, pd.Series([0, 0, 1] * 2), task_factory("classification"))
+
+    # A batch without the training dtype can be inferred as numeric, including an all-missing batch.
+    batch = pd.DataFrame({"tier": pd.Series([2, np.nan], dtype=dtype)})
+    expected = fitted["tier"].cat.codes.iloc[1:3].tolist()
+    assert transformer.transform(batch)["tier"].cat.codes.tolist() == expected
+    assert transformer.transform(batch.tail(1))["tier"].cat.codes.tolist() == expected[1:]
+
+
 def test_categorical_timedelta_feature_is_still_a_category_in_prediction():
     wait = pd.to_timedelta([1, 2, 1, 2], unit="h")
     X = pd.DataFrame({"wait": pd.Categorical(wait), "size": [4.0, 3.0, 2.0, 1.0]})
