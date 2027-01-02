@@ -21,6 +21,7 @@ try:
 except (ImportError, AssertionError):
     from .suggestion import OptunaSearch as GlobalSearch
     from .suggestion import Searcher
+import copy
 import logging
 
 from .. import INCUMBENT_RESULT
@@ -464,14 +465,14 @@ class BlendSearch(Searcher):
         self._low_cost_trials = set()  # running trials that start from the low-cost config
         self._low_cost_start_infeasible = False
         self._ls_bound_min = normalize(
-            self._ls.init_config.copy(),
+            copy.deepcopy(self._ls.init_config),
             self._ls.space,
             self._ls.init_config,
             {},
             recursive=True,
         )
         self._ls_bound_max = normalize(
-            self._ls.init_config.copy(),
+            copy.deepcopy(self._ls.init_config),
             self._ls.space,
             self._ls.init_config,
             {},
