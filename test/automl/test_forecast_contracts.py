@@ -611,6 +611,43 @@ def test_forecast_validation_categories_do_not_change_training_codes():
     pd.testing.assert_series_equal(state.X_val.test_data["target"], future["target"])
 
 
+@pytest.mark.parametrize("case", ["fractional_holdout", "empty_feature", "decimal_targets"])
+def test_forecast_explicit_holdout_preserves_regression_loss(case):
+    from decimal import Decimal
+
+    dates = pd.date_range("2026-01-01", periods=34)
+    train = pd.DataFrame({"date": dates[:30], "x": np.arange(30.0)})
+    future = pd.DataFrame({"date": dates[30:], "x": np.arange(4.0)})
+    y_train = pd.Series(range(30), name="target")
+    y_val = pd.Series(np.arange(30, 34) + 0.5, name="target")
+    if case == "empty_feature":
+        train["empty"] = np.nan
+        y_train = y_train.astype(float)
+    elif case == "decimal_targets":
+        y_train = y_train.map(Decimal)
+        y_val = y_val.map(Decimal)
+
+    automl = AutoML(mlflow_logging=False, featurization="off")
+    automl.fit(
+        X_train=train,
+        y_train=y_train,
+        X_val=future,
+        y_val=y_val,
+        task="ts_forecast",
+        metric="mae",
+        period=4,
+        eval_method="holdout",
+        estimator_list=["snaive"],
+        max_iter=2,
+        retrain_full=False,
+        n_jobs=1,
+        verbose=0,
+    )
+    # Score in the original units, including the fractional part of each target.
+    predictions = np.asarray(automl.predict(future))
+    assert automl.best_loss == pytest.approx(np.abs(predictions - y_val.to_numpy(dtype=float)).mean())
+
+
 @pytest.mark.parametrize("featurization", ["off", "auto"])
 def test_forecast_explicit_validation_normalizes_timestamp_strings(featurization):
     frame = pd.DataFrame(

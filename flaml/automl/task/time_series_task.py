@@ -216,17 +216,21 @@ class TimeSeriesTask(Task):
             automl._transformer.label_transformer = None
         elif self.is_ts_forecastregression() and pre_data.test_data is not None and len(pre_data.test_data):
             # An explicit holdout must not influence feature selection, category codes or imputation.
-            train_features = pre_data.X_train
-            Xt, yt = automl._transformer.fit_transform(train_features, pre_data.y_train)
-            Xv, yv = automl._transformer.transform(
-                pre_data.X_val.reindex(columns=train_features.columns), pre_data.y_val
+            train_features = pre_data.X_train.dropna(axis=1, how="all")
+            Xt = automl._transformer.fit_transform(train_features)
+            Xv = automl._transformer.transform(pre_data.X_val.reindex(columns=train_features.columns))
+            # Use a common numeric dtype per target so integer forecasts don't truncate fractional
+            # holdout values during scoring. Object-backed numbers (e.g. Decimal) are not class labels.
+            targets = pd.concat([pre_data.train_data[self.target_names], pre_data.test_data[self.target_names]]).apply(
+                pd.to_numeric
             )
+            boundary = len(Xt)
             data = TimeSeriesDataset(
-                train_data=pd.concat([Xt, yt], axis=1),
+                train_data=pd.concat([Xt, targets.iloc[:boundary]], axis=1),
                 time_col=pre_data.time_col,
                 target_names=pre_data.target_names,
                 time_idx=pre_data.time_idx,
-                test_data=pd.concat([Xv, yv], axis=1),
+                test_data=pd.concat([Xv, targets.iloc[boundary:]], axis=1),
             )
         else:
             from flaml.automl.time_series.ts_data import _concat_panel_frames
